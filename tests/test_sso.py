@@ -181,13 +181,6 @@ def test_password_login_only_for_admin_when_sso_on(client, kc, testclient_db_ses
     assert client.post("/api/v1/auth/login", json={**body, "email": "a@example.com"}).status_code == 200
 
 
-def test_other_account_forces_keycloak_login_form(client, kc):
-    r = client.get("/api/v1/auth/sso/login", params={"other": "true"})
-    assert parse_qs(urlparse(r.headers["location"]).query)["prompt"] == ["login"]
-    r = client.get("/api/v1/auth/sso/login")
-    assert "prompt" not in parse_qs(urlparse(r.headers["location"]).query)
-
-
 def test_sso_off_by_default(client):
     assert client.get("/api/v1/auth/sso/config").json() == {"enabled": False}
     assert client.get("/api/v1/auth/sso/login").status_code == 404

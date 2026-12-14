@@ -38,9 +38,6 @@ export function getSsoConfig(): Promise<{ enabled: boolean }> {
 /** Переход на страницу входа Keycloak — обычной навигацией, не запросом. */
 export const SSO_LOGIN_URL = `${BASE_URL}/auth/sso/login`;
 
-/** То же, но Keycloak спросит логин и пароль: войти под другой учётной записью. */
-export const SSO_OTHER_ACCOUNT_URL = `${SSO_LOGIN_URL}?other=true`;
-
 /** Администраторы — к ним обращается пользователь без доступа. */
 export function listAdmins(): Promise<AdminContact[]> {
   return api.get<AdminContact[]>('/auth/admins');

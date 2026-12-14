@@ -1,7 +1,7 @@
 import { LockOutlined } from '@ant-design/icons';
 import { Button, Space } from 'antd';
 import { useEffect, useState } from 'react';
-import { listAdmins, SSO_OTHER_ACCOUNT_URL, type AdminContact } from '../api/auth';
+import { listAdmins, type AdminContact } from '../api/auth';
 import { useAppTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
 import { GlassCard } from '../aurora/primitives/GlassCard';
@@ -44,11 +44,6 @@ export function AccessClosed() {
         <Button onClick={() => window.location.reload()}>Проверить снова</Button>
         <Button onClick={() => void logout()}>Выйти</Button>
       </Space>
-      <div style={{ marginTop: 12 }}>
-        <Button type="link" size="small" href={SSO_OTHER_ACCOUNT_URL}>
-          Войти под другой учётной записью
-        </Button>
-      </div>
     </div>
   );
 
