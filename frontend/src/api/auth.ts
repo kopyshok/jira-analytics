@@ -30,9 +30,14 @@ export interface AdminContact {
   email: string;
 }
 
-/** Показывать ли кнопку входа через корпоративный аккаунт. */
-export function getSsoConfig(): Promise<{ enabled: boolean }> {
-  return api.get<{ enabled: boolean }>('/auth/sso/config');
+/** Показывать ли кнопку корпоративного входа (enabled) и форму с паролем (password_login). */
+export interface SsoConfig {
+  enabled: boolean;
+  password_login: boolean;
+}
+
+export function getSsoConfig(): Promise<SsoConfig> {
+  return api.get<SsoConfig>('/auth/sso/config');
 }
 
 /** Переход на страницу входа Keycloak — обычной навигацией, не запросом. */

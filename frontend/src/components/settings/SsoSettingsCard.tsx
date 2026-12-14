@@ -12,6 +12,7 @@ const defaultRedirectUri = () =>
 
 interface FormValues {
   enabled: boolean;
+  password_login_off: boolean;
   issuer: string;
   client_id: string;
   client_secret: string;
@@ -27,10 +28,12 @@ export default function SsoSettingsCard() {
   const [form] = Form.useForm<FormValues>();
   const [loaded, setLoaded] = useState(false);
   const redirectUri = Form.useWatch('redirect_uri', form);
+  const enabled = Form.useWatch('enabled', form);
 
   if (settings.data && !loaded) {
     form.setFieldsValue({
       enabled: settings.data.enabled,
+      password_login_off: settings.data.password_login_off,
       issuer: settings.data.issuer ?? '',
       client_id: settings.data.client_id ?? '',
       client_secret: '',
@@ -43,18 +46,23 @@ export default function SsoSettingsCard() {
     save.mutate(
       {
         enabled: v.enabled,
+        password_login_off: v.enabled && v.password_login_off,
         issuer: v.issuer,
         client_id: v.client_id,
         redirect_uri: v.redirect_uri,
         ...(v.client_secret ? { client_secret: v.client_secret } : {}),
       },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
           form.setFieldValue('client_secret', '');
+          form.setFieldValue('password_login_off', saved.password_login_off);
           test.reset();
           message.success('Настройки сохранены');
         },
-        onError: (e) => message.error(e.message),
+        onError: (e) => {
+          form.setFieldValue('password_login_off', settings.data?.password_login_off ?? false);
+          message.error(e.message);
+        },
       },
     );
   };
@@ -79,6 +87,17 @@ export default function SsoSettingsCard() {
         style={{ maxWidth: 560 }} autoComplete="off">
         <Form.Item name="enabled" valuePropName="checked">
           <Checkbox>Включить вход через корпоративный аккаунт</Checkbox>
+        </Form.Item>
+        <Form.Item name="password_login_off" valuePropName="checked"
+          extra={(
+            <>
+              Форма с паролем исчезнет с экрана входа, войти можно будет только через Keycloak.
+              Включить можно, только войдя в сервис через корпоративный аккаунт.
+              Если Keycloak перестанет работать, сисадмин вернёт пароль администраторам
+              командой из инструкции. Снятая галочка «Включить вход» тоже возвращает пароль всем.
+            </>
+          )}>
+          <Checkbox disabled={!enabled}>Отключить вход по паролю для всех, включая администраторов</Checkbox>
         </Form.Item>
         <Form.Item name="issuer" label="Адрес области Keycloak"
           extra="Например, https://keycloak.example.ru/realms/company">

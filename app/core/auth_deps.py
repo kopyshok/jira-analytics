@@ -42,6 +42,20 @@ def get_authenticated_user(
     return user
 
 
+def get_login_method(
+    bearer_token: str | None = Depends(_oauth2),
+    access_token: str | None = Cookie(default=None),
+) -> str | None:
+    """Как открыта текущая сессия: «sso» или «password» (None — старый токен)."""
+    token = bearer_token or access_token
+    if not token:
+        return None
+    try:
+        return decode_access_token(token).get("via")
+    except JWTError:
+        return None
+
+
 def get_current_user(user: User = Depends(get_authenticated_user)) -> User:
     """Вошедший пользователь с назначенной ролью. Без роли — 403 везде,
     кроме своего профиля, списка администраторов и выхода (см. auth.py)."""

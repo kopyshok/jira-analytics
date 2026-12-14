@@ -47,7 +47,14 @@ KEY_ISSUER = "sso_issuer"
 KEY_CLIENT_ID = "sso_client_id"
 KEY_CLIENT_SECRET = "sso_client_secret"
 KEY_REDIRECT_URI = "sso_redirect_uri"
-KEYS = (KEY_ENABLED, KEY_ISSUER, KEY_CLIENT_ID, KEY_CLIENT_SECRET, KEY_REDIRECT_URI)
+# Вход по паролю выключен у всех, включая администраторов (только при включённом входе).
+KEY_PASSWORD_OFF = "sso_password_login_off"
+KEYS = (KEY_ENABLED, KEY_ISSUER, KEY_CLIENT_ID, KEY_CLIENT_SECRET, KEY_REDIRECT_URI, KEY_PASSWORD_OFF)
+
+# Кто может войти по паролю.
+PASSWORD_ALL = "all"
+PASSWORD_ADMINS = "admins"
+PASSWORD_NONE = "none"
 
 
 @dataclass(frozen=True)
@@ -82,6 +89,15 @@ def load_config(db: Session) -> SsoConfig | None:
     if values.get(KEY_ENABLED) != "true":
         return None
     return config_from(values)
+
+
+def password_policy(db: Session) -> str:
+    """Без корпоративного входа пароль у всех; с ним — у администраторов или ни у кого.
+    Выключенный корпоративный вход всегда возвращает пароль: иначе не войти никому."""
+    values = read_settings(db)
+    if values.get(KEY_ENABLED) != "true" or config_from(values) is None:
+        return PASSWORD_ALL
+    return PASSWORD_NONE if values.get(KEY_PASSWORD_OFF) == "true" else PASSWORD_ADMINS
 
 
 class SsoError(Exception):

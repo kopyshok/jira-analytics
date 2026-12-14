@@ -40,24 +40,31 @@ def _clear_auth_cookie(response: Response) -> None:
 
 @router.post("/login", response_model=TokenResponse)
 def login(data: LoginRequest, response: Response, db: Session = Depends(get_db)) -> TokenResponse:
+    policy = sso.password_policy(db)
+    if policy == sso.PASSWORD_NONE:
+        raise HTTPException(
+            status_code=403,
+            detail="Вход по паролю отключён. Войдите через корпоративный аккаунт",
+        )
     user = _repo.get_by_email(db, data.email)
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Пользователь деактивирован")
-    if user.role != UserRole.admin and sso.load_config(db) is not None:
+    if policy == sso.PASSWORD_ADMINS and user.role != UserRole.admin:
         raise HTTPException(
             status_code=403,
             detail="По паролю входит только администратор. Войдите через корпоративный аккаунт",
         )
-    token = _issue_token(user)
+    token = _issue_token(user, via="password")
     _set_auth_cookie(response, token)
     return TokenResponse(access_token=token)
 
 
-def _issue_token(user: User) -> str:
+def _issue_token(user: User, via: str) -> str:
+    """via — как вошли (password | sso): отключить пароли можно только из сессии sso."""
     return create_access_token(
-        {"sub": user.id, "role": user.role.value, "default_team": user.default_team},
+        {"sub": user.id, "role": user.role.value, "default_team": user.default_team, "via": via},
         expires_hours=get_settings().jwt_expire_hours,
     )
 
@@ -78,8 +85,9 @@ _SSO_OFF = "Вход через корпоративный аккаунт не �
 
 @router.get("/sso/config")
 def sso_config(db: Session = Depends(get_db)) -> dict:
-    """Показывать ли кнопку «Войти через корпоративный аккаунт»."""
-    return {"enabled": sso.load_config(db) is not None}
+    """Показывать ли кнопку корпоративного входа и форму с паролем."""
+    policy = sso.password_policy(db)
+    return {"enabled": policy != sso.PASSWORD_ALL, "password_login": policy != sso.PASSWORD_NONE}
 
 
 @router.get("/sso/login")
@@ -125,7 +133,7 @@ def sso_callback(
             raise sso.SsoError("expired")
         claims = sso.finish_login(cfg, s.jwt_secret_key or "", code, state, sso_state)
         user = sso.find_or_create_user(db, claims)
-        token = _issue_token(user)
+        token = _issue_token(user, via="sso")
     except sso.SsoError as e:
         resp = _login_error(e.code)
     except (httpx.HTTPError, JWTError, KeyError, ValueError):

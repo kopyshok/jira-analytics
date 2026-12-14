@@ -2,7 +2,7 @@ import { Button, Divider, Form, Input, Typography } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { getMe, getSsoConfig, login as apiLogin, SSO_LOGIN_URL } from '../api/auth';
+import { getMe, getSsoConfig, login as apiLogin, SSO_LOGIN_URL, type SsoConfig } from '../api/auth';
 import { useAuth } from '../hooks/useAuth';
 import { trackAction } from '../lib/usage/track';
 import HelpDrawer from '../components/shared/HelpDrawer';
@@ -34,12 +34,14 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [ssoEnabled, setSsoEnabled] = useState(false);
+  const [sso, setSso] = useState<SsoConfig>({ enabled: false, password_login: true });
+  const ssoEnabled = sso.enabled;
   const [params] = useSearchParams();
   const ssoError = params.get('sso_error');
 
   useEffect(() => {
-    getSsoConfig().then((c) => setSsoEnabled(c.enabled)).catch(() => setSsoEnabled(false));
+    // Ошибка — показываем вход по паролю: лучше лишняя форма, чем пустой экран.
+    getSsoConfig().then(setSso).catch(() => setSso({ enabled: false, password_login: true }));
   }, []);
 
   async function onFinish(values: LoginForm) {
@@ -71,25 +73,33 @@ export default function LoginPage() {
           <Button type="primary" size="large" block href={SSO_LOGIN_URL}>
             Войти через корпоративный аккаунт
           </Button>
-          <Divider plain style={{ fontSize: 12 }}>Вход администратора</Divider>
+          {sso.password_login && (
+            <Divider plain style={{ fontSize: 12 }}>Вход администратора</Divider>
+          )}
         </>
       )}
-      <Form.Item name="email" label="Email" rules={[{ required: true, message: 'Введите email' }]}>
-        <Input type="email" size="large" />
-      </Form.Item>
-      <Form.Item name="password" label="Пароль" rules={[{ required: true, message: 'Введите пароль' }]}>
-        <Input.Password size="large" />
-      </Form.Item>
+      {sso.password_login && (
+        <>
+          <Form.Item name="email" label="Email" rules={[{ required: true, message: 'Введите email' }]}>
+            <Input type="email" size="large" />
+          </Form.Item>
+          <Form.Item name="password" label="Пароль" rules={[{ required: true, message: 'Введите пароль' }]}>
+            <Input.Password size="large" />
+          </Form.Item>
+        </>
+      )}
       {shownError && (
-        <div style={{ color: isAurora ? 'var(--bad)' : '#ff4d4f', marginBottom: 16, textAlign: 'center' }}>
+        <div style={{ color: isAurora ? 'var(--bad)' : '#ff4d4f', margin: '16px 0', textAlign: 'center' }}>
           {shownError}
         </div>
       )}
-      <Form.Item>
-        <Button type={ssoEnabled ? 'default' : 'primary'} htmlType="submit" size="large" block loading={loading}>
-          Войти
-        </Button>
-      </Form.Item>
+      {sso.password_login && (
+        <Form.Item>
+          <Button type={ssoEnabled ? 'default' : 'primary'} htmlType="submit" size="large" block loading={loading}>
+            Войти
+          </Button>
+        </Form.Item>
+      )}
     </Form>
   );
 

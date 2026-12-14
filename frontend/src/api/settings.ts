@@ -33,6 +33,7 @@ export const testConfluenceConnection = () =>
 
 export interface SsoSettings {
   enabled: boolean;
+  password_login_off: boolean;
   issuer: string | null;
   client_id: string | null;
   has_secret: boolean;
@@ -41,6 +42,7 @@ export interface SsoSettings {
 
 export interface SsoSettingsUpdate {
   enabled?: boolean;
+  password_login_off?: boolean;
   issuer?: string;
   client_id?: string;
   client_secret?: string;

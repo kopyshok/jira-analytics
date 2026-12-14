@@ -182,5 +182,5 @@ def test_password_login_only_for_admin_when_sso_on(client, kc, testclient_db_ses
 
 
 def test_sso_off_by_default(client):
-    assert client.get("/api/v1/auth/sso/config").json() == {"enabled": False}
+    assert client.get("/api/v1/auth/sso/config").json() == {"enabled": False, "password_login": True}
     assert client.get("/api/v1/auth/sso/login").status_code == 404

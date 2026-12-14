@@ -21,6 +21,7 @@ from app.services.jira_migration.fields import FIELD_SETTING_RE
 from app.services.jira_migration.state import STATE_DONE, get_migration_state
 from app.services.token_renewal import expiry_known, load_state, renewal_status, state_key
 from app.services import sso
+from app.core.auth_deps import get_login_method
 
 router = APIRouter()
 
@@ -306,6 +307,7 @@ async def test_confluence_connection(db: Session = Depends(get_db)):
 
 class SsoSettingsResponse(BaseModel):
     enabled: bool = False
+    password_login_off: bool = False
     issuer: Optional[str] = None
     client_id: Optional[str] = None
     has_secret: bool = False
@@ -314,6 +316,7 @@ class SsoSettingsResponse(BaseModel):
 
 class SsoSettingsUpdate(BaseModel):
     enabled: Optional[bool] = None
+    password_login_off: Optional[bool] = None
     issuer: Optional[str] = None
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
@@ -329,6 +332,7 @@ def _sso_settings(db: Session) -> SsoSettingsResponse:
     v = sso.read_settings(db)
     return SsoSettingsResponse(
         enabled=v.get(sso.KEY_ENABLED) == "true",
+        password_login_off=v.get(sso.KEY_PASSWORD_OFF) == "true",
         issuer=v.get(sso.KEY_ISSUER),
         client_id=v.get(sso.KEY_CLIENT_ID),
         has_secret=sso.KEY_CLIENT_SECRET in v,
@@ -343,8 +347,16 @@ def get_sso_settings(db: Session = Depends(get_db)):
 
 
 @router.put("/sso", response_model=SsoSettingsResponse)
-def save_sso_settings(body: SsoSettingsUpdate, db: Session = Depends(get_db)):
-    """Сохранить настройки входа. Включить можно только заполненные."""
+def save_sso_settings(
+    body: SsoSettingsUpdate,
+    db: Session = Depends(get_db),
+    login_method: Optional[str] = Depends(get_login_method),
+):
+    """Сохранить настройки входа. Включить можно только заполненные.
+
+    Отключить пароль всем можно только из сессии, открытой корпоративным входом:
+    так видно, что администратор сможет войти и без пароля."""
+    was_password_off = sso.read_settings(db).get(sso.KEY_PASSWORD_OFF) == "true"
     for key, value in (
         (sso.KEY_ISSUER, body.issuer and _with_scheme(body.issuer).rstrip("/")),
         (sso.KEY_CLIENT_ID, body.client_id),
@@ -356,13 +368,25 @@ def save_sso_settings(body: SsoSettingsUpdate, db: Session = Depends(get_db)):
         _set_setting(db, sso.KEY_CLIENT_SECRET, body.client_secret.strip())
     if body.enabled is not None:
         _set_setting(db, sso.KEY_ENABLED, "true" if body.enabled else "false")
+    if body.password_login_off is not None:
+        _set_setting(db, sso.KEY_PASSWORD_OFF, "true" if body.password_login_off else "false")
+    if body.enabled is False:
+        # Без корпоративного входа пароль нужен всем — запрет снимаем.
+        _set_setting(db, sso.KEY_PASSWORD_OFF, "false")
     db.flush()
-    if body.enabled and sso.config_from(sso.read_settings(db)) is None:
+    values = sso.read_settings(db)
+    error = None
+    if body.enabled and sso.config_from(values) is None:
+        error = "Чтобы включить вход, заполните адрес, номер приложения, секрет и адрес возврата"
+    elif values.get(sso.KEY_PASSWORD_OFF) == "true" and not was_password_off:
+        if values.get(sso.KEY_ENABLED) != "true":
+            error = "Сначала включите вход через корпоративный аккаунт"
+        elif login_method != "sso":
+            error = ("Отключить вход по паролю можно, только войдя через корпоративный аккаунт: "
+                     "так сервис убедится, что вы сможете войти без пароля")
+    if error:
         db.rollback()
-        raise HTTPException(
-            status_code=422,
-            detail="Чтобы включить вход, заполните адрес, номер приложения, секрет и адрес возврата",
-        )
+        raise HTTPException(status_code=422, detail=error)
     db.commit()
     return _sso_settings(db)
 
