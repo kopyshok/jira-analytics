@@ -12,6 +12,9 @@ class UserRole(str, PyEnum):
     admin = "admin"
     super_manager = "super_manager"
     manager = "manager"
+    # Вошёл через корпоративный аккаунт, роль ещё не назначена: видит только
+    # окно «Доступ закрыт». Длина колонки (13) вмещает значение без миграции.
+    no_access = "no_access"
 
 
 class User(Base, TimestampMixin):

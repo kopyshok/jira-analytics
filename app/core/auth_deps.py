@@ -14,7 +14,7 @@ _oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 _repo = UserRepository()
 
 
-def get_current_user(
+def get_authenticated_user(
     bearer_token: str | None = Depends(_oauth2),
     access_token: str | None = Cookie(default=None),
     db: Session = Depends(get_db),
@@ -39,6 +39,14 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Пользователь не найден")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Пользователь деактивирован")
+    return user
+
+
+def get_current_user(user: User = Depends(get_authenticated_user)) -> User:
+    """Вошедший пользователь с назначенной ролью. Без роли — 403 везде,
+    кроме своего профиля, списка администраторов и выхода (см. auth.py)."""
+    if user.role == UserRole.no_access:
+        raise HTTPException(status_code=403, detail="Доступ закрыт. Обратитесь к администратору")
     return user
 
 

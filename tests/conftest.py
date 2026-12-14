@@ -22,7 +22,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.config import Settings
-from app.core.auth_deps import get_current_user, require_admin
+from app.core.auth_deps import get_authenticated_user, get_current_user, require_admin
 from app.main import app as fastapi_app
 from app.models.user import User, UserRole
 
@@ -88,6 +88,14 @@ def _insert_stub_user(session) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _sso_off_in_tests(monkeypatch):
+    """Вход через Keycloak из локального .env не должен менять поведение
+    входа в тестах; тесты входа включают его сами (tests/test_sso.py)."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "oidc_issuer", None)
+
+
+@pytest.fixture(autouse=True)
 def _bypass_auth_in_tests(request):
     """Bypass JWT auth for all tests.
 
@@ -102,11 +110,13 @@ def _bypass_auth_in_tests(request):
         yield
         return
     stub = _make_stub_user()
+    fastapi_app.dependency_overrides[get_authenticated_user] = lambda: stub
     fastapi_app.dependency_overrides[get_current_user] = lambda: stub
     fastapi_app.dependency_overrides[require_admin] = lambda: stub
     try:
         yield
     finally:
+        fastapi_app.dependency_overrides.pop(get_authenticated_user, None)
         fastapi_app.dependency_overrides.pop(get_current_user, None)
         fastapi_app.dependency_overrides.pop(require_admin, None)
 

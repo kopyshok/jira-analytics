@@ -1,16 +1,23 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+import logging
+
+import httpx
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi.responses import RedirectResponse
+from jose import JWTError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.core.auth_deps import get_current_user
+from app.core.auth_deps import get_authenticated_user, get_current_user
 from app.core.security import create_access_token, verify_password
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, UserRole
+from app.services import sso
 from app.repositories.user_repository import UserRepository
 from app.schemas.user import LoginRequest, TokenResponse, UserResponse, UserTeamsUpdate
 
 router = APIRouter()
 _repo = UserRepository()
+logger = logging.getLogger(__name__)
 
 
 def _set_auth_cookie(response: Response, token: str) -> None:
@@ -38,13 +45,107 @@ def login(data: LoginRequest, response: Response, db: Session = Depends(get_db))
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Пользователь деактивирован")
-    settings = get_settings()
-    token = create_access_token(
-        {"sub": user.id, "role": user.role.value, "default_team": user.default_team},
-        expires_hours=settings.jwt_expire_hours,
-    )
+    if get_settings().sso_enabled and user.role != UserRole.admin:
+        raise HTTPException(
+            status_code=403,
+            detail="По паролю входит только администратор. Войдите через корпоративный аккаунт",
+        )
+    token = _issue_token(user)
     _set_auth_cookie(response, token)
     return TokenResponse(access_token=token)
+
+
+def _issue_token(user: User) -> str:
+    return create_access_token(
+        {"sub": user.id, "role": user.role.value, "default_team": user.default_team},
+        expires_hours=get_settings().jwt_expire_hours,
+    )
+
+
+def _frontend(path: str) -> str:
+    return get_settings().oidc_frontend_url.rstrip("/") + path
+
+
+def _login_error(code: str) -> RedirectResponse:
+    resp = RedirectResponse(_frontend(f"/login?sso_error={code}"), status_code=302)
+    # Неудачный вход не должен оставить прежнюю сессию в этом браузере.
+    _clear_auth_cookie(resp)
+    return resp
+
+
+@router.get("/sso/config")
+def sso_config() -> dict:
+    """Показывать ли кнопку «Войти через корпоративный аккаунт»."""
+    return {"enabled": get_settings().sso_enabled}
+
+
+@router.get("/sso/login")
+def sso_login() -> RedirectResponse:
+    s = get_settings()
+    if not s.sso_enabled:
+        raise HTTPException(status_code=404, detail="Вход через корпоративный аккаунт не настроен")
+    try:
+        url, cookie = sso.start_login(s)
+    except (httpx.HTTPError, KeyError, ValueError):
+        logger.exception("Keycloak недоступен")
+        return _login_error("unavailable")
+    resp = RedirectResponse(url, status_code=302)
+    resp.set_cookie(
+        key=sso.STATE_COOKIE,
+        value=cookie,
+        httponly=True,
+        secure=bool(s.auth_cookie_secure),
+        samesite="lax",  # кука должна прийти при возврате из Keycloak
+        max_age=sso.STATE_TTL_SECONDS,
+        path=sso.STATE_COOKIE_PATH,
+    )
+    return resp
+
+
+@router.get("/sso/callback")
+def sso_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    sso_state: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    s = get_settings()
+    if not s.sso_enabled:
+        raise HTTPException(status_code=404, detail="Вход через корпоративный аккаунт не настроен")
+    try:
+        if error:
+            raise sso.SsoError("denied")
+        if not code or not state or not sso_state:
+            raise sso.SsoError("expired")
+        claims = sso.finish_login(s, code, state, sso_state)
+        user = sso.find_or_create_user(db, claims)
+        token = _issue_token(user)
+    except sso.SsoError as e:
+        resp = _login_error(e.code)
+    except (httpx.HTTPError, JWTError, KeyError, ValueError):
+        logger.exception("Вход через Keycloak не удался")
+        resp = _login_error("failed")
+    else:
+        resp = RedirectResponse(_frontend("/"), status_code=302)
+        _set_auth_cookie(resp, token)
+    resp.delete_cookie(key=sso.STATE_COOKIE, path=sso.STATE_COOKIE_PATH)
+    return resp
+
+
+@router.get("/admins")
+def list_admins(
+    _: User = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """К кому обратиться за доступом: видно и пользователю без доступа."""
+    admins = (
+        db.query(User)
+        .filter(User.role == UserRole.admin, User.is_active.is_(True))
+        .order_by(User.display_name)
+        .all()
+    )
+    return [{"display_name": a.display_name, "email": a.email} for a in admins]
 
 
 @router.post("/logout", status_code=204)
@@ -55,7 +156,7 @@ def logout(response: Response) -> Response:
 
 
 @router.get("/me", response_model=UserResponse)
-def me(user: User = Depends(get_current_user)) -> UserResponse:
+def me(user: User = Depends(get_authenticated_user)) -> UserResponse:
     return UserResponse.model_validate(user)
 
 

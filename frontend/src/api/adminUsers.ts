@@ -5,13 +5,13 @@ export interface UserCreate {
   email: string;
   password: string;
   display_name: string;
-  role: 'admin' | 'super_manager' | 'manager';
+  role: UserProfile['role'];
   default_team?: string | null;
 }
 
 export interface UserUpdate {
   display_name?: string;
-  role?: 'admin' | 'super_manager' | 'manager';
+  role?: UserProfile['role'];
   default_team?: string | null;
   is_active?: boolean;
 }

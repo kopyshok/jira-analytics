@@ -1,8 +1,8 @@
-import { Button, Form, Input, Typography } from 'antd';
+import { Button, Divider, Form, Input, Typography } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
-import { useState } from 'react';
-import { useNavigate } from 'react-router';
-import { getMe, login as apiLogin } from '../api/auth';
+import { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { getMe, getSsoConfig, login as apiLogin, SSO_LOGIN_URL } from '../api/auth';
 import { useAuth } from '../hooks/useAuth';
 import { trackAction } from '../lib/usage/track';
 import HelpDrawer from '../components/shared/HelpDrawer';
@@ -11,6 +11,16 @@ import { useAppTheme } from '../contexts/ThemeContext';
 import { GlassCard } from '../aurora/primitives/GlassCard';
 
 const { Title } = Typography;
+
+// Почему не удался вход через корпоративный аккаунт (?sso_error= от сервера).
+const SSO_ERRORS: Record<string, string> = {
+  denied: 'Вход отменён',
+  expired: 'Время входа истекло, попробуйте ещё раз',
+  email: 'В корпоративном аккаунте нет подтверждённой почты. Обратитесь к администратору',
+  inactive: 'Учётная запись отключена. Обратитесь к администратору',
+  unavailable: 'Сервер входа недоступен, попробуйте позже',
+  failed: 'Не удалось войти через корпоративный аккаунт',
+};
 
 interface LoginForm {
   email: string;
@@ -24,6 +34,13 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [ssoEnabled, setSsoEnabled] = useState(false);
+  const [params] = useSearchParams();
+  const ssoError = params.get('sso_error');
+
+  useEffect(() => {
+    getSsoConfig().then((c) => setSsoEnabled(c.enabled)).catch(() => setSsoEnabled(false));
+  }, []);
 
   async function onFinish(values: LoginForm) {
     setLoading(true);
@@ -38,28 +55,38 @@ export default function LoginPage() {
           ? `/?teams=${encodeURIComponent(profile.default_team)}`
           : '/';
       navigate(redirect, { replace: true });
-    } catch {
-      setError('Неверный email или пароль');
+    } catch (e) {
+      setError((e as Error).message || 'Неверный email или пароль');
     } finally {
       setLoading(false);
     }
   }
 
+  const shownError = error ?? (ssoError ? SSO_ERRORS[ssoError] ?? SSO_ERRORS.failed : null);
+
   const formInner = (
     <Form layout="vertical" onFinish={onFinish} requiredMark={false}>
+      {ssoEnabled && (
+        <>
+          <Button type="primary" size="large" block href={SSO_LOGIN_URL}>
+            Войти через корпоративный аккаунт
+          </Button>
+          <Divider plain style={{ fontSize: 12 }}>Вход администратора</Divider>
+        </>
+      )}
       <Form.Item name="email" label="Email" rules={[{ required: true, message: 'Введите email' }]}>
         <Input type="email" size="large" />
       </Form.Item>
       <Form.Item name="password" label="Пароль" rules={[{ required: true, message: 'Введите пароль' }]}>
         <Input.Password size="large" />
       </Form.Item>
-      {error && (
+      {shownError && (
         <div style={{ color: isAurora ? 'var(--bad)' : '#ff4d4f', marginBottom: 16, textAlign: 'center' }}>
-          {error}
+          {shownError}
         </div>
       )}
       <Form.Item>
-        <Button type="primary" htmlType="submit" size="large" block loading={loading}>
+        <Button type={ssoEnabled ? 'default' : 'primary'} htmlType="submit" size="large" block loading={loading}>
           Войти
         </Button>
       </Form.Item>

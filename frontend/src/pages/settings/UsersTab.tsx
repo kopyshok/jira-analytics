@@ -1,5 +1,5 @@
 import { EditOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons';
-import { Button, Form, Input, Modal, Select, Space, Switch, Table, notification } from 'antd';
+import { Button, Form, Input, Modal, Select, Space, Switch, Table, Tag, notification } from 'antd';
 import { useEffect, useState } from 'react';
 import {
   createUser, listUsers, resetPassword, updateUser,
@@ -12,6 +12,8 @@ const ROLE_OPTIONS = [
   { value: 'admin', label: 'Администратор' },
   { value: 'super_manager', label: 'Руководитель (все команды)' },
   { value: 'manager', label: 'Руководитель' },
+  // Вошёл через корпоративный аккаунт и ждёт, пока администратор назначит роль.
+  { value: 'no_access', label: 'Без доступа' },
 ];
 const ROLE_LABEL: Record<string, string> = Object.fromEntries(
   ROLE_OPTIONS.map((o) => [o.value, o.label]),
@@ -102,7 +104,8 @@ export default function UsersTab() {
     },
     {
       title: 'Роль', dataIndex: 'role', key: 'role',
-      render: (r: string) => ROLE_LABEL[r] ?? r,
+      render: (r: string) =>
+        r === 'no_access' ? <Tag color="orange">{ROLE_LABEL[r]}</Tag> : ROLE_LABEL[r] ?? r,
       sorter: (a: UserProfile, b: UserProfile) =>
         cmp(ROLE_LABEL[a.role] ?? a.role, ROLE_LABEL[b.role] ?? b.role),
     },
