@@ -83,13 +83,14 @@ def sso_config(db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/sso/login")
-def sso_login(db: Session = Depends(get_db)) -> RedirectResponse:
+def sso_login(other: bool = False, db: Session = Depends(get_db)) -> RedirectResponse:
+    """other=true — «Войти под другой учётной записью»: Keycloak спросит пароль."""
     s = get_settings()
     cfg = sso.load_config(db)
     if cfg is None:
         raise HTTPException(status_code=404, detail=_SSO_OFF)
     try:
-        url, cookie = sso.start_login(cfg, s.jwt_secret_key or "")
+        url, cookie = sso.start_login(cfg, s.jwt_secret_key or "", ask_login=other)
     except (httpx.HTTPError, KeyError, ValueError):
         logger.exception("Keycloak недоступен")
         return _login_error("unavailable")

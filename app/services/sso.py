@@ -104,8 +104,11 @@ def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
-def start_login(cfg: SsoConfig, signing_key: str) -> tuple[str, str]:
-    """Адрес страницы входа Keycloak и подписанная кука с проверочными значениями."""
+def start_login(cfg: SsoConfig, signing_key: str, ask_login: bool = False) -> tuple[str, str]:
+    """Адрес страницы входа Keycloak и подписанная кука с проверочными значениями.
+
+    ask_login — Keycloak спросит логин и пароль, даже если сотрудник уже
+    вошёл в Keycloak (войти под другой учётной записью)."""
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     conf = discovery(cfg)
     query = urlencode({
@@ -117,6 +120,7 @@ def start_login(cfg: SsoConfig, signing_key: str) -> tuple[str, str]:
         "nonce": nonce,
         "code_challenge": _challenge(verifier),
         "code_challenge_method": "S256",
+        **({"prompt": "login"} if ask_login else {}),
     })
     cookie = jwt.encode(
         {

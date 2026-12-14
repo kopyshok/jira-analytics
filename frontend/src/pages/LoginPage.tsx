@@ -2,7 +2,7 @@ import { Button, Divider, Form, Input, Typography } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { getMe, getSsoConfig, login as apiLogin, SSO_LOGIN_URL } from '../api/auth';
+import { getMe, getSsoConfig, login as apiLogin, SSO_LOGIN_URL, SSO_OTHER_ACCOUNT_URL } from '../api/auth';
 import { useAuth } from '../hooks/useAuth';
 import { trackAction } from '../lib/usage/track';
 import HelpDrawer from '../components/shared/HelpDrawer';
@@ -71,6 +71,11 @@ export default function LoginPage() {
           <Button type="primary" size="large" block href={SSO_LOGIN_URL}>
             Войти через корпоративный аккаунт
           </Button>
+          <div style={{ textAlign: 'center', marginTop: 6 }}>
+            <Button type="link" size="small" href={SSO_OTHER_ACCOUNT_URL}>
+              Войти под другой учётной записью
+            </Button>
+          </div>
           <Divider plain style={{ fontSize: 12 }}>Вход администратора</Divider>
         </>
       )}
