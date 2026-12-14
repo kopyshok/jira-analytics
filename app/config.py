@@ -59,17 +59,10 @@ class Settings(BaseSettings):
     auth_cookie_secure: Optional[bool] = None
     auth_cookie_samesite: str = "lax"
 
-    # Вход через корпоративный Keycloak (OpenID Connect). Включается, когда
-    # заданы все четыре значения; тогда вход по паролю — только администратору.
-    # oidc_issuer — адрес области: https://<keycloak>/realms/<имя>.
-    # oidc_redirect_uri — адрес возврата, зарегистрированный в Keycloak:
-    # https://<сервис>/api/v1/auth/sso/callback.
-    oidc_issuer: Optional[str] = None
-    oidc_client_id: Optional[str] = None
-    oidc_client_secret: Optional[str] = None
-    oidc_redirect_uri: Optional[str] = None
-    # Куда вернуть браузер после входа. Пусто — тот же адрес, что у сервиса
-    # (сборка отдаёт интерфейс сама); при разработке — адрес интерфейса.
+    # Вход через корпоративный Keycloak настраивается в «Настройки →
+    # Корпоративный вход» (app/services/sso.py). Здесь — только куда вернуть
+    # браузер после входа: пусто — тот же адрес, что у сервиса (сборка отдаёт
+    # интерфейс сама); при разработке — адрес интерфейса.
     oidc_frontend_url: str = ""
 
     # Быстродействие (раздел админа): замеры запросов и нагрузки сервера.
@@ -87,11 +80,6 @@ class Settings(BaseSettings):
     # Admin seed (used by scripts/create_admin.py)
     admin_email: Optional[str] = None
     admin_password: Optional[str] = None
-
-    @property
-    def sso_enabled(self) -> bool:
-        return all((self.oidc_issuer, self.oidc_client_id,
-                    self.oidc_client_secret, self.oidc_redirect_uri))
 
     @field_validator("debug", mode="before")
     @classmethod

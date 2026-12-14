@@ -45,7 +45,7 @@ def login(data: LoginRequest, response: Response, db: Session = Depends(get_db))
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Пользователь деактивирован")
-    if get_settings().sso_enabled and user.role != UserRole.admin:
+    if user.role != UserRole.admin and sso.load_config(db) is not None:
         raise HTTPException(
             status_code=403,
             detail="По паролю входит только администратор. Войдите через корпоративный аккаунт",
@@ -73,19 +73,23 @@ def _login_error(code: str) -> RedirectResponse:
     return resp
 
 
+_SSO_OFF = "Вход через корпоративный аккаунт не настроен"
+
+
 @router.get("/sso/config")
-def sso_config() -> dict:
+def sso_config(db: Session = Depends(get_db)) -> dict:
     """Показывать ли кнопку «Войти через корпоративный аккаунт»."""
-    return {"enabled": get_settings().sso_enabled}
+    return {"enabled": sso.load_config(db) is not None}
 
 
 @router.get("/sso/login")
-def sso_login() -> RedirectResponse:
+def sso_login(db: Session = Depends(get_db)) -> RedirectResponse:
     s = get_settings()
-    if not s.sso_enabled:
-        raise HTTPException(status_code=404, detail="Вход через корпоративный аккаунт не настроен")
+    cfg = sso.load_config(db)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=_SSO_OFF)
     try:
-        url, cookie = sso.start_login(s)
+        url, cookie = sso.start_login(cfg, s.jwt_secret_key or "")
     except (httpx.HTTPError, KeyError, ValueError):
         logger.exception("Keycloak недоступен")
         return _login_error("unavailable")
@@ -111,14 +115,15 @@ def sso_callback(
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     s = get_settings()
-    if not s.sso_enabled:
-        raise HTTPException(status_code=404, detail="Вход через корпоративный аккаунт не настроен")
+    cfg = sso.load_config(db)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=_SSO_OFF)
     try:
         if error:
             raise sso.SsoError("denied")
         if not code or not state or not sso_state:
             raise sso.SsoError("expired")
-        claims = sso.finish_login(s, code, state, sso_state)
+        claims = sso.finish_login(cfg, s.jwt_secret_key or "", code, state, sso_state)
         user = sso.find_or_create_user(db, claims)
         token = _issue_token(user)
     except sso.SsoError as e:

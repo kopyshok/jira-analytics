@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   getJiraSettings, saveJiraSettings, testJiraCredentials, saveGenericSetting, getGenericSetting,
   getConfluenceSettings, saveConfluenceSettings, testConfluenceConnection,
-  getTokenRenewal,
+  getTokenRenewal, getSsoSettings, saveSsoSettings, testSsoSettings,
 } from '../api/settings';
 import { getJiraBaseUrl, getJiraMigrationState } from '../api/uiConfig';
 import { jiraBrowseUrl } from '../utils/jiraLinks';
@@ -106,4 +106,21 @@ export function useTokenRenewal(enabled = true) {
     staleTime: 5 * 60_000,
     refetchInterval: 30 * 60_000,
   });
+}
+
+/** Корпоративный вход (Keycloak) — только администратору. */
+export function useSsoSettings() {
+  return useQuery({ queryKey: ['settings', 'sso'], queryFn: getSsoSettings });
+}
+
+export function useSaveSsoSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: saveSsoSettings,
+    onSuccess: (data) => qc.setQueryData(['settings', 'sso'], data),
+  });
+}
+
+export function useTestSsoSettings() {
+  return useMutation({ mutationFn: testSsoSettings });
 }

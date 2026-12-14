@@ -28,6 +28,7 @@ import settingsHelp from '../../../docs/help/settings.md?raw';
 import { useRegisterHelp } from '../contexts/HelpContext';
 import ConnectionCard from '../components/ConnectionCard';
 import ConfluenceConnectionCard from '../components/ConfluenceConnectionCard';
+import SsoSettingsCard from '../components/settings/SsoSettingsCard';
 import ScopeAdmin from '../components/ScopeAdmin';
 import JiraFieldsCard from '../components/JiraFieldsCard';
 import HierarchyRulesTab from '../components/HierarchyRulesTab';
@@ -91,6 +92,7 @@ const GROUPS: SectionGroup[] = [
     title: 'Доступ',
     items: [
       { key: 'users', label: 'Пользователи', adminOnly: true, render: () => <UsersTab /> },
+      { key: 'sso', label: 'Корпоративный вход', adminOnly: true, render: () => <SsoSettingsCard /> },
       { key: 'visibility', label: 'Видимость разделов', render: () => <VisibilityTab /> },
     ],
   },

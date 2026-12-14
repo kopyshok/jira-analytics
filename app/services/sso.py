@@ -6,6 +6,9 @@
 
 Сотрудник находится по почте. Новый получает учётку без доступа: роль
 назначает администратор в сервисе.
+
+Настройки задаёт администратор в «Настройки → Корпоративный вход»; они
+хранятся в базе (app_settings), секрет наружу не отдаётся.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import base64
 import hashlib
 import logging
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
@@ -22,8 +26,8 @@ from jose import JWTError, jwt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import Settings
 from app.core.security import hash_password
+from app.models.app_setting import AppSetting
 from app.models.user import User, UserRole
 from app.repositories.user_repository import UserRepository
 from app.services.release_note_service import ReleaseNoteService
@@ -37,6 +41,49 @@ _TIMEOUT = 10
 _repo = UserRepository()
 
 
+# Ключи настроек в базе.
+KEY_ENABLED = "sso_enabled"
+KEY_ISSUER = "sso_issuer"
+KEY_CLIENT_ID = "sso_client_id"
+KEY_CLIENT_SECRET = "sso_client_secret"
+KEY_REDIRECT_URI = "sso_redirect_uri"
+KEYS = (KEY_ENABLED, KEY_ISSUER, KEY_CLIENT_ID, KEY_CLIENT_SECRET, KEY_REDIRECT_URI)
+
+
+@dataclass(frozen=True)
+class SsoConfig:
+    issuer: str
+    client_id: str
+    client_secret: str
+    redirect_uri: str
+
+
+def read_settings(db: Session) -> dict[str, str]:
+    rows = db.query(AppSetting).filter(AppSetting.key.in_(KEYS)).all()
+    return {r.key: r.value for r in rows if r.value}
+
+
+def config_from(values: dict[str, str]) -> SsoConfig | None:
+    """Настройки для входа или None, если какого-то значения нет."""
+    try:
+        return SsoConfig(
+            issuer=values[KEY_ISSUER].rstrip("/"),
+            client_id=values[KEY_CLIENT_ID],
+            client_secret=values[KEY_CLIENT_SECRET],
+            redirect_uri=values[KEY_REDIRECT_URI],
+        )
+    except KeyError:
+        return None
+
+
+def load_config(db: Session) -> SsoConfig | None:
+    """Включённый и заполненный вход; иначе None — кнопки нет, пароль у всех."""
+    values = read_settings(db)
+    if values.get(KEY_ENABLED) != "true":
+        return None
+    return config_from(values)
+
+
 class SsoError(Exception):
     """Вход не удался; code уходит в адрес страницы входа (?sso_error=code)."""
 
@@ -45,13 +92,9 @@ class SsoError(Exception):
         self.code = code
 
 
-def _issuer(s: Settings) -> str:
-    return (s.oidc_issuer or "").rstrip("/")
-
-
-def _discovery(s: Settings) -> dict:
+def discovery(cfg: SsoConfig) -> dict:
     # ponytail: без кэша — вход редкий, два лишних запроса к Keycloak не заметны.
-    r = httpx.get(f"{_issuer(s)}/.well-known/openid-configuration", timeout=_TIMEOUT)
+    r = httpx.get(f"{cfg.issuer}/.well-known/openid-configuration", timeout=_TIMEOUT)
     r.raise_for_status()
     return r.json()
 
@@ -61,14 +104,14 @@ def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
-def start_login(s: Settings) -> tuple[str, str]:
+def start_login(cfg: SsoConfig, signing_key: str) -> tuple[str, str]:
     """Адрес страницы входа Keycloak и подписанная кука с проверочными значениями."""
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
-    conf = _discovery(s)
+    conf = discovery(cfg)
     query = urlencode({
         "response_type": "code",
-        "client_id": s.oidc_client_id,
-        "redirect_uri": s.oidc_redirect_uri,
+        "client_id": cfg.client_id,
+        "redirect_uri": cfg.redirect_uri,
         "scope": "openid email profile",
         "state": state,
         "nonce": nonce,
@@ -82,31 +125,31 @@ def start_login(s: Settings) -> tuple[str, str]:
             "verifier": verifier,
             "exp": datetime.utcnow() + timedelta(seconds=STATE_TTL_SECONDS),
         },
-        s.jwt_secret_key,
+        signing_key,
         algorithm="HS256",
     )
     return f"{conf['authorization_endpoint']}?{query}", cookie
 
 
-def finish_login(s: Settings, code: str, state: str, cookie: str) -> dict:
+def finish_login(cfg: SsoConfig, signing_key: str, code: str, state: str, cookie: str) -> dict:
     """Обменять код на данные входа и проверить их. Возвращает утверждения
     из подписанного Keycloak токена (почта, имя)."""
     try:
-        saved = jwt.decode(cookie, s.jwt_secret_key, algorithms=["HS256"])
+        saved = jwt.decode(cookie, signing_key, algorithms=["HS256"])
     except JWTError as e:
         raise SsoError("expired") from e
     if not secrets.compare_digest(str(saved.get("state", "")), state):
         raise SsoError("expired")
 
-    conf = _discovery(s)
+    conf = discovery(cfg)
     r = httpx.post(
         conf["token_endpoint"],
         data={
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": s.oidc_redirect_uri,
-            "client_id": s.oidc_client_id,
-            "client_secret": s.oidc_client_secret,
+            "redirect_uri": cfg.redirect_uri,
+            "client_id": cfg.client_id,
+            "client_secret": cfg.client_secret,
             "code_verifier": saved["verifier"],
         },
         timeout=_TIMEOUT,
@@ -120,8 +163,8 @@ def finish_login(s: Settings, code: str, state: str, cookie: str) -> dict:
         tokens["id_token"],
         jwks,
         algorithms=["RS256"],
-        audience=s.oidc_client_id,
-        issuer=_issuer(s),
+        audience=cfg.client_id,
+        issuer=cfg.issuer,
         access_token=tokens.get("access_token"),
     )
     if not secrets.compare_digest(str(claims.get("nonce", "")), saved["nonce"]):

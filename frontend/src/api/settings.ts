@@ -30,3 +30,27 @@ export const saveConfluenceSettings = (body: { api_token?: string; base_url?: st
 
 export const testConfluenceConnection = () =>
   api.post<ConfluenceTestResponse>('/settings/confluence/test');
+
+export interface SsoSettings {
+  enabled: boolean;
+  issuer: string | null;
+  client_id: string | null;
+  has_secret: boolean;
+  redirect_uri: string | null;
+}
+
+export interface SsoSettingsUpdate {
+  enabled?: boolean;
+  issuer?: string;
+  client_id?: string;
+  client_secret?: string;
+  redirect_uri?: string;
+}
+
+export const getSsoSettings = () => api.get<SsoSettings>('/settings/sso');
+
+export const saveSsoSettings = (body: SsoSettingsUpdate) =>
+  api.put<SsoSettings>('/settings/sso', body);
+
+export const testSsoSettings = () =>
+  api.post<{ connected: boolean; error: string | null }>('/settings/sso/test');

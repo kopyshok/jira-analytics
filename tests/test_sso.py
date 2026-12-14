@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.core.security import hash_password
 from app.database import get_db
 from app.main import app
+from app.models.app_setting import AppSetting
 from app.models.user import User, UserRole
 from app.services import sso
 
@@ -44,13 +45,18 @@ class _Resp:
 
 
 @pytest.fixture
-def kc(monkeypatch):
+def kc(monkeypatch, testclient_db_session):
     """Включённый вход и подставной Keycloak; claims — что вернёт токен."""
+    for key, value in {
+        sso.KEY_ENABLED: "true",
+        sso.KEY_ISSUER: ISSUER,
+        sso.KEY_CLIENT_ID: CLIENT_ID,
+        sso.KEY_CLIENT_SECRET: "secret",
+        sso.KEY_REDIRECT_URI: "http://testserver/api/v1/auth/sso/callback",
+    }.items():
+        testclient_db_session.add(AppSetting(key=key, value=value))
+    testclient_db_session.commit()
     s = get_settings()
-    monkeypatch.setattr(s, "oidc_issuer", ISSUER)
-    monkeypatch.setattr(s, "oidc_client_id", CLIENT_ID)
-    monkeypatch.setattr(s, "oidc_client_secret", "secret")
-    monkeypatch.setattr(s, "oidc_redirect_uri", "http://testserver/api/v1/auth/sso/callback")
     monkeypatch.setattr(s, "oidc_frontend_url", "")
     monkeypatch.setattr(s, "auth_cookie_secure", False)
     conf = {

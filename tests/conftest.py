@@ -88,14 +88,6 @@ def _insert_stub_user(session) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _sso_off_in_tests(monkeypatch):
-    """Вход через Keycloak из локального .env не должен менять поведение
-    входа в тестах; тесты входа включают его сами (tests/test_sso.py)."""
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "oidc_issuer", None)
-
-
-@pytest.fixture(autouse=True)
 def _bypass_auth_in_tests(request):
     """Bypass JWT auth for all tests.
 

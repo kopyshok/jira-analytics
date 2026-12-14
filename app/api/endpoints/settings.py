@@ -20,6 +20,7 @@ from app.services.plan_sources import PLAN_HOURS_SETTING_KEYS, field_layout, par
 from app.services.jira_migration.fields import FIELD_SETTING_RE
 from app.services.jira_migration.state import STATE_DONE, get_migration_state
 from app.services.token_renewal import expiry_known, load_state, renewal_status, state_key
+from app.services import sso
 
 router = APIRouter()
 
@@ -299,3 +300,86 @@ async def test_confluence_connection(db: Session = Depends(get_db)):
         connected=True,
         user_name=user.get("displayName") or user.get("username"),
     )
+
+
+# --- Корпоративный вход (Keycloak) ---
+
+class SsoSettingsResponse(BaseModel):
+    enabled: bool = False
+    issuer: Optional[str] = None
+    client_id: Optional[str] = None
+    has_secret: bool = False
+    redirect_uri: Optional[str] = None
+
+
+class SsoSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    issuer: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    redirect_uri: Optional[str] = None
+
+
+class SsoTestResponse(BaseModel):
+    connected: bool
+    error: Optional[str] = None
+
+
+def _sso_settings(db: Session) -> SsoSettingsResponse:
+    v = sso.read_settings(db)
+    return SsoSettingsResponse(
+        enabled=v.get(sso.KEY_ENABLED) == "true",
+        issuer=v.get(sso.KEY_ISSUER),
+        client_id=v.get(sso.KEY_CLIENT_ID),
+        has_secret=sso.KEY_CLIENT_SECRET in v,
+        redirect_uri=v.get(sso.KEY_REDIRECT_URI),
+    )
+
+
+@router.get("/sso", response_model=SsoSettingsResponse)
+def get_sso_settings(db: Session = Depends(get_db)):
+    """Настройки корпоративного входа (секрет не отдаётся)."""
+    return _sso_settings(db)
+
+
+@router.put("/sso", response_model=SsoSettingsResponse)
+def save_sso_settings(body: SsoSettingsUpdate, db: Session = Depends(get_db)):
+    """Сохранить настройки входа. Включить можно только заполненные."""
+    for key, value in (
+        (sso.KEY_ISSUER, body.issuer and _with_scheme(body.issuer).rstrip("/")),
+        (sso.KEY_CLIENT_ID, body.client_id),
+        (sso.KEY_REDIRECT_URI, body.redirect_uri),
+    ):
+        if value is not None:
+            _set_setting(db, key, value.strip() or None)
+    if body.client_secret:  # пустое поле — секрет не менять
+        _set_setting(db, sso.KEY_CLIENT_SECRET, body.client_secret.strip())
+    if body.enabled is not None:
+        _set_setting(db, sso.KEY_ENABLED, "true" if body.enabled else "false")
+    db.flush()
+    if body.enabled and sso.config_from(sso.read_settings(db)) is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail="Чтобы включить вход, заполните адрес, номер приложения, секрет и адрес возврата",
+        )
+    db.commit()
+    return _sso_settings(db)
+
+
+@router.post("/sso/test", response_model=SsoTestResponse)
+def test_sso_settings(db: Session = Depends(get_db)):
+    """Проверить, что сервер видит Keycloak по сохранённому адресу."""
+    cfg = sso.config_from(sso.read_settings(db))
+    if cfg is None:
+        return SsoTestResponse(connected=False, error="Сначала заполните и сохраните все поля")
+    try:
+        conf = sso.discovery(cfg)
+    except (httpx.HTTPError, ValueError) as e:
+        return SsoTestResponse(connected=False, error=f"Нет связи с Keycloak: {e}")
+    if str(conf.get("issuer", "")).rstrip("/") != cfg.issuer:
+        return SsoTestResponse(
+            connected=False,
+            error=f"Keycloak называет себя иначе: {conf.get('issuer')}. Проверьте адрес",
+        )
+    return SsoTestResponse(connected=True)
