@@ -1,7 +1,7 @@
 """LLM-провайдер интерфейс + factory.
 
 Поддержка: Gemini (Google AI Studio), OpenRouter (десятки free-моделей),
-DeepSeek (прямой API, платный — V3.2 + R1), OmniRoute (внутренний шлюз).
+DeepSeek (прямой API, платный — V3.2 + R1), OmniRoute и LiteLLM (внутренние шлюзы).
 """
 from typing import Protocol, runtime_checkable
 
@@ -88,6 +88,18 @@ def get_llm_provider(db: Session) -> LLMProvider:
         if model:
             return DeepSeekProvider(api_key=api_key, model=model)
         return DeepSeekProvider(api_key=api_key)
+    if provider_name == "litellm":
+        from app.services.llm.litellm import LiteLLMProvider, load_litellm_settings
+
+        settings = load_litellm_settings(db)
+        model = settings.get("llm_litellm_model", "").strip()
+        if not model:
+            raise ConfigurationError("Выберите модель LiteLLM.")
+        return LiteLLMProvider(
+            base_url=settings.get("llm_litellm_base_url", ""),
+            api_key=settings.get("llm_litellm_api_key", ""),
+            model=model,
+        )
     if provider_name == "omniroute":
         from app.services.llm.omniroute import DEFAULT_BASE_URL, OmniRouteProvider
         kwargs = {

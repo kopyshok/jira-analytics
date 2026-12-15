@@ -80,6 +80,7 @@ async function request<T>(
     });
   }
 
+  const logBody = body && !path.startsWith('/settings/litellm');
   let res: Response;
   try {
     res = await fetch(url.toString(), {
@@ -96,7 +97,7 @@ async function request<T>(
     pushError({
       ts: new Date().toISOString(), method, url: url.toString(),
       status: null, detail: (e as Error).message,
-      requestBody: body ? JSON.stringify(body) : undefined,
+      requestBody: logBody ? JSON.stringify(body) : undefined,
     });
     throw e;
   }
@@ -116,7 +117,7 @@ async function request<T>(
       pushError({
         ts: new Date().toISOString(), method, url: url.toString(),
         status: res.status, detail,
-        requestBody: body ? JSON.stringify(body) : undefined,
+        requestBody: logBody ? JSON.stringify(body) : undefined,
       });
     }
     throw new Error(detail);

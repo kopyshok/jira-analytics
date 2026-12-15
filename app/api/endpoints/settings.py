@@ -22,6 +22,9 @@ from app.services.jira_migration.state import STATE_DONE, get_migration_state
 from app.services.token_renewal import expiry_known, load_state, renewal_status, state_key
 from app.services import sso
 from app.core.auth_deps import get_login_method
+from app.core.ai_deps import require_ai_enabled
+from app.services.llm.base import ConfigurationError
+from app.services.llm.litellm import LiteLLMProvider, load_litellm_settings
 
 router = APIRouter()
 
@@ -198,6 +201,58 @@ def _check_plan_hours_fields(db: Session, key: str, value: Optional[str]) -> Non
     if field_layout(_get_setting(db, key)) != field_layout(value):
         for state in db.query(SyncState).filter(SyncState.entity_name == "issues"):
             state.last_success_at = None
+
+
+class LiteLLMConnection(BaseModel):
+    base_url: str
+    api_key: str = ""
+    model: str = ""
+
+
+@router.get("/litellm")
+def get_litellm_settings(db: Session = Depends(get_db)) -> dict:
+    settings = load_litellm_settings(db)
+    return {
+        "base_url": settings.get("llm_litellm_base_url", ""),
+        "model": settings.get("llm_litellm_model", ""),
+        "has_key": bool(settings.get("llm_litellm_api_key")),
+    }
+
+
+def _litellm_connection(body: LiteLLMConnection, db: Session) -> LiteLLMProvider:
+    # Не отправляем сохранённый ключ на другой адрес.
+    key = body.api_key.strip()
+    if not key:
+        saved = load_litellm_settings(db)
+        if body.base_url.strip().rstrip("/") == saved.get("llm_litellm_base_url"):
+            key = saved.get("llm_litellm_api_key", "")
+    try:
+        return LiteLLMProvider(body.base_url, key, body.model)
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/litellm/models", dependencies=[Depends(require_ai_enabled)])
+async def list_litellm_models(body: LiteLLMConnection, db: Session = Depends(get_db)) -> list[str]:
+    """Проверить адрес и ключ до смены рабочего провайдера."""
+    provider = await run_in_threadpool(_litellm_connection, body, db)
+    try:
+        return await provider.list_models()
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/litellm", dependencies=[Depends(require_ai_enabled)])
+def save_litellm_settings(body: LiteLLMConnection, db: Session = Depends(get_db)) -> dict:
+    provider = _litellm_connection(body, db)
+    if not provider.model:
+        raise HTTPException(status_code=400, detail="Выберите модель LiteLLM.")
+    _set_setting(db, "llm_litellm_base_url", provider.base_url)
+    _set_setting(db, "llm_litellm_api_key", provider.api_key)
+    _set_setting(db, "llm_litellm_model", provider.model)
+    _set_setting(db, "llm_provider", provider.name)
+    db.commit()
+    return get_litellm_settings(db)
 
 
 @router.put("/generic")
