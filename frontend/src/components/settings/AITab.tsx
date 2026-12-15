@@ -64,6 +64,9 @@ type FormValues = {
   omniroute_base_url: string;
   omniroute_key: string;
   omniroute_model: string;
+  litellm_base_url: string;
+  litellm_key: string;
+  litellm_model: string;
   prompt_role: string;
 };
 
@@ -107,6 +110,10 @@ export const AITab: React.FC = () => {
   const [omniRouteModels, setOmniRouteModels] = useState<OmniRouteModelInfo[]>(FALLBACK_OMNIROUTE_MODELS);
   const [omniRouteModelsLoading, setOmniRouteModelsLoading] = useState(false);
 
+  const [liteModels, setLiteModels] = useState<string[]>([]);
+  const [liteLoading, setLiteLoading] = useState(false);
+  const [savedLiteUrl, setSavedLiteUrl] = useState('');
+
   const [promptDefault, setPromptDefault] = useState<PromptDefault | null>(null);
 
   useEffect(() => {
@@ -126,6 +133,8 @@ export const AITab: React.FC = () => {
       const omniRouteBaseUrl = await loadSetting('llm_omniroute_base_url', DEFAULT_OMNIROUTE_BASE_URL);
       const omniRouteKey = await loadSetting('llm_omniroute_api_key', '');
       const omniRouteModel = await loadSetting('llm_omniroute_model', RECOMMENDED_OMNIROUTE);
+      const lite = await llmApi.getLiteLLM().catch(() => null);
+      if (lite?.has_key) setSavedLiteUrl(lite.base_url);
       const def = await llmApi.getPromptDefault().catch(() => null);
       setPromptDefault(def);
       const promptRole = (await loadSetting(PROMPT_KEY, '')) || (def?.system_role ?? '');
@@ -142,6 +151,8 @@ export const AITab: React.FC = () => {
         omniroute_base_url: omniRouteBaseUrl,
         omniroute_key: omniRouteKey,
         omniroute_model: omniRouteModel,
+        litellm_base_url: lite?.base_url ?? '',
+        litellm_model: lite?.model || undefined,
         prompt_role: promptRole,
       });
       const status = await aiStatusApi.get().catch(() => ({ enabled: false }));
@@ -209,40 +220,68 @@ export const AITab: React.FC = () => {
     }
   };
 
+  const refreshLiteModels = async () => {
+    const { litellm_base_url, litellm_key } = form.getFieldsValue();
+    setLiteLoading(true);
+    try {
+      const models = await llmApi.listLiteLLMModels({ base_url: litellm_base_url || '', api_key: litellm_key });
+      setLiteModels(models);
+      if (!models.includes(form.getFieldValue('litellm_model'))) {
+        form.setFieldValue('litellm_model', models.length === 1 ? models[0] : undefined);
+      }
+      if (!models.length) message.warning('Для этого ключа нет доступных моделей.');
+      else message.success('Список моделей LiteLLM обновлён');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : 'Не удалось загрузить модели LiteLLM');
+    } finally {
+      setLiteLoading(false);
+    }
+  };
+
   const onSave = async (values: FormValues) => {
     setLoading(true);
     try {
-      await api.put('/settings/generic', { key: 'llm_provider', value: values.provider });
+      if (values.provider === 'litellm') {
+        const saved = await llmApi.saveLiteLLM({
+          base_url: values.litellm_base_url || '',
+          api_key: values.litellm_key,
+          model: values.litellm_model || '',
+        });
+        setSavedLiteUrl(saved.base_url);
+        form.setFieldsValue({ litellm_base_url: saved.base_url, litellm_key: '' });
+      } else {
+        await api.put('/settings/generic', { key: 'llm_provider', value: values.provider });
 
-      await api.put('/settings/generic', { key: 'llm_gemini_model', value: values.gemini_model });
-      if (values.gemini_key) {
-        await api.put('/settings/generic', { key: 'llm_gemini_api_key', value: values.gemini_key });
+        await api.put('/settings/generic', { key: 'llm_gemini_model', value: values.gemini_model });
+        if (values.gemini_key) {
+          await api.put('/settings/generic', { key: 'llm_gemini_api_key', value: values.gemini_key });
+        }
+
+        await api.put('/settings/generic', { key: 'llm_openrouter_model', value: values.openrouter_model });
+        await api.put('/settings/generic', {
+          key: 'llm_openrouter_fallback_models',
+          value: (values.openrouter_fallback_models || []).join(','),
+        });
+        if (values.openrouter_key) {
+          await api.put('/settings/generic', { key: 'llm_openrouter_api_key', value: values.openrouter_key });
+        }
+
+        await api.put('/settings/generic', { key: 'llm_deepseek_model', value: values.deepseek_model });
+        if (values.deepseek_key) {
+          await api.put('/settings/generic', { key: 'llm_deepseek_api_key', value: values.deepseek_key });
+        }
+
+        await api.put('/settings/generic', {
+          key: 'llm_omniroute_base_url',
+          value: (values.omniroute_base_url || '').trim() || DEFAULT_OMNIROUTE_BASE_URL,
+        });
+        await api.put('/settings/generic', { key: 'llm_omniroute_model', value: values.omniroute_model });
+        // Ключ опционален: пустое поле — сервис без авторизации, поэтому пишем как есть.
+        await api.put('/settings/generic', {
+          key: 'llm_omniroute_api_key',
+          value: values.omniroute_key ?? '',
+        });
       }
-
-      await api.put('/settings/generic', { key: 'llm_openrouter_model', value: values.openrouter_model });
-      await api.put('/settings/generic', {
-        key: 'llm_openrouter_fallback_models',
-        value: (values.openrouter_fallback_models || []).join(','),
-      });
-      if (values.openrouter_key) {
-        await api.put('/settings/generic', { key: 'llm_openrouter_api_key', value: values.openrouter_key });
-      }
-
-      await api.put('/settings/generic', { key: 'llm_deepseek_model', value: values.deepseek_model });
-      if (values.deepseek_key) {
-        await api.put('/settings/generic', { key: 'llm_deepseek_api_key', value: values.deepseek_key });
-      }
-
-      await api.put('/settings/generic', {
-        key: 'llm_omniroute_base_url',
-        value: (values.omniroute_base_url || '').trim() || DEFAULT_OMNIROUTE_BASE_URL,
-      });
-      await api.put('/settings/generic', { key: 'llm_omniroute_model', value: values.omniroute_model });
-      // Ключ опционален: пустое поле — сервис без авторизации, поэтому пишем как есть.
-      await api.put('/settings/generic', {
-        key: 'llm_omniroute_api_key',
-        value: values.omniroute_key ?? '',
-      });
 
       const role = (values.prompt_role ?? '').trim();
       const isDefault = promptDefault && role === promptDefault.system_role.trim();
@@ -251,6 +290,8 @@ export const AITab: React.FC = () => {
         value: isDefault || !role ? null : values.prompt_role,
       });
       message.success('Настройки AI сохранены');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : 'Не удалось сохранить настройки ИИ');
     } finally {
       setLoading(false);
     }
@@ -358,10 +399,14 @@ export const AITab: React.FC = () => {
         form={form}
         layout="vertical"
         onFinish={onSave}
-        disabled={loading || !aiEnabled}
+        disabled={loading || liteLoading || !aiEnabled}
         autoComplete="off"
         onValuesChange={(changed) => {
           if (changed.provider) setProvider(changed.provider);
+          if ('litellm_base_url' in changed || 'litellm_key' in changed) {
+            setLiteModels([]);
+            form.setFieldValue('litellm_model', undefined);
+          }
         }}
       >
         <Form.Item label="Провайдер" name="provider">
@@ -370,6 +415,7 @@ export const AITab: React.FC = () => {
               { value: 'gemini', label: 'Google Gemini' },
               { value: 'openrouter', label: 'OpenRouter (десятки free-моделей)' },
               { value: 'deepseek', label: 'DeepSeek (прямой API, платный)' },
+              { value: 'litellm', label: 'LiteLLM (внутренний шлюз)' },
               { value: 'omniroute', label: 'OmniRoute (внутренний шлюз)' },
               { value: 'anthropic', label: 'Anthropic Claude (заглушка)', disabled: true },
               { value: 'openai', label: 'OpenAI GPT (заглушка)', disabled: true },
@@ -592,6 +638,24 @@ export const AITab: React.FC = () => {
             extra="Если шлюз развёрнут без авторизации — оставьте поле пустым."
           >
             <MaskedInput placeholder="можно оставить пустым" name="omniroute_api_key_field" />
+          </Form.Item>
+        </div>
+
+        <div style={{ display: provider === 'litellm' ? 'block' : 'none' }}>
+          <Form.Item label="Адрес LiteLLM" name="litellm_base_url" extra="HTTPS-адрес шлюза с /v1 или без него.">
+            <Input placeholder="https://litellm.example.com/v1" />
+          </Form.Item>
+          <Form.Item label="Ключ доступа" name="litellm_key"
+            extra={savedLiteUrl ? 'Для сохранённого адреса можно оставить поле пустым. При смене адреса введите ключ заново.' : undefined}>
+            <MaskedInput name="litellm_api_key_field" placeholder={savedLiteUrl ? 'Ключ сохранён' : 'Ключ LiteLLM'} />
+          </Form.Item>
+          <Form.Item name="litellm_model" label={
+            <Space>
+              Модель LiteLLM
+              <Button size="small" loading={liteLoading} onClick={refreshLiteModels}>Обновить список</Button>
+            </Space>
+          } extra="Обновите список, выберите модель и сохраните настройки. Проверка подключения использует сохранённые данные.">
+            <Select showSearch placeholder="Выберите модель" options={liteModels.map(value => ({ value, label: value }))} />
           </Form.Item>
         </div>
 

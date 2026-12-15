@@ -7,6 +7,20 @@ describe('api client', () => {
     vi.resetModules();
   });
 
+  it.each(['/settings/litellm', '/settings/litellm/models'])('keeps keys out of error reports for %s', async path => {
+    vi.stubGlobal('window', { location: new URL('https://example.org/') });
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response('{"detail":"unavailable"}', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { api } = await import('./client');
+    const { getNetworkErrors } = await import('../utils/errorStore');
+    await expect(api.post(path, { api_key: 'test' })).rejects.toThrow('offline');
+    await expect(api.post(path, { api_key: 'test' })).rejects.toThrow('unavailable');
+    expect(getNetworkErrors()).toHaveLength(2);
+    for (const error of getNetworkErrors()) expect(error.requestBody).toBeUndefined();
+  });
+
   it('sends requests when API base URL is relative', async () => {
     vi.stubEnv('VITE_API_BASE_URL', '/api/v1');
     vi.stubGlobal('window', { location: new URL('http://jira-analytics.api-n1.onyx.local/login') });
