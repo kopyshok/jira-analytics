@@ -1,3 +1,4 @@
+import type { PersonField } from './planning';
 import { api, BASE_URL } from './client';
 import { pushError } from '../utils/errorStore';
 import type {
@@ -8,12 +9,16 @@ import type {
 } from '../types/api';
 
 export const getBacklogItems = (
-  view: BacklogView = 'active',
+  view: BacklogView,
+  year: number,
+  quarter: number,
   projectId?: string,
   teams?: string,
   subgroups?: string,
 ) =>
-  api.get<BacklogItemResponse[]>('/backlog', { view, project_id: projectId, teams, subgroups });
+  api.get<BacklogItemResponse[]>('/backlog', {
+    view, year: String(year), quarter: String(quarter), project_id: projectId, teams, subgroups,
+  });
 
 export const createBacklogItem = (data: {
   title: string;
@@ -36,7 +41,7 @@ export const updateBacklogItem = (id: string, data: Partial<{
   title: string;
   project_id: string;
   team: string | null;
-  priority: number;
+  priority: number | null;
   estimate_analyst_hours: number;
   estimate_dev_hours: number;
   estimate_qa_hours: number;
@@ -164,6 +169,17 @@ export const restoreBacklogItem = (id: string) =>
 
 export const setBacklogIncluded = (id: string, included: boolean) =>
   api.patch<{ id: string; included_in_planning: boolean }>(`/backlog/${id}/included`, { included });
+
+export const setProjectPerson = ({ key, ...data }: {
+  key: string; team: string; year: number; quarter: number; field: PersonField; value: string | null; previous: string | null;
+}) => api.patch<{ ok: boolean }>(`/backlog/projects/${encodeURIComponent(key)}/people`, data);
+
+export const setProjectPriority = ({ key, ...data }: {
+  key: string; team: string; year: number; quarter: number; priority: number | null; previous: number | null;
+}) => api.patch<{ priority: number | null }>(`/backlog/projects/${encodeURIComponent(key)}/priority`, data);
+
+export const setProjectIncluded = ({ key, team, included }: { key: string; team: string; included: boolean }) =>
+  api.patch<{ included: boolean }>(`/backlog/projects/${encodeURIComponent(key)}/included`, { team, included });
 
 export type MinorRoleHours = Record<'analyst' | 'dev' | 'qa' | 'opo', number | null>;
 

@@ -12,8 +12,7 @@ import {
   syncScenarioBacklog,
   getScenarioAllocations,
   patchAllocation,
-  patchAllocationAssignee,
-  patchAllocationDeveloper,
+  patchAllocationPerson,
   getScenarioAssigneeCandidates,
   reorderAllocations,
   getScenarioResource,
@@ -344,43 +343,18 @@ export const useSetAllocationSubgroup = () => {
   });
 };
 
-export const usePatchAllocationAssignee = () => {
+export const usePatchAllocationPerson = () => {
   const qc = useQueryClient();
   const { notification } = App.useApp();
-  return useMutation<
-    AllocationResponse,
-    Error,
-    { scenarioId: string; allocId: string; assigneeEmployeeId: string | null }
-  >({
-    mutationFn: ({ scenarioId, allocId, assigneeEmployeeId }) =>
-      patchAllocationAssignee(scenarioId, allocId, assigneeEmployeeId),
-    onSuccess: (_res, vars) => {
-      qc.invalidateQueries({ queryKey: ['planning', 'allocations', vars.scenarioId] });
-      qc.invalidateQueries({ queryKey: ['backlog'] });
-    },
-    onError: () => {
-      notification.error({ title: 'Не удалось сменить аналитика' });
-    },
-  });
-};
-
-export const usePatchAllocationDeveloper = () => {
-  const qc = useQueryClient();
-  const { notification } = App.useApp();
-  return useMutation<
-    AllocationResponse,
-    Error,
-    { scenarioId: string; allocId: string; developerEmployeeId: string | null }
-  >({
-    mutationFn: ({ scenarioId, allocId, developerEmployeeId }) =>
-      patchAllocationDeveloper(scenarioId, allocId, developerEmployeeId),
-    onSuccess: (_res, vars) => {
-      qc.invalidateQueries({ queryKey: ['planning', 'allocations', vars.scenarioId] });
-      qc.invalidateQueries({ queryKey: ['backlog'] });
-    },
-    onError: () => {
-      notification.error({ title: 'Не удалось сменить разработчика' });
-    },
+  return useMutation({
+    mutationFn: patchAllocationPerson,
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] }),
+      qc.invalidateQueries({ queryKey: ['backlog'] }),
+      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
+      qc.invalidateQueries({ queryKey: ['gantt'] }),
+    ]),
+    onError: (error) => notification.error({ title: 'Не удалось сохранить назначение', description: error.message }),
   });
 };
 
@@ -460,8 +434,9 @@ export function usePatchBacklogPriority() {
   const { notification } = App.useApp();
   return useMutation({
     mutationFn: ({ backlogItemId, priority }: { backlogItemId: string; priority: number | null }) =>
-      updateBacklogItem(backlogItemId, { priority: priority ?? undefined }),
+      updateBacklogItem(backlogItemId, { priority }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['projects-portfolio'] });
       qc.invalidateQueries({ queryKey: ['backlog'] });
       qc.invalidateQueries({ queryKey: ['planning', 'scenarios'] });
       qc.invalidateQueries({ queryKey: ['planning', 'allocations'] });

@@ -15,6 +15,8 @@ from app.database import get_db
 from app.models import (
     BacklogItem,
     Employee,
+    Issue,
+    PlanningScenario,
     ResourcePlan,
     ResourcePlanAssignment,
     ResourcePlanWatch,
@@ -42,10 +44,14 @@ from app.services.involvement_default_service import (
 from app.services.personal_settings import personal_for
 from app.services.plan_quality_service import PlanQualityService
 from app.services.resource_planning_service import (
+    ProjectPinConflict,
+    ResourceItem,
     ResourcePlanningService,
     _resolve_parallel_count_legacy,
     lock_plan,
     opo_part,
+    queue_positions,
+    resource_items,
 )
 
 router = APIRouter()
@@ -338,6 +344,8 @@ def _assignment_to_out(
     other_subgroup: bool = False,
     other_subgroup_ranges: Optional[List["DateSpan"]] = None,
     subgroup_id: Optional[str] = None,
+    context: Optional[ResourceItem] = None,
+    queue_position: Optional[int] = None,
 ) -> "AssignmentOut":
     """Конвертировать ORM-объект ResourcePlanAssignment в AssignmentOut.
 
@@ -346,12 +354,19 @@ def _assignment_to_out(
     """
     bi = a.backlog_item
     issue = bi.issue if bi else None
+    people = context.people if context else None
     emp = a.employee
+    # ponytail: ленивая загрузка родителя — по запросу на проект, не на фазу.
+    parent = issue.parent if issue and issue.parent_id else None
+    if parent and not (parent.issue_type or "").lower().startswith(("инициатива", "initiative")):
+        parent = None
     return AssignmentOut(
         id=a.id,
         backlog_item_id=a.backlog_item_id,
         backlog_item_key=issue.key if issue else None,
         backlog_item_title=bi.title if bi else "",
+        project_key=parent.key if parent else None,
+        project_title=parent.summary if parent else None,
         phase=a.phase,
         employee_id=a.employee_id,
         employee_name=emp.display_name if emp else None,
@@ -370,25 +385,27 @@ def _assignment_to_out(
         manual_edit_at=a.manual_edit_at,
         predecessor_ids=predecessor_ids or [],
         unavailable_days=unavailable_days or [],
-        scenario_assignee_employee_id=bi.assignee_employee_id if bi else None,
+        scenario_assignee_employee_id=people.assignee_employee_id if people else (bi.assignee_employee_id if bi else None),
         scenario_assignee_name=(
-            bi.assignee.display_name if bi and bi.assignee else None
+            people.assignee_display_name if people else (bi.assignee.display_name if bi and bi.assignee else None)
         ),
-        priority=bi.priority if bi else None,
+        priority=context.priority if context else (bi.priority if bi else None),
+        queue_position=queue_position,
         chunk_index=chunk_index,
         chunks_total=chunks_total,
         out_of_quarter=a.out_of_quarter,
         daily_hours=_parse_daily_hours(a.daily_hours_json),
         worklog_hours_actual=worklog_hours_actual,
         subgroup_id=subgroup_id
-        or (getattr(issue, "effective_subgroup_id", None) if issue else None),
+        or (people.subgroup_id if people else getattr(issue, "effective_subgroup_id", None)),
         other_subgroup=other_subgroup,
         other_subgroup_ranges=other_subgroup_ranges or [],
     )
 
 
 def _plan_subgroups(
-    db: Session, plan: ResourcePlan, assignments: Sequence[ResourcePlanAssignment]
+    db: Session, plan: ResourcePlan, assignments: Sequence[ResourcePlanAssignment],
+    context: Optional[Dict[str, ResourceItem]] = None,
 ) -> tuple[Dict[str, str], Dict[str, List[str]]]:
     """Группы на диаграмме плана команды с делением.
 
@@ -410,13 +427,16 @@ def _plan_subgroups(
         # Квартал не разбирается — диаграмма ниже ответит 422.
         return {}, {}
     records = ss.load_team(db, team)
+    if context is None:
+        context = resource_items(db, plan, list({a.backlog_item for a in assignments if a.backlog_item}))
     work: Dict[str, str] = {}
     for a in assignments:
-        bi = a.backlog_item
-        issue = bi.issue if bi else None
+        if a.backlog_item_id not in context:
+            continue
+        people = context[a.backlog_item_id].people
         gid = ss.work_group(
-            getattr(issue, "effective_subgroup_id", None) if issue else None,
-            records.get((bi.assignee_employee_id if bi else None) or "", []),
+            people.subgroup_id,
+            records.get(people.assignee_employee_id or "", []),
             q_start,
             q_end,
         )
@@ -484,6 +504,7 @@ def _other_subgroup_marks(
 def _compute_worklog_hours_actual(
     db: Session,
     assignments: List["ResourcePlanAssignment"],
+    team: Optional[str] = None,
 ) -> Dict[str, float]:
     """Вернуть {assignment_id: часы из Worklog} для окна [start_date..end_date].
 
@@ -515,6 +536,26 @@ def _compute_worklog_hours_actual(
     if not valid:
         return out
 
+    # У проекта фаза одна на команду, а работа списывается и на её этапы.
+    # Этап со своей строкой старого плана не дублируем под проектом.
+    roots = {iid: iid for iid in issue_ids}
+    if team:
+        from app.services.plan_common import subtree_ids
+        from app.services.project_stages import EPICS, _initiative
+
+        projects = {
+            iid for a, _, iid in valid
+            if a.backlog_item.issue and _initiative(a.backlog_item.issue)
+        }
+        if projects:
+            epics = dict(db.query(Issue.id, Issue.parent_id).filter(
+                Issue.parent_id.in_(projects), Issue.team == team,
+                Issue.issue_type.in_(EPICS), Issue.id.not_in(issue_ids),
+            ).all())
+            for epic, subtree in subtree_ids(db, list(epics)).items():
+                for iid in subtree:
+                    roots.setdefault(iid, epics[epic])
+
     # Глобальный диапазон, ограничивающий выборку (минимум start, максимум end).
     min_start = min(a.start_date for a, _, _ in valid)
     max_end = max(a.end_date for a, _, _ in valid)
@@ -531,7 +572,7 @@ def _compute_worklog_hours_actual(
             func.sum(_Worklog.hours).label("h"),
         ).where(
             _Worklog.employee_id.in_(emp_ids),
-            _Worklog.issue_id.in_(issue_ids),
+            _Worklog.issue_id.in_(list(roots)),
             _Worklog.started_at >= start_dt,
             _Worklog.started_at < end_dt,
         ).group_by(_Worklog.employee_id, _Worklog.issue_id, started_date)
@@ -541,20 +582,43 @@ def _compute_worklog_hours_actual(
     buckets: Dict[tuple[str, str], Dict[str, float]] = {}
     for emp_id, issue_id, d_raw, h in rows:
         d_str = d_raw if isinstance(d_raw, str) else d_raw.isoformat()
-        buckets.setdefault((emp_id, issue_id), {})[d_str] = float(h or 0.0)
+        bucket = buckets.setdefault((emp_id, roots[issue_id]), {})
+        bucket[d_str] = bucket.get(d_str, 0.0) + float(h or 0.0)
 
-    # Распределить по assignment'ам.
+    # Соседние части одной фазы могут делить день у одного сотрудника.
+    # Делим факт по плановым часам дня. Если раскладки нет — поровну.
+    windows: Dict[tuple[str, str, str], list[tuple[str, float]]] = {}
     for a, emp_id, issue_id in valid:
         bucket = buckets.get((emp_id, issue_id), {})
         if not bucket:
             continue
-        total = 0.0
+        daily = _parse_daily_hours(a.daily_hours_json) or {}
         d = a.start_date
         while d <= a.end_date:
-            total += bucket.get(d.isoformat(), 0.0)
+            day = d.isoformat()
+            if day in bucket:
+                windows.setdefault((emp_id, issue_id, day), []).append((a.id, daily.get(day, 0.0)))
             d += _td2(days=1)
-        out[a.id] = total
+    for (emp_id, issue_id, day), parts in windows.items():
+        actual = buckets[emp_id, issue_id][day]
+        total = sum(hours for _, hours in parts)
+        for aid, hours in parts:
+            out[aid] += actual * (hours / total if total else 1 / len(parts))
     return out
+
+
+def _assignment_actual(db: Session, a: ResourcePlanAssignment, team: Optional[str]) -> float:
+    """Та же доля факта, что в диаграмме, при запросе одной части."""
+    if not a.employee_id or not a.start_date or not a.end_date:
+        return 0.0
+    parts = db.scalars(select(ResourcePlanAssignment).where(
+        ResourcePlanAssignment.plan_id == a.plan_id,
+        ResourcePlanAssignment.backlog_item_id == a.backlog_item_id,
+        ResourcePlanAssignment.employee_id == a.employee_id,
+        ResourcePlanAssignment.end_date >= a.start_date,
+        ResourcePlanAssignment.start_date <= a.end_date,
+    )).all()
+    return _compute_worklog_hours_actual(db, list(parts), team).get(a.id, 0.0)
 
 
 class ResourcePlanCreate(BaseModel):
@@ -597,6 +661,9 @@ class AssignmentOut(BaseModel):
     backlog_item_id: str
     backlog_item_key: Optional[str] = None  # Jira issue key
     backlog_item_title: str
+    # Этап проекта: родительская инициатива эпика. Диаграмма собирает этапы под ней.
+    project_key: Optional[str] = None
+    project_title: Optional[str] = None
     phase: str
     employee_id: Optional[str]
     employee_name: Optional[str]
@@ -616,14 +683,11 @@ class AssignmentOut(BaseModel):
     manual_edit_at: Optional[datetime] = None
     predecessor_ids: List[str] = []
     unavailable_days: List[UnavailableDay] = []
-    # Главный исполнитель инициативы из утверждённого сценария
-    # (BacklogItem.assignee_employee_id). Используется фронтом для
-    # группировки/сортировки задач на Gantt.
+    # Исполнитель и приоритет проекта относятся к команде плана.
     scenario_assignee_employee_id: Optional[str] = None
     scenario_assignee_name: Optional[str] = None
-    # Приоритет инициативы (BacklogItem.priority). Чем выше число — тем выше
-    # приоритет, фронт сортирует задачи по этому полю внутри одного исполнителя.
     priority: Optional[int] = None
+    queue_position: Optional[int] = None
     # Авто-сплит отключён, поля сохранены для обратной совместимости с фронтом.
     chunk_index: Optional[int] = None
     chunks_total: Optional[int] = None
@@ -1247,6 +1311,16 @@ def create_plan(
     _: User = Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
+    if data.scenario_id is not None:
+        scenario = db.get(PlanningScenario, data.scenario_id)
+        if not scenario:
+            raise HTTPException(404, "Сценарий не найден")
+        if (
+            (scenario.team and scenario.team != data.team)
+            or (scenario.year and scenario.year != data.year)
+            or (scenario.quarter and cto.quarter_num(scenario.quarter) != cto.quarter_num(data.quarter))
+        ):
+            raise HTTPException(409, "Команда и квартал плана должны совпадать со сценарием")
     plan = ResourcePlan(**data.model_dump())
     db.add(plan)
     db.commit()
@@ -1303,7 +1377,7 @@ def compute_plan(
         svc = ResourcePlanningService(db)
         try:
             svc.compute_schedule(plan_id)
-        except Exception:
+        except Exception as exc:
             # Не оставлять план в `computing` если расчёт упал — иначе UI
             # бесконечно показывает «Считается…» и блокирует кнопку.
             db.rollback()
@@ -1311,6 +1385,8 @@ def compute_plan(
             if plan2 and plan2.status == "computing":
                 plan2.status = "stale"
                 db.commit()
+            if isinstance(exc, ProjectPinConflict):
+                raise HTTPException(409, str(exc)) from exc
             raise
         db.refresh(plan)
         return plan
@@ -1967,6 +2043,7 @@ def get_gantt(
                 joinedload(ResourcePlanAssignment.backlog_item)
                 .joinedload(BacklogItem.assignee)
             )
+            .options(joinedload(ResourcePlanAssignment.backlog_item).joinedload(BacklogItem.developer))
             .options(joinedload(ResourcePlanAssignment.employee))
             .where(ResourcePlanAssignment.plan_id == plan_id)
             .order_by(ResourcePlanAssignment.start_date)
@@ -2091,8 +2168,11 @@ def get_gantt(
             d += _td(days=1)
         return out
 
-    worklog_map = _compute_worklog_hours_actual(db, assignments_raw)
-    work_groups, employee_subgroups = _plan_subgroups(db, plan, assignments_raw)
+    worklog_map = _compute_worklog_hours_actual(db, assignments_raw, plan.team)
+    items = list({a.backlog_item for a in assignments_raw if a.backlog_item})
+    context = resource_items(db, plan, items)
+    queue = queue_positions(db, plan, items, context)
+    work_groups, employee_subgroups = _plan_subgroups(db, plan, assignments_raw, context)
     other_whole, other_spans = _other_subgroup_marks(
         db, plan, assignments_raw, work_groups
     )
@@ -2110,6 +2190,8 @@ def get_gantt(
                 DateSpan(start=lo, end=hi) for lo, hi in other_spans.get(a.id, [])
             ],
             subgroup_id=work_groups.get(a.id),
+            context=context.get(a.backlog_item_id),
+            queue_position=queue.get(a.backlog_item_id),
         )
         for a in assignments_raw
     ]
@@ -2869,10 +2951,13 @@ def list_assignment_candidates(
     jira_id: Optional[str] = None
     item = a.backlog_item
     if item is not None:
+        context = resource_items(db, plan, [item])[item.id]
         if a.phase == "dev":
-            jira_id = jira_developers_for_items(db, [item], q_start, q_end).get(item.id)
+            source = context.jira_item
+            if source:
+                jira_id = jira_developers_for_items(db, [source], q_start, q_end).get(source.id)
         else:
-            jira_id = item.assignee_employee_id
+            jira_id = context.people.assignee_employee_id
     item_id, phase = a.backlog_item_id, a.phase
     groups = candidate_groups(
         db,
@@ -3161,83 +3246,22 @@ def patch_assignment(
             if not a:
                 raise HTTPException(404, "Assignment vanished after reschedule")
 
-        # Snapshot values before commit (SQLite session expire caveat)
-        a_id = a.id
-        a_backlog_item_id = a.backlog_item_id
-        a_backlog_item_key = (a.backlog_item.issue.key if a.backlog_item and a.backlog_item.issue else None)
-        a_backlog_item_title = a.backlog_item.title if a.backlog_item else ""
-        a_phase = a.phase
-        a_part_number = a.part_number
-        a_opo_part = a.opo_part
-        a_hours_allocated = a.hours_allocated
-        a_start_date = a.start_date
-        a_end_date = a.end_date
-        a_is_on_critical_path = a.is_on_critical_path
-        a_slack_days = a.slack_days
-        a_employee_id = a.employee_id
-        a_employee_role = a.employee.role if a.employee else None
-        a_is_pinned = a.is_pinned
-        a_pinned_employee = a.pinned_employee
-        a_pinned_start = a.pinned_start
-        a_pinned_split = a.pinned_split
-        a_manual_edit_at = a.manual_edit_at
-        a_priority = a.backlog_item.priority if a.backlog_item else None
-        a_scenario_assignee_id = a.backlog_item.assignee_employee_id if a.backlog_item else None
-        a_scenario_assignee_name = (
-            a.backlog_item.assignee.display_name if a.backlog_item and a.backlog_item.assignee else None
+        # Снимок до commit, чтобы ответ не расходился с полной диаграммой.
+        from app.models.phase_predecessor import PhasePredecessor
+
+        predecessor_ids = db.scalars(
+            select(PhasePredecessor.predecessor_assignment_id).where(
+                PhasePredecessor.successor_assignment_id == a.id
+            )
+        ).all()
+        context = resource_items(db, plan, [a.backlog_item])[a.backlog_item_id]
+        result = _assignment_to_out(
+            a, context=context, predecessor_ids=list(predecessor_ids),
+            unavailable_days=_compute_unavailable_days_for_assignment(db, a),
+            worklog_hours_actual=_assignment_actual(db, a, plan.team),
         )
-        a_out_of_quarter = a.out_of_quarter
-        a_daily_hours = _parse_daily_hours(a.daily_hours_json)
-
-        # Подтянуть predecessor_ids и unavailable_days, чтобы фронт после PATCH
-        # видел актуальное состояние без полного рефетча (нужно для корректного
-        # отображения связей в сайдбаре сразу после смены сотрудника/дат).
-        from app.models.phase_predecessor import PhasePredecessor as _PP
-        a_predecessor_ids = [
-            row[0]
-            for row in db.execute(
-                select(_PP.predecessor_assignment_id).where(
-                    _PP.successor_assignment_id == a_id
-                )
-            ).all()
-        ]
-        a_unavailable_days = _compute_unavailable_days_for_assignment(db, a)
-
         db.commit()
-        db.refresh(a)
-
-        emp_name = a.employee.display_name if a.employee else None
-
-        return AssignmentOut(
-            id=a_id,
-            backlog_item_id=a_backlog_item_id,
-            backlog_item_key=a_backlog_item_key,
-            backlog_item_title=a_backlog_item_title,
-            phase=a_phase,
-            employee_id=a_employee_id,
-            employee_name=emp_name,
-            employee_role=a_employee_role,
-            part_number=a_part_number,
-            opo_part=a_opo_part,
-            hours_allocated=a_hours_allocated,
-            start_date=a_start_date,
-            end_date=a_end_date,
-            is_on_critical_path=a_is_on_critical_path,
-            slack_days=a_slack_days,
-            is_pinned=a_is_pinned,
-            pinned_employee=a_pinned_employee,
-            pinned_start=a_pinned_start,
-            pinned_split=a_pinned_split,
-            manual_edit_at=a_manual_edit_at,
-            priority=a_priority,
-            scenario_assignee_employee_id=a_scenario_assignee_id,
-            scenario_assignee_name=a_scenario_assignee_name,
-            out_of_quarter=a_out_of_quarter,
-            daily_hours=a_daily_hours,
-            worklog_hours_actual=0.0,
-            predecessor_ids=a_predecessor_ids,
-            unavailable_days=a_unavailable_days,
-        )
+        return result
 
     out = work()
     _announce(event_bus, bookings=True)
@@ -4829,7 +4853,10 @@ def explain_assignment(
 
     return {
         # Новый shape (Task 9)
-        "assignment": _assignment_to_out(a).model_dump(mode="json"),
+        "assignment": _assignment_to_out(
+            a, context=resource_items(db, plan, [a.backlog_item])[a.backlog_item_id],
+            worklog_hours_actual=_assignment_actual(db, a, plan.team),
+        ).model_dump(mode="json"),
         "conflicts": conflicts_out,
         "algorithm_log": _build_algorithm_log(
             a, plan, all_emp_assignments, same_item_assignments,

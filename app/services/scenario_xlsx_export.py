@@ -19,6 +19,9 @@ from app.models import (
     ScenarioAllocation, ScenarioRule,
 )
 from app.services import opo_policy
+from app.services.backlog_service import is_initiative_type
+from app.services.project_people import People, approved_projects, people_for, team_sources
+from app.services.project_stages import EPICS
 from app.services import subgroup_shares as ss
 from app.services.allocation_estimates import effective_estimate_hours
 from app.services.continuation_service import ContinuationService
@@ -103,6 +106,7 @@ class ScenarioExportContext:
 
     scenario: PlanningScenario
     allocations: list[ScenarioAllocation]
+    priorities: dict[str, Optional[int]]
     resource_summary: ResourceSummary
     resource_base: ResourceBase
     scenario_rules: list[ScenarioRule]
@@ -115,10 +119,7 @@ class ScenarioExportContext:
     generated_at: datetime
     period_start: date
     period_end: date  # exclusive
-    # display_name → role code, по всем активным сотрудникам. Нужен для
-    # резолвинга роли исполнителя задачи, когда assignee_employee_id не
-    # заполнен вручную и приходится сопоставлять по имени из Jira.
-    role_by_display_name: dict[str, str]
+    people: dict[str, People]
     # {allocation_id: {is_continuation, spent_total, ...}} — для skip-логики
     # «continuation без override» в total-расчётах.
     continuation_info: dict[str, dict]
@@ -168,21 +169,9 @@ def _drop_opo(values: list, opo_off: bool) -> list:
     return values[:7] + values[8:]
 
 
-def _analyst_name(item: BacklogItem) -> str:
-    """Имя в колонке «Аналитик» — как в сценарии: выбранный вручную, иначе
-    исполнитель из Jira, иначе привязанный сотрудник."""
-    assignee = getattr(item, "assignee", None)
-    if item.assignee_manual:
-        return assignee.display_name if assignee else ""
-    issue = getattr(item, "issue", None)
-    if issue is not None and issue.assignee_display_name:
-        return issue.assignee_display_name
-    return assignee.display_name if assignee else ""
-
-
 def _initiative_row_mid(
     alloc: ScenarioAllocation, *, included: bool, opo_off: bool = False,
-    group: Optional[str] = None,
+    group: Optional[str] = None, priority: Optional[int] = None, people: Optional[People] = None,
 ) -> list:
     """Row values for Mid-11 (included) or Mid-10 (excluded) sheets.
 
@@ -190,6 +179,7 @@ def _initiative_row_mid(
     """
     item = alloc.backlog_item
     issue = getattr(item, "issue", None)
+    people = people or people_for(item, {})
     key = issue.key if issue else ""
     analyst, dev, qa, opo = _demand_by_role(alloc)
     # analyst/dev уже включают свою долю ОПЭ, поэтому в «Итого» ОПЭ не
@@ -199,8 +189,8 @@ def _initiative_row_mid(
     base = [
         key,
         item.title,
-        item.priority,
-        item.customer or "",
+        priority,
+        people.customer or "",
         round(analyst, 1),
         round(dev, 1),
         round(qa, 1),
@@ -209,11 +199,10 @@ def _initiative_row_mid(
     ]
     base = _drop_opo(base, opo_off)
     if included:
-        base.append(round(alloc.planned_hours or 0.0, 1))
+        base.append(total if issue and is_initiative_type(issue.issue_type) else round(alloc.planned_hours or 0.0, 1))
     base.append(goals)
-    developer = getattr(item, "developer", None)
-    base.append(_analyst_name(item))
-    base.append(developer.display_name if developer else "")
+    base.append(people.assignee_display_name or "")
+    base.append(people.developer_display_name or "")
     if group is not None:
         base.append(group)
     return base
@@ -287,27 +276,6 @@ def _stamp_row_borders(
 ANALYST_SUBSTITUTE_ROLES = {"project_manager", "consultant", "RP"}
 
 
-def _resolve_assignee_role(
-    item: BacklogItem, ctx: ScenarioExportContext,
-) -> Optional[str]:
-    """Роль исполнителя задачи. Повторяет логику /planning endpoint:
-    0) исполнителя выбрали (или сняли) в сценарии вручную — только его роль,
-       имя исполнителя из Jira не подставляется;
-    1) `BacklogItem.assignee.role` (если назначен сотрудник);
-    2) lookup `Issue.assignee_display_name` → `role_by_display_name`
-       (если в Jira указан исполнитель по имени).
-    """
-    assignee = getattr(item, "assignee", None)
-    if item.assignee_manual:
-        return assignee.role if assignee is not None else None
-    if assignee is not None and assignee.role:
-        return assignee.role
-    issue = getattr(item, "issue", None)
-    if issue is not None and issue.assignee_display_name:
-        return ctx.role_by_display_name.get(issue.assignee_display_name)
-    return None
-
-
 def _planned_hours_by_role(ctx: ScenarioExportContext) -> dict[str, float]:
     """Запланированные часы по ролям с учётом исполнителя.
 
@@ -321,21 +289,43 @@ def _planned_hours_by_role(ctx: ScenarioExportContext) -> dict[str, float]:
         if not a.included_flag:
             continue
         # Continuation без override — не учитываем в плановой норме.
-        if should_skip_in_plan(a, ctx.continuation_info.get(a.id)):
+        project = a.backlog_item.issue and is_initiative_type(a.backlog_item.issue.issue_type)
+        if not project and should_skip_in_plan(a, ctx.continuation_info.get(a.id)):
             continue
         analyst, dev, qa, _opo = _demand_by_role(a)
         total_est = analyst + dev + qa
         if total_est <= 0:
             continue
-        p = a.planned_hours or 0.0
+        p = total_est if project else a.planned_hours or 0.0
         analyst_target = "analyst"
-        assignee_role = _resolve_assignee_role(a.backlog_item, ctx)
+        assignee_role = ctx.people[a.id].assignee_role
         if assignee_role and assignee_role in ANALYST_SUBSTITUTE_ROLES:
             analyst_target = assignee_role
         out[analyst_target] = out.get(analyst_target, 0.0) + p * analyst / total_est
         out["dev"] = out.get("dev", 0.0) + p * dev / total_est
         out["qa"] = out.get("qa", 0.0) + p * qa / total_est
     return out
+
+
+def _write_usage(cell, planned: float, capacity: float) -> None:
+    """При нулевом ресурсе процент не определён. План без ресурса — дефицит."""
+    cell.alignment = _Style.RIGHT
+    if capacity <= 0:
+        cell.value = "нет ресурса" if planned > 0 else "—"
+        if planned > 0:
+            cell.fill = _Style.RED_BG
+            cell.font = _Style.RED_BOLD_FONT
+        return
+    usage = planned / capacity
+    cell.value = round(usage, 4)
+    cell.number_format = "0%"
+    if usage < 0.8:
+        cell.fill = _Style.GREEN_BG
+    elif usage <= 1.10:
+        cell.fill = _Style.YELLOW_BG
+    else:
+        cell.fill = _Style.RED_BG
+        cell.font = _Style.RED_BOLD_FONT
 
 
 def _absence_hours_in_period(absence: Absence, ctx: ScenarioExportContext) -> float:
@@ -453,6 +443,19 @@ class ScenarioXlsxExporter:
             .all()
         )
 
+        from app.services.planning_candidates import export_rows
+        from app.services.project_stages import project_period, team_priorities
+
+        allocations = export_rows(self.db, scenario, allocations)
+        period = project_period(scenario)
+        frozen = approved_projects(self.db, scenario.id, scenario.team) if scenario.status == "approved" else {}
+        ranks = team_priorities(self.db, [a.backlog_item.issue_id for a in allocations
+                                          if a.backlog_item.issue_id], scenario.team, period)
+        priorities = {
+            a.id: frozen[a.backlog_item_id].priority if a.backlog_item_id in frozen
+            else ranks.get(a.backlog_item.issue_id, a.backlog_item.priority) for a in allocations
+        }
+
         rb_service = ResourceBaseService(self.db)
         resource_base = rb_service.compute(scenario)
         resource_summary = rb_service.compute_summary(scenario)
@@ -520,6 +523,12 @@ class ScenarioXlsxExporter:
             if e.display_name and e.role
         }
 
+        sources = team_sources(self.db, scenario.team, [a.backlog_item for a in allocations], period=period)
+        people = {
+            a.id: frozen[a.backlog_item_id].people if a.backlog_item_id in frozen
+            else people_for(a.backlog_item, sources, role_by_display_name) for a in allocations
+        }
+
         # Continuation info: для пропуска «continuation без override» в плановых
         # тоталах. Считается один раз и кэшируется в ctx.
         continuation_info = ContinuationService(self.db).compute_for_scenario(
@@ -534,10 +543,9 @@ class ScenarioXlsxExporter:
             names = {g["id"]: g["name"] for g in resource_summary.subgroups}
             records = ss.load_team(self.db, scenario.team)
             for a in allocations:
-                item = a.backlog_item
                 gid = ss.work_group(
-                    item.issue.effective_subgroup_id if item.issue else None,
-                    records.get(item.assignee_employee_id or "", []),
+                    people[a.id].subgroup_id,
+                    records.get(people[a.id].assignee_employee_id or "", []),
                     period_start,
                     period_end - timedelta(days=1),
                 )
@@ -547,6 +555,7 @@ class ScenarioXlsxExporter:
         return ScenarioExportContext(
             scenario=scenario,
             allocations=allocations,
+            priorities=priorities,
             resource_summary=resource_summary,
             resource_base=resource_base,
             scenario_rules=scenario_rules,
@@ -559,7 +568,7 @@ class ScenarioXlsxExporter:
             generated_at=datetime.utcnow(),
             period_start=period_start,
             period_end=period_end,
-            role_by_display_name=role_by_display_name,
+            people=people,
             continuation_info=continuation_info,
             group_by_alloc=group_by_alloc,
             group_order=group_order,
@@ -590,15 +599,12 @@ class ScenarioXlsxExporter:
         total_capacity = round(summary.available_total, 1)
         planned_by_role = _planned_hours_by_role(ctx)
         total_planned = round(sum(planned_by_role.values()), 1)
-        leftover = round(max(0.0, total_capacity - total_planned), 1)
+        leftover = round(total_capacity - total_planned, 1)
         included_n = sum(1 for a in ctx.allocations if a.included_flag)
         excluded_n = sum(1 for a in ctx.allocations if not a.included_flag)
         qa_avail = summary.available_by_role.get("qa", 0.0)
         qa_planned = planned_by_role.get("qa", 0.0)
         qa_deficit = round(min(0.0, qa_avail - qa_planned), 1)
-        usage_pct = (
-            round(total_planned / total_capacity, 4) if total_capacity > 0 else 0.0
-        )
         absences_total_hours = round(
             sum(_absence_hours_in_period(a, ctx) for a in ctx.absences), 1,
         )
@@ -608,7 +614,7 @@ class ScenarioXlsxExporter:
             ("Ёмкость, ч", total_capacity, "#,##0"),
             ("План, ч", total_planned, "#,##0"),
             ("Остаток, ч", leftover, "#,##0"),
-            ("Использование", usage_pct, "0%"),
+            ("Использование", None, "0%"),
         ]
         for i, (label, value, fmt) in enumerate(pairs_5):
             col = 1 + i * 2
@@ -619,16 +625,9 @@ class ScenarioXlsxExporter:
             v.font = _Style.BOLD_FONT
             v.alignment = _Style.RIGHT
             v.number_format = fmt
-        # Usage % conditional fill (col 8)
-        if total_capacity > 0:
-            v = ws.cell(row=5, column=8)
-            if usage_pct < 0.8:
-                v.fill = _Style.GREEN_BG
-            elif usage_pct <= 1.10:
-                v.fill = _Style.YELLOW_BG
-            else:
-                v.fill = _Style.RED_BG
-                v.font = _Style.RED_BOLD_FONT
+        _write_usage(ws.cell(row=5, column=8), total_planned, total_capacity)
+        if leftover < 0:
+            ws.cell(row=5, column=6).font = _Style.RED_BOLD_FONT
 
         # Row 6
         pairs_6 = [
@@ -666,14 +665,13 @@ class ScenarioXlsxExporter:
             c.alignment = _Style.CENTER if c_idx > 1 else _Style.LEFT
 
         role_month = _per_role_per_month(ctx)
-        planned_by_role = _planned_hours_by_role(ctx)
-
+        # Часы роли без сотрудников входят в общий план и должны быть видны в разбивке.
+        roles = list(summary.roles)
+        roles.extend(role for role, hours in planned_by_role.items() if hours > 0 and role not in summary.roles)
         total_per_month = [0.0, 0.0, 0.0]
-        total_capacity_sum = 0.0
-        total_planned_sum = 0.0
 
         r_idx = header_row + 1
-        for role in summary.roles:
+        for role in roles:
             role_label = (
                 ctx.roles_by_code[role].label if role in ctx.roles_by_code else role
             )
@@ -692,12 +690,10 @@ class ScenarioXlsxExporter:
             ws.cell(row=r_idx, column=5, value=round(capacity, 1)).number_format = "#,##0"
             ws.cell(row=r_idx, column=5).font = _Style.BOLD_FONT
             ws.cell(row=r_idx, column=5).alignment = _Style.RIGHT
-            total_capacity_sum += capacity
 
             planned = round(planned_by_role.get(role, 0.0), 1)
             ws.cell(row=r_idx, column=6, value=planned).number_format = "#,##0"
             ws.cell(row=r_idx, column=6).alignment = _Style.RIGHT
-            total_planned_sum += planned
 
             leftover_r = round(capacity - planned, 1)
             leftover_cell = ws.cell(row=r_idx, column=7, value=leftover_r)
@@ -706,17 +702,7 @@ class ScenarioXlsxExporter:
             if leftover_r < 0:
                 leftover_cell.font = _Style.RED_BOLD_FONT
 
-            usage = (planned / capacity) if capacity > 0 else 0.0
-            usage_cell = ws.cell(row=r_idx, column=8, value=round(usage, 4))
-            usage_cell.number_format = "0%"
-            usage_cell.alignment = _Style.RIGHT
-            if usage < 0.8:
-                usage_cell.fill = _Style.GREEN_BG
-            elif usage <= 1.10:
-                usage_cell.fill = _Style.YELLOW_BG
-            else:
-                usage_cell.fill = _Style.RED_BG
-                usage_cell.font = _Style.RED_BOLD_FONT
+            _write_usage(ws.cell(row=r_idx, column=8), planned, capacity)
 
             r_idx += 1
 
@@ -734,9 +720,9 @@ class ScenarioXlsxExporter:
             c.number_format = "#,##0"
             c.alignment = _Style.RIGHT
         for c_idx, value in [
-            (5, round(total_capacity_sum, 1)),
-            (6, round(total_planned_sum, 1)),
-            (7, round(total_capacity_sum - total_planned_sum, 1)),
+            (5, total_capacity),
+            (6, total_planned),
+            (7, leftover),
         ]:
             c = ws.cell(row=total_row_idx, column=c_idx, value=value)
             c.font = _Style.BOLD_FONT
@@ -744,15 +730,11 @@ class ScenarioXlsxExporter:
             c.border = _Style.TOTALS_BORDER
             c.number_format = "#,##0"
             c.alignment = _Style.RIGHT
-        total_usage = (
-            total_planned_sum / total_capacity_sum if total_capacity_sum > 0 else 0.0
-        )
-        c = ws.cell(row=total_row_idx, column=8, value=round(total_usage, 4))
+        c = ws.cell(row=total_row_idx, column=8)
         c.font = _Style.BOLD_FONT
         c.fill = _Style.TOTALS_FILL
         c.border = _Style.TOTALS_BORDER
-        c.number_format = "0%"
-        c.alignment = _Style.RIGHT
+        _write_usage(c, total_planned, total_capacity)
 
         # --- Section 2b: По группам внутри команды ---
         # Тот же разрез, что сценарий показывает на экране. У команды без
@@ -765,7 +747,7 @@ class ScenarioXlsxExporter:
             g_head = g_header_row + 1
             headers = ["Группа"] + [
                 ctx.roles_by_code[r].label if r in ctx.roles_by_code else r
-                for r in summary.roles
+                for r in roles
             ] + ["Итого, ч"]
             for c_idx, h in enumerate(headers, start=1):
                 c = ws.cell(row=g_head, column=c_idx, value=h)
@@ -785,13 +767,13 @@ class ScenarioXlsxExporter:
                 by_role = summary.available_by_subgroup_role.get(g["id"], {})
                 ws.cell(row=g_idx, column=1, value=g["name"]).font = _Style.BOLD_FONT
                 total_g = 0.0
-                for i, role in enumerate(summary.roles):
+                for i, role in enumerate(roles):
                     v = round(by_role.get(role, 0.0), 1)
                     c = ws.cell(row=g_idx, column=2 + i, value=v)
                     c.number_format = "#,##0"
                     c.alignment = _Style.RIGHT
                     total_g += v
-                c = ws.cell(row=g_idx, column=2 + len(summary.roles), value=round(total_g, 1))
+                c = ws.cell(row=g_idx, column=2 + len(roles), value=round(total_g, 1))
                 c.number_format = "#,##0"
                 c.alignment = _Style.RIGHT
                 c.font = _Style.BOLD_FONT
@@ -917,8 +899,8 @@ class ScenarioXlsxExporter:
             [a for a in ctx.allocations if a.included_flag],
             key=lambda a: (
                 self._group_rank(ctx, a),
-                a.backlog_item.priority is None,
-                a.backlog_item.priority if a.backlog_item.priority is not None else 0,
+                ctx.priorities[a.id] is None,
+                ctx.priorities[a.id] or 0,
                 a.backlog_item.title,
             ),
         )
@@ -929,6 +911,11 @@ class ScenarioXlsxExporter:
             f"Сценарий: {ctx.scenario.name} — {status} · "
             f"Включено ({len(rows)} задач)"
         )
+        if ctx.scenario.status == "approved" and any(
+            a.backlog_item.issue and a.backlog_item.issue.parent_id
+            and a.backlog_item.issue.issue_type in EPICS for a in rows
+        ):
+            title += " · Этапы показаны отдельными строками, как при утверждении"
         headers = _drop_opo(INCLUDED_HEADERS, self._opo_off) + self._group_header(ctx)
         _write_title_strip(ws, title, columns=len(headers))
 
@@ -944,6 +931,7 @@ class ScenarioXlsxExporter:
         for r_idx, alloc in enumerate(rows, start=3):
             values = _initiative_row_mid(
                 alloc, included=True, opo_off=self._opo_off, group=ctx.group_by_alloc.get(alloc.id),
+                priority=ctx.priorities[alloc.id], people=ctx.people[alloc.id],
             )
             for c_idx, val in enumerate(values, start=1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
@@ -987,7 +975,7 @@ class ScenarioXlsxExporter:
         for c_idx in sum_cols:
             if rows:
                 total = sum(
-                    _initiative_row_mid(a, included=True, opo_off=self._opo_off)[c_idx - 1]
+                    _initiative_row_mid(a, people=ctx.people[a.id], included=True, opo_off=self._opo_off)[c_idx - 1]
                     for a in rows
                 )
             else:
@@ -1038,8 +1026,8 @@ class ScenarioXlsxExporter:
             [a for a in ctx.allocations if not a.included_flag],
             key=lambda a: (
                 self._group_rank(ctx, a),
-                a.backlog_item.priority is None,
-                a.backlog_item.priority if a.backlog_item.priority is not None else 0,
+                ctx.priorities[a.id] is None,
+                ctx.priorities[a.id] or 0,
                 a.backlog_item.title,
             ),
         )
@@ -1058,6 +1046,7 @@ class ScenarioXlsxExporter:
         for r_idx, alloc in enumerate(rows, start=3):
             values = _initiative_row_mid(
                 alloc, included=False, opo_off=self._opo_off, group=ctx.group_by_alloc.get(alloc.id),
+                priority=ctx.priorities[alloc.id], people=ctx.people[alloc.id],
             )
             for c_idx, val in enumerate(values, start=1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
@@ -1097,7 +1086,7 @@ class ScenarioXlsxExporter:
         for c_idx in sum_cols:
             if rows:
                 total = sum(
-                    _initiative_row_mid(a, included=False, opo_off=self._opo_off)[c_idx - 1]
+                    _initiative_row_mid(a, people=ctx.people[a.id], included=False, opo_off=self._opo_off)[c_idx - 1]
                     for a in rows
                 )
             else:

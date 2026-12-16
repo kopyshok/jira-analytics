@@ -892,6 +892,55 @@ function TwoLevelRows({
     return [...map.entries()];
   }, [assignments]);
 
+  // Строка проекта над его этапами: общий срок и часы всех этапов на диаграмме.
+  const projects = useMemo(() => {
+    const m = new Map<string, { title: string; items: Set<string>; hours: number; start?: string; end?: string }>();
+    for (const a of assignments) {
+      if (!a.project_key) continue;
+      const p = m.get(a.project_key) ?? { title: a.project_title ?? '', items: new Set<string>(), hours: 0 };
+      p.items.add(a.backlog_item_id);
+      p.hours += a.hours_allocated ?? 0;
+      if (a.start_date && (!p.start || a.start_date < p.start)) p.start = a.start_date;
+      if (a.end_date && (!p.end || a.end_date > p.end)) p.end = a.end_date;
+      m.set(a.project_key, p);
+    }
+    return m;
+  }, [assignments]);
+
+  const projectHeader = (idx: number, pkey: string | null) => {
+    const p = pkey ? projects.get(pkey) : undefined;
+    if (!pkey || !p) return null;
+    const prevKey = idx > 0 ? byItem[idx - 1][1].assignments[0]?.project_key : null;
+    const sameSection = idx > 0 && sectionByItem?.[byItem[idx - 1][0]] === sectionByItem?.[byItem[idx][0]];
+    if (prevKey === pkey && (sameSection || !sectionByItem)) return null;
+    const n = p.items.size;
+    return (
+      <div data-testid="rp-project-row" style={{ display: 'flex', minHeight: 28, background: SECTION_BG, borderBottom: '1px solid var(--rp-border, #1e3a5f)' }}>
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', flexShrink: 0,
+          width: leftColWidth, boxSizing: 'border-box', position: 'sticky', left: 0,
+          zIndex: STICKY_INIT_Z, background: INIT_HEADER_BG_OPAQUE, overflow: 'hidden',
+        }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted, #7a9ab8)', flexShrink: 0 }}>Проект {pkey}</span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary, #e6f0f7)', minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.title}</span>
+          <span style={{ fontSize: 11, color: 'var(--text-hint, #7a9ab8)', flexShrink: 0 }}>
+            {n} {plural(n, 'этап', 'этапа', 'этапов')} · {Math.round(p.hours).toLocaleString('ru')} ч
+          </span>
+        </div>
+        <div style={trackStyle(trackWidthPx)}>
+          {p.start && p.end && (
+            <div style={{
+              position: 'absolute', left: `${dateToLeft(p.start, timeline)}%`,
+              width: `${datesToWidth(p.start, p.end, timeline)}%`, top: '50%', height: 6,
+              transform: 'translateY(-50%)', borderRadius: 3, pointerEvents: 'none',
+              background: appearance.initiative_bracket_color, opacity: fadeOthers ? 0.18 : 0.7,
+            }} />
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
       {byItem.map(([itemId, { title, key, priority, assignments: ia }], itemIdx) => {
@@ -952,6 +1001,7 @@ function TwoLevelRows({
                 </span>
               </div>
             )}
+            {!sectionCollapsed && projectHeader(itemIdx, ia[0]?.project_key ?? null)}
             {!sectionCollapsed && (
             <div
               ref={el => {

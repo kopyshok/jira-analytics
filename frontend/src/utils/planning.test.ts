@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AllocationResponse } from '../types/api';
-import { demandByEmployee } from './planning';
+import { computeDeficitByRole, demandByEmployee, scenarioRows } from './planning';
 
 const alloc = (p: Partial<AllocationResponse>): AllocationResponse =>
   ({
@@ -27,6 +27,12 @@ const team = [
 ];
 
 describe('demandByEmployee', () => {
+  it('часы назначенного сотрудника другой команды не переходят его тёзке', () => {
+    const project = alloc({ project_priority: true, assignee_employee_id: 'external', assignee_display_name: 'Фокеева Наталья' });
+    expect(demandByEmployee([project], team)).toEqual({});
+    expect(demandByEmployee([{ ...project, assignee_employee_id: null }], team)).toEqual({ an: 60 });
+  });
+
   it('разработчик из колонки получает часы разработки, аналитик — анализа', () => {
     const d = demandByEmployee(
       [alloc({ assignee_employee_id: 'an', developer_employee_id: 'dev1' })],
@@ -63,4 +69,19 @@ describe('demandByEmployee', () => {
     );
     expect(d).toEqual({});
   });
+});
+
+it('включает в дефицит роль без сотрудников, а также с нулевой ёмкостью', () => {
+  expect(computeDeficitByRole({ dev: 0, analyst: 100 }, { dev: 20, qa: 30 })).toEqual({ dev: 20, qa: 30 });
+});
+
+it('счётчики и строки считают два утверждённых этапа одного проекта за один выбор', () => {
+  const project = { parent: 'P-1', parent_title: 'Пилот' };
+  const stages = new Map([['A-1', project], ['A-2', project]]);
+  const items = [alloc({ id: '1', jira_key: 'A-1' }), alloc({ id: '2', jira_key: 'A-2' }),
+    alloc({ id: '3', included: false })];
+  const rows = scenarioRows(items, stages);
+  expect(rows).toHaveLength(2);
+  expect(rows.filter(row => row.included)).toHaveLength(1);
+  expect(rows[0].items).toHaveLength(2);
 });

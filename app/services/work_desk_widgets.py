@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.models.work_desk import WorkDesk
+from app.services.stage_rules import project_only
 from app.services.plan_common import (
     DISPLAY_ROLES as _DISPLAY_ROLES,
     PHASE_LABEL as _PHASE_LABEL,
@@ -361,7 +362,7 @@ def _adapter_my_tasks(db: Session, desk: WorkDesk, year: int, quarter: int) -> d
     children, truncated = _project_children(db, issue_ids, q_end, team_ids, windows)
 
     # Факт проекта — по всему поддереву задачи (списания висят на подзадачах).
-    subtree = _subtree_ids(db, issue_ids)
+    subtree = project_only(db, _subtree_ids(db, issue_ids))
     # План/факт по 4 видам работ (analyst/dev/qa/opo) — как в карточке проекта.
     breakdown = _role_breakdown(
         db, [plan.id], issue_ids, subtree, q_end, team_ids,
@@ -462,7 +463,7 @@ def _adapter_my_timeline(db: Session, desk: WorkDesk, year: int, quarter: int) -
                 issue_by_item[a.backlog_item_id] = item.issue if item is not None else None
 
             issue_ids = [getattr(i, "id", None) for i in issue_by_item.values() if i]
-            subtree = _subtree_ids(db, issue_ids)
+            subtree = project_only(db, _subtree_ids(db, issue_ids))
             all_ids = {i for ids in subtree.values() for i in ids}
             span = _worklog_span_map(
                 db, [(desk.employee_id, i) for i in all_ids], q_start, q_end

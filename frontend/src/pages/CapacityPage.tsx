@@ -1,15 +1,16 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useTeamRegistry, useSetEmployeeSubgroup, useUngroupedEmployees } from '../hooks/useTeamRegistry';
 import { Tabs, Table, Button, Space, App, Checkbox, DatePicker, Select, Form, Modal, AutoComplete, Typography, Switch, Tag, InputNumber, Alert } from 'antd';
-import { PlusOutlined, TeamOutlined } from '@ant-design/icons';
+import { PlusOutlined } from '@ant-design/icons';
 import capacityHelp from '../../../docs/help/capacity.md?raw';
 import { useRegisterHelp } from '../contexts/HelpContext';
 import dayjs from 'dayjs';
 import minMax from 'dayjs/plugin/minMax';
 import PageHeader from '../components/shared/PageHeader';
-import { useTeamCapacity, useEmployees, useSearchJiraUsers, useAddEmployeeFromJira, useReplaceEmployeeTeams, useSetPrimaryTeam, useUpdateEmployeeRole, useAutoDetectTeams } from '../hooks/useCapacity';
+import { useTeamCapacity, useEmployees, useSearchJiraUsers, useAddEmployeeFromJira, useReplaceEmployeeTeams, useSetPrimaryTeam, useUpdateEmployeeRole } from '../hooks/useCapacity';
 import { useJiraTeams } from '../hooks/useSync';
 import { useAbsences, useAddAbsence, useAddAbsencesBatch, useRemoveAbsence } from '../hooks/useAbsences';
+import AbsenceImport from '../components/AbsenceImport';
 import { useAbsenceReasons } from '../hooks/useAbsenceReasons';
 import AbsenceHeatmap from '../components/capacity/AbsenceHeatmap';
 import RolesTab from '../components/capacity/RolesTab';
@@ -94,7 +95,6 @@ function TeamTab({ year, quarter }: { year: string; quarter: string }) {
   }, [query]);
   const searchRes = useSearchJiraUsers(debouncedQuery);
   const addMut = useAddEmployeeFromJira();
-  const autoDetect = useAutoDetectTeams();
   const handlePick = (user: JiraUserSearchResult) => {
     addMut.mutate({
       jira_account_id: user.jira_account_id,
@@ -445,22 +445,6 @@ function TeamTab({ year, quarter }: { year: string; quarter: string }) {
           <Text>Показывать выключенных</Text>
         </Space>
         <Button icon={<PlusOutlined />} onClick={() => setAddOpen(true)} data-tour="capacity-add-employee">Добавить сотрудника</Button>
-        <Button
-          icon={<TeamOutlined />}
-          loading={autoDetect.isPending}
-          onClick={() =>
-            autoDetect.mutate(undefined, {
-              onSuccess: (res) =>
-                notification.success({
-                  title: 'Команды определены',
-                  description: `Назначено: ${res.assigned}, пропущено: ${res.skipped}`,
-                }),
-              onError: (e) => notification.error({ title: 'Ошибка', description: e.message }),
-            })
-          }
-        >
-          Авто-определить команды
-        </Button>
         <Button onClick={() => setCollapsed(new Set(tree.map(r => r.key)))}>Свернуть все</Button>
         <Button onClick={() => setCollapsed(new Set())}>Развернуть все</Button>
         <Button href={exportHref} target="_blank" rel="noreferrer">Экспорт в Excel</Button>
@@ -656,6 +640,10 @@ function AbsencesTab({ year, quarter }: { year: string; quarter: string }) {
         }} data-tour="capacity-absence-bulk">
           Массовое добавление
         </Button>
+        {empsWithTeams.data && absences && reasons && (
+          <AbsenceImport key={selectedTeams.join(',')} employees={empsWithTeams.data}
+            selectedTeams={selectedTeams} reasons={activeReasons} absences={absences} />
+        )}
         <Space>
           <Switch checked={showUnplannedOnly} onChange={setShowUnplannedOnly} />
           <Text>Только внеплановые</Text>

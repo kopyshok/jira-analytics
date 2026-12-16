@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { App, Checkbox, InputNumber, Select, Spin, Tag } from 'antd';
@@ -18,13 +18,14 @@ import { OPO_COLOR, foldOpo } from '../../utils/opo';
 import MultiTeamProgressTag from '../shared/MultiTeamProgressTag';
 import { DARK_THEME, FONTS } from '../../utils/constants';
 import type { AllocationResponse, Role } from '../../types/api';
-import type { ContinuationInfoRow } from '../../api/planning';
+import type { ContinuationInfoRow, PersonField } from '../../api/planning';
 
 export type BacklogAllocRowProps = {
   alloc: AllocationResponse;
   scenarioId: string;
   scenarioStatus: 'draft' | 'approved';
   isDraft: boolean;
+  noStages?: boolean;
   /** Включена сортировка по людям — строки не перетаскиваем. */
   dragLocked?: boolean;
   compact: boolean;
@@ -45,10 +46,11 @@ export type BacklogAllocRowProps = {
   registerRef: (id: string, el: HTMLDivElement | null) => void;
   onToggle: (a: AllocationResponse) => void;
   onPriorityChange: (backlogItemId: string, priority: number | null) => void | Promise<unknown>;
-  onAssigneeChange: (allocId: string, employeeId: string | null) => void;
-  onDeveloperChange: (allocId: string, employeeId: string | null) => void;
+  onPersonChange: (alloc: AllocationResponse, field: PersonField, value: string | null) => void;
   onSubgroupChange?: (issueId: string, subgroupId: string | null) => void;
   onOpenBreakdown: (issueId: string, issueKey: string) => void;
+  /** Строка проекта: оценка команды и переход к его эпикам. */
+  projectAction?: ReactNode;
 };
 
 type PriorityControlProps = {
@@ -217,16 +219,16 @@ function PersonSelect({
     });
   }, [candidatesError, notification]);
 
-  if (!isDraft && !value) {
-    return <span style={{ fontSize: 12, color: DARK_THEME.textMuted }}>{displayName ?? '—'}</span>;
+  if (!isDraft) {
+    return <span style={{ fontSize: 12, color: DARK_THEME.textMuted, overflowWrap: 'anywhere' }}>{displayName ?? '—'}</span>;
   }
   return (
     <Select
       size="small"
+      aria-label={phase === 'analyst' ? 'Аналитик' : 'Разработчик'}
       value={value ?? undefined}
       placeholder={displayName ?? '—'}
       allowClear
-      disabled={!isDraft}
       style={{ width: '100%', fontSize: 12 }}
       // Шире колонки: подпись с названием команды и загрузкой целиком
       // помещается почти у всех. Числом, а не false — иначе AntD
@@ -250,11 +252,120 @@ function PersonSelect({
   );
 }
 
+type PeopleProps = Pick<BacklogAllocRowProps, 'alloc' | 'scenarioId' | 'isDraft' | 'roles' |
+  'teamAssigneeOptions' | 'onPersonChange' | 'subgroupOptions' | 'onSubgroupChange'> & {
+  legacyKey?: string;
+  subgroupName?: string;
+};
+
+export function AllocationPeople({
+  alloc: a, scenarioId, isDraft, roles, teamAssigneeOptions, onPersonChange,
+  subgroupOptions, onSubgroupChange, legacyKey, subgroupName,
+}: PeopleProps) {
+  const roleLabels = useMemo(
+    () => new Map(roles.map((r) => [r.code, r.label] as const)),
+    [roles],
+  );
+
+  const peopleSource = a.project_priority
+    ? isDraft
+      ? 'Назначения общие для черновиков команды за квартал сценария'
+      : 'Назначения команды на дату утверждения'
+    : legacyKey ? `Назначения этапа ${a.jira_key} проекта ${legacyKey}` : undefined;
+  return (
+    <>
+      <div title={[a.assignee_display_name, peopleSource].filter(Boolean).join(' · ')} onClick={(e) => e.stopPropagation()}>
+        <PersonSelect
+          scenarioId={scenarioId}
+          backlogItemId={a.backlog_item_id}
+          phase="analyst"
+          isDraft={isDraft}
+          value={a.assignee_employee_id ?? (a.project_priority ? a.assignee_display_name : null)}
+          displayName={a.assignee_display_name}
+          busyId={a.developer_employee_id}
+          busyHint="уже разработчик этой задачи"
+          teamAssigneeOptions={teamAssigneeOptions}
+          roleLabels={roleLabels}
+          onChange={(id) => onPersonChange(a, 'assignee_employee_id', id)}
+        />
+      </div>
+      <div title={[a.developer_display_name, peopleSource].filter(Boolean).join(' · ')} onClick={(e) => e.stopPropagation()}>
+        <PersonSelect
+          scenarioId={scenarioId}
+          backlogItemId={a.backlog_item_id}
+          phase="dev"
+          isDraft={isDraft}
+          value={a.developer_employee_id}
+          displayName={a.developer_display_name}
+          busyId={a.assignee_employee_id}
+          busyHint="уже аналитик этой задачи"
+          teamAssigneeOptions={teamAssigneeOptions}
+          roleLabels={roleLabels}
+          onChange={(id) => onPersonChange(a, 'developer_employee_id', id)}
+        />
+      </div>
+      {legacyKey ? (subgroupName != null && <span>{subgroupName}</span>) : subgroupOptions && (a.project_priority ? (
+        <span title="Группа команды" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+          {subgroupOptions.find(option => option.value === a.subgroup_id)?.label ?? '—'}
+        </span>
+      ) : (
+        <div onClick={(e) => e.stopPropagation()}>
+          {/* Группа пишется на саму задачу — идея без задачи её хранить негде. */}
+          <Select
+            size="small"
+            value={a.subgroup_id ?? undefined}
+            placeholder="—"
+            allowClear
+            disabled={!isDraft || !a.issue_id}
+            style={{ width: '100%', fontSize: 12 }}
+            options={subgroupOptions}
+            onChange={(value: string | undefined) =>
+              a.issue_id && onSubgroupChange?.(a.issue_id, value ?? null)
+            }
+          />
+        </div>
+      ))}
+      <div
+        onClick={(event) => event.stopPropagation()}
+        title={[a.customer, peopleSource].filter(Boolean).join(' · ')}
+        style={{
+          fontSize: 12,
+          color: DARK_THEME.textMuted,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {isDraft ? (
+          <input
+            key={a.customer ?? ''}
+            className="scenario-customer"
+            aria-label={'Заказчик ' + (legacyKey ?? a.jira_key ?? a.title)}
+            defaultValue={a.customer ?? ''}
+            maxLength={500}
+            placeholder="—"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') event.currentTarget.value = a.customer ?? '';
+              if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur();
+            }}
+            onBlur={(event) => {
+              const next = event.currentTarget.value.trim() || null;
+              event.currentTarget.value = a.customer ?? '';
+              if (next !== (a.customer ?? null)) onPersonChange(a, 'customer', next);
+            }}
+          />
+        ) : a.customer ?? '—'}
+      </div>
+    </>
+  );
+}
+
 function BacklogAllocRowBase({
   alloc: a,
   scenarioId,
   scenarioStatus,
   isDraft,
+  noStages = false,
   dragLocked = false,
   compact,
   flashing,
@@ -271,10 +382,10 @@ function BacklogAllocRowBase({
   registerRef,
   onToggle,
   onPriorityChange,
-  onAssigneeChange,
-  onDeveloperChange,
+  onPersonChange,
   onSubgroupChange,
   onOpenBreakdown,
+  projectAction,
 }: BacklogAllocRowProps) {
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({ id: a.id });
 
@@ -286,11 +397,6 @@ function BacklogAllocRowBase({
     [setNodeRef, registerRef, a.id],
   );
 
-  const roleLabels = useMemo(
-    () => new Map(roles.map((r) => [r.code, r.label] as const)),
-    [roles],
-  );
-
   const raw = effectiveEstimate(a);
   // С квартала отсечки часы ОПЭ показываем внутри АН и ПР.
   const eff = opoOff ? foldOpo(raw, a.opo_analyst_ratio) : raw;
@@ -300,12 +406,15 @@ function BacklogAllocRowBase({
   const op = eff.opo;
   const total = an + de + qa + op;
   const canDrag = isDraft && !dragLocked;
-  const hasOverride =
+  // Часы проекта заданы оценкой команды на квартал: переоценка строки недоступна.
+  const byProject = !!a.project_priority || !!a.project_estimate;
+  const missingEstimate = isDraft && byProject && !a.project_estimate && !total;
+  const hasOverride = !byProject && (
     a.override_estimate_analyst_hours !== null ||
     a.override_estimate_dev_hours !== null ||
     a.override_estimate_qa_hours !== null ||
-    a.override_estimate_opo_hours !== null;
-  const isPendingContinuation = !!continuationInfo?.is_continuation && !hasOverride;
+    a.override_estimate_opo_hours !== null);
+  const isPendingContinuation = !byProject && !!continuationInfo?.is_continuation && !hasOverride;
 
   const className = ['backlog-row', flashing ? 'cyan-flash' : '', rowStateClass]
     .filter(Boolean)
@@ -337,7 +446,7 @@ function BacklogAllocRowBase({
     <div data-flip-wrapper="" data-alloc-id={a.id}>
     <div
       ref={setRowRef}
-      onClick={() => onToggle(a)}
+      onClick={isDraft ? () => onToggle(a) : undefined}
       className={className}
       style={style}
     >
@@ -358,18 +467,24 @@ function BacklogAllocRowBase({
       >
         <HolderOutlined />
       </span>
-      <div onClick={(e) => e.stopPropagation()}>
-        <Checkbox checked={a.included} disabled={!isDraft} onChange={() => onToggle(a)} />
+      <div
+        onClick={(e) => {
+          // Галочка и её подпись уже вызывают onChange. Пустое место обрабатывает строка.
+          if (e.target !== e.currentTarget) e.stopPropagation();
+        }}
+      >
+        <Checkbox checked={a.included} disabled={!isDraft} onChange={() => onToggle(a)}
+          aria-label={`Включить ${a.jira_key ?? a.title} в сценарий`} />
       </div>
       <div
-        onClick={(e) => e.stopPropagation()}
+        onClick={a.project_priority ? undefined : (e) => e.stopPropagation()}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
-        <PriorityControl
+        {a.project_priority ? <strong title="Приоритет проекта на квартал сценария. Меняется в целевых задачах">{a.priority ?? '—'}</strong> : <PriorityControl
           backlogItemId={a.backlog_item_id}
           priority={a.priority}
           onChange={onPriorityChange}
-        />
+        />}
       </div>
       <div>
         <div
@@ -384,6 +499,9 @@ function BacklogAllocRowBase({
         >
           <span className="ba-title" style={{ flex: '1 1 auto', minWidth: 0 }}>{a.title}</span>
           {a.multi_team_progress && <MultiTeamProgressTag progress={a.multi_team_progress} compact />}
+          {a.project_priority && (
+            <Tag color="blue" style={{ fontSize: 10, margin: 0, padding: '0 4px' }}>проект</Tag>
+          )}
           {hasOverride && (
             <Tag color="gold" style={{ fontSize: 10, margin: 0, padding: '0 4px' }}>
               переоценка
@@ -394,7 +512,7 @@ function BacklogAllocRowBase({
               ⚠ продолжение
             </Tag>
           )}
-          <AllocationOverridePopover
+          {!byProject && <AllocationOverridePopover
             scenarioId={scenarioId}
             allocationId={a.id}
             scenarioStatus={scenarioStatus}
@@ -407,8 +525,15 @@ function BacklogAllocRowBase({
             continuation={continuationInfo}
             opoOff={opoOff}
             opoAnalystRatio={a.opo_analyst_ratio}
-          />
+          />}
         </div>
+        {projectAction && (
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '1px 0 2px' }}>
+            {projectAction}
+          </div>
+        )}
+        {noStages && <span className="backlog-missing" style={{ marginRight: 6 }}
+          title="У команды пока нет эпика. Проект можно планировать и утверждать.">Без этапов</span>}
         {a.status && (
           <Tag
             color={statusTagColor(a.status, a.status_category)}
@@ -451,77 +576,26 @@ function BacklogAllocRowBase({
           </Tag>
         )}
       </div>
-      <div onClick={(e) => e.stopPropagation()}>
-        <PersonSelect
-          scenarioId={scenarioId}
-          backlogItemId={a.backlog_item_id}
-          phase="analyst"
-          isDraft={isDraft}
-          value={a.assignee_employee_id}
-          displayName={a.assignee_display_name}
-          busyId={a.developer_employee_id}
-          busyHint="уже разработчик этой задачи"
-          teamAssigneeOptions={teamAssigneeOptions}
-          roleLabels={roleLabels}
-          onChange={(id) => onAssigneeChange(a.id, id)}
-        />
-      </div>
-      <div onClick={(e) => e.stopPropagation()}>
-        <PersonSelect
-          scenarioId={scenarioId}
-          backlogItemId={a.backlog_item_id}
-          phase="dev"
-          isDraft={isDraft}
-          value={a.developer_employee_id}
-          displayName={a.developer_display_name}
-          busyId={a.assignee_employee_id}
-          busyHint="уже аналитик этой задачи"
-          teamAssigneeOptions={teamAssigneeOptions}
-          roleLabels={roleLabels}
-          onChange={(id) => onDeveloperChange(a.id, id)}
-        />
-      </div>
-      {subgroupOptions && (
-        <div onClick={(e) => e.stopPropagation()}>
-          {/* Группа пишется на саму задачу — идея без задачи её хранить негде. */}
-          <Select
-            size="small"
-            value={a.subgroup_id ?? undefined}
-            placeholder="—"
-            allowClear
-            disabled={!isDraft || !a.issue_id}
-            style={{ width: '100%', fontSize: 12 }}
-            options={subgroupOptions}
-            onChange={(value: string | undefined) =>
-              a.issue_id && onSubgroupChange?.(a.issue_id, value ?? null)
-            }
-          />
+      <AllocationPeople alloc={a} scenarioId={scenarioId} isDraft={isDraft} roles={roles}
+        teamAssigneeOptions={teamAssigneeOptions} onPersonChange={onPersonChange}
+        subgroupOptions={subgroupOptions} onSubgroupChange={onSubgroupChange} />
+      {missingEstimate ? (
+        <div style={{ textAlign: 'center', color: a.included ? 'var(--warn, #c17e10)' : DARK_THEME.textMuted }}>
+          Нет оценки на квартал
         </div>
-      )}
-      <div
-        style={{
-          fontSize: 12,
-          color: DARK_THEME.textMuted,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        {a.customer ?? '—'}
-      </div>
-      <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
+      ) : <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
         <BacklogRoleCell label="АН" hours={an} total={total} color={getRoleColor(roles, 'analyst')} />
         <BacklogRoleCell label="ПР" hours={de} total={total} color={getRoleColor(roles, 'dev')} />
         <BacklogRoleCell label="ТС" hours={qa} total={total} color={getRoleColor(roles, 'qa')} />
         {!opoOff && (
           <BacklogRoleCell label="ОПЭ" hours={op} total={total} color={OPO_COLOR} />
         )}
-      </div>
+      </div>}
       <div style={{ textAlign: 'right' }}>
         <span style={{ fontFamily: FONTS.mono, fontSize: 14, color: DARK_THEME.textPrimary }}>
-          {Math.round(total)} ч
+          {missingEstimate ? '—' : total.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ч'}
         </span>
-        {resourceTotalForBacklog > 0 && (
+        {!missingEstimate && resourceTotalForBacklog > 0 && (
           <div style={{ fontSize: 10, color: DARK_THEME.textHint, marginTop: 1 }}>
             {Math.round((total / resourceTotalForBacklog) * 100)}% ресурса
           </div>

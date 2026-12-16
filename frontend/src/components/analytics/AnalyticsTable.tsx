@@ -146,7 +146,9 @@ function buildIssueNode(
 
   const cleanSummary = stripKeyPrefix(i.summary, i.key);
   const isProject =
-    i.category === 'quarterly_tasks' || i.category === 'archive_target';
+    /^(инициатива|initiative)/i.test(i.issue_type) ||
+    i.category === 'quarterly_tasks' || i.category === 'archive_target' ||
+    (i.category === 'initiatives_rfa' && /^(эпик|epic)$/i.test(i.issue_type));
   const node: TreeNode = {
     key: `${prefix}/i:${i.id}`,
     kind: 'issue',

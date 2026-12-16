@@ -1,0 +1,10 @@
+.ant-select-dropdown.category-quick-menu .ant-select-item {
+  min-height: 25px;
+  padding-block: 2px;
+  line-height: 21px;
+}
+
+.ant-select-dropdown.category-quick-menu .ant-select-item-group {
+  font-weight: 600;
+  padding-inline-start: 10px;
+}

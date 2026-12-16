@@ -57,6 +57,7 @@ export interface ProjectDetail {
   categories: CategoryBreakdown[];
   employees: EmployeeBreakdown[];
   top_issues: TopIssue[];
+  stages?: { key: string; separate: number; included: number; kind: 'discovery' | 'delivery'; quarters: Record<string, number> }[];
   issue_hours_by_key: IssueHours[];
   rating_quality: number | null;
   rating_speed: number | null;
@@ -135,6 +136,8 @@ export interface ProjectPlan {
   total_pct: number | null;
   timeline: PlanTimeline;
   children: PlanChild[];
+  /** Часы проекта по командам: этапы в опорном сценарии команды на квартал. */
+  team_hours?: { team: string; status: string; scenario: string | null; stages: string[]; hours: number }[];
 }
 
 export interface PortfolioSignal {

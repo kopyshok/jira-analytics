@@ -1340,6 +1340,8 @@ class SyncService:
             data[attr] = _parse_jira_date(extra.get(fid))
 
         existing = self.issue_repo.get_by_field("jira_issue_id", jira_issue.id)
+        previous_team = existing.team if existing else None
+        old_scope = (existing.issue_type, existing.team, existing.participating_teams) if existing else None
         before: Optional[tuple[Optional[str], Optional[str], bool]] = None
         if existing is not None:
             before = (existing.project_id, existing.issue_type, existing.parent_id is not None)
@@ -1367,6 +1369,13 @@ class SyncService:
             # require_child_verification на родителе — только UI-подсказка при
             # верификации; не влияет на попадание в стек при синке.
             issue.category_verified = False
+        from app.services.stage_rules import on_import
+        on_import(self.db, issue, previous_team)
+        if old_scope and old_scope != (issue.issue_type, issue.team, issue.participating_teams):
+            from app.services.stage_rules import EPICS
+            self.db.flush()
+            for epic in self.db.query(Issue).filter(Issue.parent_id==issue.id, Issue.issue_type.in_(EPICS)):
+                on_import(self.db, epic, epic.team)
         _auto_archive_cancelled(issue)
         return issue, created
     
@@ -1605,6 +1614,8 @@ class SyncService:
                 child = self.issue_repo.get(child_id)
                 if child and child.parent_id != parent_id:
                     child.parent_id = parent_id
+                    from app.services.stage_rules import on_import
+                    on_import(self.db, child, child.team)
                     resolved += 1
             if resolved:
                 logger.info(f"Linked {resolved} issues to their parents in second pass")

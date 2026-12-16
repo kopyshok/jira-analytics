@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.endpoints.absence_import import router as import_router
 from app.database import get_db
 from app.models import Absence, Employee, EmployeeTeam
 from app.repositories.base import BaseRepository
@@ -24,6 +25,7 @@ from app.services.event_bus import EventBroadcaster, get_event_bus
 
 
 router = APIRouter()
+router.include_router(import_router)
 
 
 # === Schemas: absences ===

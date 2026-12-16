@@ -83,6 +83,9 @@ class DeepSeekProvider:
             nature=nature,
         ), meta
 
+    async def structured_json(self, prompt: str, schema: dict) -> tuple[dict, dict]:
+        return await self._call_json(self.model, prompt, json_mode=True)
+
     async def cluster_candidates(self, prompt: str) -> tuple[dict, dict]:
         return await self._call_json(self.model, prompt, json_mode=True)
 

@@ -29,6 +29,8 @@ from app.models import (
     ScenarioAllocation,
 )
 from app.services.planning_service import PlanningService
+from app.services.project_stages import project_period, team_priorities
+from app.services.project_people import approved_projects
 
 
 @dataclass
@@ -99,10 +101,13 @@ class ExportService:
             .all()
         )
 
+        ranks = team_priorities(self.db, [item.issue_id for _, item in allocations if item.issue_id],
+                                scenario.team, project_period(scenario))
+        frozen = approved_projects(self.db, scenario.id, scenario.team) if scenario.status == "approved" else {}
         rows = [
             ScenarioExportRow(
                 title=item.title,
-                priority=item.priority,
+                priority=frozen[item.id].priority if item.id in frozen else ranks.get(item.issue_id, item.priority),
                 estimate_hours=float(item.estimate_hours or 0.0),
                 planned_hours=float(alloc.planned_hours or 0.0),
                 included=bool(alloc.included_flag),

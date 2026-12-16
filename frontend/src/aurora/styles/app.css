@@ -23,13 +23,31 @@
 /* ---------------- Topbar ---------------- */
 [data-theme="aurora"] .topbar {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 0 8px 0 4px; height: 48px; flex-shrink: 0;
+  padding: 0 8px 0 4px; min-height: 48px; flex-shrink: 0;
+}
+[data-theme="aurora"] .topbar-actions,
+[data-theme="aurora"] .topbar-tools {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 10px;
+}
+[data-theme="aurora"] .topbar > .eyebrow { flex: 1 1 150px; }
+@media (max-width: 1300px) {
+  [data-theme="aurora"] .topbar > .eyebrow { display: none; }
+  [data-theme="aurora"] .topbar-actions { flex: 1; }
 }
 [data-theme="aurora"] .icon-btn {
   width: 38px; height: 38px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--glass-border); background: var(--glass-bg); color: var(--text-2); cursor: pointer; transition: all .14s ease;
 }
 [data-theme="aurora"] .icon-btn:hover { color: var(--accent-1); border-color: var(--accent-border); }
+
+[data-theme="aurora"] .quarter-picker {
+  border-collapse: separate; border-spacing: 4px; text-align: center; font-variant-numeric: tabular-nums;
+}
+[data-theme="aurora"] .quarter-picker th[scope="col"] {
+  min-width: 62px; color: var(--text-2); font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+[data-theme="aurora"] .quarter-picker tbody th { padding-right: 6px; font-weight: 600; color: var(--text); }
+[data-theme="aurora"] .quarter-picker tbody tr:hover th { color: var(--accent-text, var(--accent-1)); }
 
 /* ---------------- Tabs ---------------- */
 [data-theme="aurora"] .gtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--glass-border); }

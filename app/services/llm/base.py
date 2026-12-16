@@ -23,6 +23,9 @@ class LLMProvider(Protocol):
         """Возвращает (parsed, meta) где meta содержит input_tokens / output_tokens / model."""
         ...
 
+    async def structured_json(self, prompt: str, schema: dict) -> tuple[dict, dict]:
+        ...
+
     async def cluster_candidates(self, prompt: str) -> tuple[dict, dict]:
         """Cluster-фаза тематического отчёта. Возвращает (data_dict, meta)."""
         ...

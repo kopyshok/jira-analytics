@@ -8,6 +8,7 @@ from app.models.employee_subgroup_share import EmployeeSubgroupShare
 from app.models.project import Project
 from app.models.issue import Issue
 from app.models.issue_link import IssueLink
+from app.models.project_stage import ProjectStage
 from app.models.worklog import Worklog
 from app.models.comment import Comment
 from app.models.sync_state import SyncState
@@ -92,6 +93,7 @@ __all__ = [
     "Project",
     "Issue",
     "IssueLink",
+    "ProjectStage",
     "Worklog",
     "Comment",
     "SyncState",

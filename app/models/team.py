@@ -7,7 +7,7 @@
 
 from typing import List
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint, false
+from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint, false, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -21,6 +21,7 @@ class Team(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     name: Mapped[str] = mapped_column(String(200), unique=True, index=True, nullable=False)
+    stage_rules: Mapped[str | None] = mapped_column(Text)
     has_subgroups: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )

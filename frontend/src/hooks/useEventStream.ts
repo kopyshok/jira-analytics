@@ -78,6 +78,9 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
 export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQueryClient>) {
   switch (entity) {
     case 'issues':
+      for (const key of ['projects', 'projects-portfolio', 'project-detail', 'dashboard-categories', 'dashboard-norm-work']) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
       qc.invalidateQueries({ queryKey: ['issues'] });
       qc.invalidateQueries({ queryKey: ['analytics'] });
       qc.invalidateQueries({ queryKey: ['backlog'] });
@@ -89,12 +92,17 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
       qc.invalidateQueries({ queryKey: ['planning'] });
       break;
     case 'planning':
+      qc.invalidateQueries({ queryKey: ['projects'] });
+      qc.invalidateQueries({ queryKey: ['projects-portfolio'] });
+      qc.invalidateQueries({ queryKey: ['project-plan'] });
       qc.invalidateQueries({ queryKey: ['planning'] });
       qc.invalidateQueries({ queryKey: ['backlog'] });
       qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
       qc.invalidateQueries({ queryKey: ['personal-settings'] });
       break;
     case 'worklogs':
+      qc.invalidateQueries({ queryKey: ['backlog', 'project-quarters'] });
+      qc.invalidateQueries({ queryKey: ['backlog', 'stages'] });
       qc.invalidateQueries({ queryKey: ['employees'] });
       qc.invalidateQueries({ queryKey: ['capacity'] });
       qc.invalidateQueries({ queryKey: ['analytics'] });
@@ -130,6 +138,9 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
       qc.invalidateQueries({ queryKey: ['dashboard', 'hours-balance'] });
       break;
     case 'projects':
+      for (const key of ['projects', 'project-detail', 'project-plan', 'projects-portfolio', 'dashboard-norm-work']) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
       qc.invalidateQueries({ queryKey: ['scope', 'projects'] });
       break;
     case 'resource_planning':

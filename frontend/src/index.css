@@ -139,6 +139,10 @@ kbd,
   color: var(--dim-text, inherit);
   font-style: italic;
 }
+.ant-table-tbody > tr.tree-row-context > td.category-column:has(button) {
+  opacity: 1;
+  font-style: normal;
+}
 .ant-table-tbody > tr.tree-row-context > td .ant-typography:not(.ant-typography-secondary):not(.ant-typography-link) {
   color: var(--dim-text, inherit) !important;
 }
@@ -327,13 +331,6 @@ kbd,
   background: rgba(250, 140, 22, 0.06);
 }
 
-/* Целевые задачи: задача не в плане — содержимое строки приглушено,
-   переключатель «В план» остаётся ярким. Прозрачность на содержимом,
-   а не на ячейке: у закреплённых колонок фон ячейки должен остаться плотным. */
-.backlog-row-off-plan > td:not(.backlog-in-plan-cell) > * {
-  opacity: 0.45;
-}
-
 /* Header icon animations: hover-only — бесконечные анимации жгут GPU при скролле */
 @keyframes flag-wave {
   0%, 100% { transform: rotate(-8deg); }
@@ -451,6 +448,36 @@ kbd,
 .rp-init-ants-rev { animation: rp-init-ants var(--rp-anim-speed, 4s) linear infinite reverse; }
 
 /* Priority cell — center the AntD InputNumber inner input within its pill */
+.backlog-missing {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--ink-warn, #ffd074);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.scenario-customer {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  font: inherit;
+  color: var(--text, #e5edfc);
+  background: var(--faint-fill, rgba(255,255,255,.04));
+  border: 1px solid var(--hairline, rgba(255,255,255,.16));
+  border-radius: 5px;
+  text-overflow: ellipsis;
+}
+.scenario-customer:hover, .scenario-customer:focus {
+  outline: none;
+  border-color: var(--accent-text, #63d9ff);
+}
 .backlog-priority-input .ant-input-number-input {
   text-align: center !important;
   padding: 0 !important;

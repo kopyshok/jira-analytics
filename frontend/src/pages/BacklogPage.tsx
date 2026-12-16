@@ -1,10 +1,16 @@
+import './BacklogTree.css';
+import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
+import { useTeamEstimate } from '../components/TeamEstimate';
+import { groupStages, projectColumns } from '../components/PreviewProjects';
+import { StageEditor, StageManager } from '../components/ProjectStages';
+import { labels as stageLabels, useProjectStages, type Stage } from '../hooks/useProjectStages';
 import { useCallback, useMemo, useRef, useState, type HTMLAttributes } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import {
-  App, Button, InputNumber, Popconfirm, Popover, Progress, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
+  App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
 import {
-  ArrowRightOutlined, CloseOutlined, DeleteOutlined, DisconnectOutlined, EditOutlined,
+  RightOutlined, ArrowRightOutlined, CloseOutlined, DeleteOutlined, EditOutlined,
   InboxOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, UndoOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -18,10 +24,8 @@ import InPlanSwitch from '../components/backlog/InPlanSwitch';
 import MinorChangesCard from '../components/backlog/MinorChangesCard';
 import EstimateDisputePopover from '../components/backlog/EstimateDisputePopover';
 import MultiTeamProgressTag from '../components/shared/MultiTeamProgressTag';
-import {
-  countOffPlan, inPlanRole, isOffPlan, type InPlanRow,
-} from '../utils/inPlan';
-import { countDisputed, filterBacklogRows, hasDispute } from '../utils/estimateDisputes';
+import { inPlanRole, isOffPlan } from '../utils/inPlan';
+import { countDisputed, filterDisputed, hasDispute } from '../utils/estimateDisputes';
 import { statusTagColor } from '../utils/status';
 import { daysSince, formatDateOnly } from '../utils/format';
 import { DARK_THEME } from '../utils/constants';
@@ -29,11 +33,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTeamRegistry } from '../hooks/useTeamRegistry';
 import { useSetIssueSubgroup } from '../hooks/useIssueTree';
 import {
-  useBacklogItems, useUpdateBacklogItem, useDeleteBacklogItem, useProjects,
-  useUnlinkJira, useArchiveBacklogItem, useRestoreBacklogItem, useRefreshFromJira, useSetBacklogIncluded,
+  useBacklogItems, useUpdateBacklogItem, useDeleteBacklogItem, useSetProjectIncluded, useSetProjectPriority, useSetProjectPerson,
+  useArchiveBacklogItem, useRestoreBacklogItem, useRefreshFromJira, useSetBacklogIncluded,
   useBacklogIncludedPending,
 } from '../hooks/useBacklog';
+import type { PersonField } from '../api/planning';
 import type { BacklogRefreshProgress } from '../api/backlog';
+import { useGlobalPeriod } from '../hooks/useGlobalPeriod';
 import { useGlobalTeamFilter } from '../hooks/useGlobalTeamFilter';
 import { useJiraBaseUrl, useSyncBlocked } from '../hooks/useSettings';
 import { SYNC_BLOCKED_TEXT } from '../utils/syncBlocked';
@@ -112,23 +118,25 @@ export default function BacklogPage() {
     rawView === 'archived' ? 'archived' : rawView === 'active' ? 'active' : 'quarterly';
 
   const { queryParams, selectedTeams } = useGlobalTeamFilter();
-  const active = useBacklogItems('active', queryParams.teams, queryParams.subgroups);
-  const archived = useBacklogItems('archived', queryParams.teams, queryParams.subgroups);
-  const quarterly = useBacklogItems('quarterly', queryParams.teams, queryParams.subgroups);
+  const { period: { year, quarter } } = useGlobalPeriod();
+  const active = useBacklogItems('active', year, quarter, queryParams.teams, queryParams.subgroups);
+  const archived = useBacklogItems('archived', year, quarter, queryParams.teams, queryParams.subgroups);
+  const quarterly = useBacklogItems('quarterly', year, quarter, queryParams.teams, queryParams.subgroups);
 
-  const { data: projects } = useProjects();
   const jiraSettings = useJiraBaseUrl();
   const jiraBaseUrl = jiraSettings.data?.base_url ?? '';
 
   const update = useUpdateBacklogItem();
   const del = useDeleteBacklogItem();
-  const unlink = useUnlinkJira();
   const archive = useArchiveBacklogItem();
   const restore = useRestoreBacklogItem();
   // Отказ сервера («нельзя включить») — его текст в описании.
-  const setIncluded = useSetBacklogIncluded(
-    (e) => notification.error({ title: 'Не удалось сохранить', description: e.message || undefined }),
-  );
+  const inclusionError = (e: Error) =>
+    notification.error({ title: 'Не удалось сохранить', description: e.message || undefined });
+  const setIncluded = useSetBacklogIncluded(inclusionError);
+  const setProject = useSetProjectIncluded(inclusionError);
+  const setPriority = useSetProjectPriority(inclusionError);
+  const setPerson = useSetProjectPerson(inclusionError);
   const includedPending = useBacklogIncludedPending();
   const [onlyOffPlan, setOnlyOffPlan] = useState(false);
   const [onlyDisputed, setOnlyDisputed] = useState(false);
@@ -149,7 +157,6 @@ export default function BacklogPage() {
   const [editing, setEditing] = useState<BacklogItemResponse | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkTarget, setLinkTarget] = useState<BacklogItemResponse | null>(null);
-  const [paramsOpen, setParamsOpen] = useState(false);
   const [paramsTarget, setParamsTarget] = useState<BacklogItemResponse | null>(null);
   useRegisterHelp('Целевые задачи', backlogHelp);
 
@@ -162,22 +169,13 @@ export default function BacklogPage() {
     localStorage.setItem('backlog-archive-group', String(val));
   };
 
-  const [groupActiveByQuarter, setGroupActiveByQuarter] = useState<boolean>(() => {
-    return localStorage.getItem('backlog-active-group') === 'true';
-  });
-
-  const toggleGroupActiveByQuarter = (val: boolean) => {
-    setGroupActiveByQuarter(val);
-    localStorage.setItem('backlog-active-group', String(val));
-  };
-
-  const projectMap = useMemo(
-    () => new Map(projects?.map((p) => [p.id, p]) ?? []),
-    [projects],
-  );
-
   const qc = useQueryClient();
   const { data: teamRegistry = [] } = useTeamRegistry();
+  const [pickedTeam, setPickedTeam] = useState('');
+  const [stage, editStage] = useState<Stage | null>(null);
+  const stageTeams = selectedTeams.length ? selectedTeams : teamRegistry.map(t => t.name);
+  const stageTeam = stageTeams.length === 1 ? stageTeams[0] : stageTeams.includes(pickedTeam) ? pickedTeam : '';
+  const stages = useProjectStages(stageTeam);
   const setSubgroupMut = useSetIssueSubgroup();
   const [savingSubgroupId, setSavingSubgroupId] = useState<string | null>(null);
 
@@ -190,9 +188,11 @@ export default function BacklogPage() {
     source: string | null,
   ) => {
     qc.setQueriesData<BacklogItemResponse[]>({ queryKey: ['backlog'] }, (old) => {
-      if (!old) return old;
+      if (!Array.isArray(old)) return old;
       return old.map((row) => {
         const isRow = row.issue_id === issueId;
+        const isSource = row.people_source_key && row.children?.some(c =>
+          c.issue_id === issueId && row.people_source_key === c.key);
         const children = (row.children ?? []).map((c) =>
           c.issue_id === issueId
             ? { ...c, assigned_subgroup_id: assigned, subgroup_id: resolved, subgroup_source: source }
@@ -203,7 +203,7 @@ export default function BacklogPage() {
         );
         return isRow
           ? { ...row, assigned_subgroup_id: assigned, subgroup_id: resolved, subgroup_source: source, children }
-          : { ...row, children };
+          : { ...row, subgroup_id: isSource ? resolved : row.subgroup_id, children };
       });
     });
   }, [qc]);
@@ -228,74 +228,107 @@ export default function BacklogPage() {
     rows?.map((r) => ({
       ...r,
       children: (r.children ?? []).map((c) => ({
-        id: c.id,
-        title: c.title,
+        ...c,
         project_id: r.project_id,
-        issue_id: c.issue_id,
         jira_key: c.key,
+        priority: c.priority ?? null,
+        team: c.team ?? null,
         jira_status: c.status ?? null,
-        included_in_planning: c.included_in_planning,
-        in_plan_role: c.in_plan_role,
-        is_service_epic: c.is_service_epic ?? false,
-        estimate_hours: c.estimate_hours,
-        estimate_analyst_hours: c.estimate_analyst_hours,
-        estimate_dev_hours: c.estimate_dev_hours,
-        estimate_qa_hours: c.estimate_qa_hours,
-        estimate_opo_hours: c.estimate_opo_hours,
-        assigned_subgroup_id: c.assigned_subgroup_id ?? null,
-        subgroup_id: c.subgroup_id ?? null,
-        subgroup_source: c.subgroup_source ?? null,
-        disputed_roles: c.disputed_roles ?? [],
-        estimate_candidates: c.estimate_candidates ?? {},
-        multi_team_progress: c.multi_team_progress ?? null,
         has_parent_in_backlog: true,
         has_children_in_backlog: false,
-      })) as unknown as BacklogItemResponse['children'],
+      })),
     }));
 
-  const activeRows = useMemo(() => adaptChildren(sortByPriority(active.data)), [active.data]);
+  const activeRows = useMemo(() => groupStages(adaptChildren(active.data), stages.byKey), [active.data, stages.byKey]);
   const archivedRows = useMemo(() => adaptChildren(sortByPriority(archived.data)), [archived.data]);
-  const quarterlyRows = useMemo(() => adaptChildren(sortByPriority(quarterly.data)), [quarterly.data]);
-  const rowOffPlan = (r: InPlanRow) => isOffPlan(inPlanRole(r), r.included_in_planning);
-  const offPlanRowClass = (r: BacklogItemResponse) => (rowOffPlan(r) ? 'backlog-row-off-plan' : '');
-  // Метки-фильтры складываются: «Не в плане» и «Только спорные» вместе оставляют пересечение.
-  const withFilters = (rows?: BacklogItemResponse[]) =>
-    filterBacklogRows(rows, { onlyDisputed, onlyOffPlan }, rowOffPlan);
-  const activeShown = withFilters(activeRows);
-  const quarterlyShown = withFilters(quarterlyRows);
+  const quarterlyRows = useMemo(() => sortByPriority(groupStages(adaptChildren(quarterly.data), stages.byKey)),
+    [quarterly.data, stages.byKey]);
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
+  const [missingOnly, setMissingOnly] = useState(false);
+  const { opoOffNow } = useOpoCutoff();
+  const estimateTeam = stageTeams.length === 1 ? stageTeam : '';
+  const budget = useTeamEstimate(estimateTeam, view==='active', opoOffNow);
+  const missing = stages.data?.missing ?? [];
+  const isProject = (r: BacklogItemResponse) => !!r.project_priorities || r.id.startsWith('project:') || !!r.children?.length ||
+    missing.some(item => item.key === r.jira_key) || (!!r.jira_key && stages.groups.has(r.jira_key));
+  const isStage = (r: BacklogItemResponse) => r.has_parent_in_backlog || !!r.parent_context?.project_priorities ||
+    (!!r.jira_key && stages.byKey.has(r.jira_key));
+  const projectReadOnly = (r: BacklogItemResponse) =>
+    isProject(r) && (!estimateTeam || estimateTeam !== r.team);
+  const canAssignProject = (r: BacklogItemResponse) =>
+    view === 'active' && !!estimateTeam && !!r.jira_key && !r.id.startsWith('project:') &&
+    estimateTeam in (r.project_priorities ?? {});
+  const peopleHint = (r: BacklogItemResponse) => {
+    if (isProject(r)) return canAssignProject(r)
+      ? `Назначения команды на ${quarter} квартал ${year} года. Общие для черновиков этого квартала`
+      : 'Для назначения выберите одну команду в бэклоге проекта';
+    if (r.people_source_key) return 'Если очистить поле, вернётся значение из Delivery ' + r.people_source_key;
+  };
+  const rowOffPlan = (r: BacklogItemResponse) => isProject(r)
+    ? r.project_included === false
+    : !isStage(r) && isOffPlan(inPlanRole(r), r.included_in_planning);
+  const treeRowClass = (r: BacklogItemResponse) =>
+    ['backlog-tree', isProject(r) ? 'backlog-project' : '', r.children?.length ? 'backlog-expandable' : '', view === 'active' && rowOffPlan(r) ? 'backlog-row-off-plan' : ''].join(' ');
+  const matches = (row: BacklogItemResponse) =>
+    [row, ...((row.children ?? []) as unknown as BacklogItemResponse[])].some(item =>
+      (item.jira_key + ' ' + item.title).toLowerCase().includes(query.trim().toLowerCase()));
+  const activeShown = (() => {
+    // Учитываем исключение проекта целиком, даже если спорная оценка есть только у этапа.
+    const available = onlyOffPlan ? activeRows?.filter(rowOffPlan) : activeRows;
+    const rows = (onlyDisputed ? filterDisputed(available) : available)?.map(budget.apply);
+    if (missingOnly && stageTeam) {
+      const keys = new Set(missing.map(item => item.key));
+      const found = (rows ?? []).filter(r => keys.has(r.jira_key ?? ''));
+      if (!onlyDisputed && !onlyOffPlan) {
+        for (const item of missing) if (!found.some(r => r.jira_key === item.key)) {
+          found.push({id: 'project:' + item.key, jira_key: item.key, title: item.title,
+            included_in_planning: true} as BacklogItemResponse);
+        }
+      }
+      return found.filter(matches);
+    }
+    return rows?.filter(matches);
+  })();
+  const quarterlyShown = (onlyDisputed ? filterDisputed(quarterlyRows) : quarterlyRows)?.filter(matches);
   const viewRows = view === 'quarterly' ? quarterlyRows : view === 'active' ? activeRows : undefined;
-  const offPlanCount = countOffPlan(viewRows, rowOffPlan);
+  const offPlanCount = activeRows?.filter(rowOffPlan).length ?? 0;
   const disputedCount = countDisputed(viewRows);
 
   const { data: employees = [] } = useEmployees();
   const { data: roles = [] } = useRoles();
-  const { opoOffNow } = useOpoCutoff();
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.is_active),
     [employees],
   );
 
-  const totalHoursAll = useMemo(
-    () => (activeRows ?? []).reduce((sum, r) => {
-      const an = r.estimate_analyst_hours ?? 0;
-      const de = r.estimate_dev_hours ?? 0;
-      const qa = r.estimate_qa_hours ?? 0;
-      const op = r.estimate_opo_hours ?? 0;
-      return sum + (r.estimate_hours ?? an + de + qa + op);
-    }, 0),
-    [activeRows],
-  );
+  const totalHoursAll = (activeRows ?? []).map(budget.apply).reduce((sum, r) => {
+    const an = r.estimate_analyst_hours ?? 0;
+    const de = r.estimate_dev_hours ?? 0;
+    const qa = r.estimate_qa_hours ?? 0;
+    const op = r.estimate_opo_hours ?? 0;
+    return sum + (r.estimate_hours ?? an + de + qa + op);
+  }, 0);
 
   const openCreate = () => { setEditing(null); setManualOpen(true); };
   const openEdit = (item: BacklogItemResponse) => { setEditing(item); setManualOpen(true); };
   const openLink = (item: BacklogItemResponse) => { setLinkTarget(item); setLinkOpen(true); };
-  const openParams = (item: BacklogItemResponse) => { setParamsTarget(item); setParamsOpen(true); };
+  const openParams = (item: BacklogItemResponse) => setParamsTarget(item);
 
   const patch = (id: string, data: Parameters<typeof update.mutate>[0]['data']) => {
     update.mutate(
       { id, data },
       { onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }) },
     );
+  };
+
+  const changePerson = (row: BacklogItemResponse, field: PersonField, value: string | null) => {
+    if (isProject(row)) {
+      if (canAssignProject(row) && row.jira_key) {
+        setPerson.mutate({ key: row.jira_key, team: estimateTeam, year, quarter, field, value, previous: row[field] ?? null });
+      }
+    } else {
+      patch(row.id, { [field]: value });
+    }
   };
 
   // Ключи задач открытой вкладки — их обновляет кнопка «Обновить видимые».
@@ -340,37 +373,21 @@ export default function BacklogPage() {
 
   const baseColumns = (editable: boolean) => [
     {
-      title: 'Prio', dataIndex: 'priority', width: 110, fixed: 'left' as const,
-      onHeaderCell: () => ({ 'data-tour': 'backlog-col-prio' } as HTMLAttributes<HTMLElement>),
-      render: (v: number | null, r: BacklogItemResponse) =>
-        editable ? (
-          <InputNumber
-            size="small"
-            min={1}
-            value={v ?? undefined}
-            variant="borderless"
-            style={{ width: 50 }}
-            onBlur={(e) => {
-              const raw = e.currentTarget.value.trim();
-              const next = raw === '' ? null : Number(raw);
-              if (next === v) return;
-              patch(r.id, { priority: next as number });
-            }}
-          />
-        ) : (
-          <span style={{ color: 'var(--text-muted, #8faec8)' }}>{v ?? '—'}</span>
-        ),
-    },
-    {
-      title: 'Идея', dataIndex: 'title', width: 320,
+      title: 'Проект и этапы', dataIndex: 'title', width: 380, className: 'backlog-name', fixed: 'left' as const,
       render: (v: string, r: BacklogItemResponse) => (
-        <Space orientation="vertical" size={0}>
-          <Typography.Text strong>
-            {r.has_parent_in_backlog && (
-              <span style={{ color: 'var(--text-muted, #64748b)', marginRight: 6, fontFamily: 'monospace' }}>└─</span>
-            )}
-            {v}
-          </Typography.Text>
+        <div className="backlog-name-wrap">
+        {r.children?.length ? (() => {
+          const open = !collapsedKeys.has(r.id);
+          return (
+            <button type="button" className="backlog-arrow" aria-expanded={open}
+              aria-label={(open ? 'Свернуть ' : 'Развернуть ') + (r.jira_key ?? r.title)}
+              onClick={e => { e.stopPropagation(); setOpen([r.id], !open); }}>
+              <RightOutlined rotate={open ? 90 : 0} />
+            </button>
+          );
+        })() : isProject(r) && <span className="backlog-arrow-gap" />}
+        <Space orientation="vertical" size={3}>
+          <Typography.Text className="backlog-title">{v}</Typography.Text>
           {r.parent_context && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               в составе {r.parent_context.key}
@@ -380,7 +397,8 @@ export default function BacklogPage() {
               )}
             </Typography.Text>
           )}
-          <Space size={6}>
+          <Space size={7} wrap className="backlog-meta">
+            {isProject(r) && <span className="backlog-project-label">Проект</span>}
             {r.jira_key && (
               jiraBaseUrl
                 ? (
@@ -395,19 +413,32 @@ export default function BacklogPage() {
                 )
                 : <Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.jira_key}</Typography.Text>
             )}
-            {r.is_service_epic && (
-              <Tooltip title="Служебный эпик внутри RFA. В сценарий идёт сверх RFA, только если включён «В план».">
+            {r.children?.length ? (
+              <span className="backlog-count">· {r.children.length} {plural(r.children.length, 'этап', 'этапа', 'этапов')}</span>
+            ) : (r.id.startsWith('project:') || missing.some(item => item.key === r.jira_key)) && (
+              <span className="backlog-missing" title="У команды пока нет этапа в Jira">Без этапов</span>
+            )}
+            {editable && budget.button(r)}
+            {editable && estimateTeam && r.id.startsWith('project:') && !r.children?.length &&
+              <ContextProject team={estimateTeam} issueKey={r.jira_key ?? ''} />}
+            {r.has_parent_in_backlog && selectedTeams.length !== 1 && r.team && <span className="backlog-count">{r.team}</span>}
+            {r.project_priorities && Object.keys(r.project_priorities).length > 1 &&
+              Object.entries(r.project_priorities).map(([name, rank]) => (
+                <Tag key={name}>{name} · {rank ?? '—'}</Tag>
+              ))}
+            {r.is_service_epic && !isStage(r) && (
+              <Tooltip title="Исследовательская работа команды">
                 <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>Дискавери</Tag>
               </Tooltip>
             )}
             {r.is_multi_team && (
-              <Tooltip title={`Работают несколько команд: ${(r.participating_teams ?? []).join(', ')}. Планируется только по Эпикам.`}>
+              <Tooltip title={`Работают несколько команд: ${(r.participating_teams ?? []).join(', ')}. Каждая команда планирует свою часть проекта.`}>
                 <Tag color="gold" style={{ marginInlineEnd: 0 }}>мультикоманда</Tag>
               </Tooltip>
             )}
             {r.multi_team_progress && <MultiTeamProgressTag progress={r.multi_team_progress} />}
             {/* Все спорные роли задачи — и ОПЭ, чья ячейка после отсечки скрыта. */}
-            {r.issue_id && hasDispute(r) && (
+            {r.issue_id && !projectReadOnly(r) && hasDispute(r) && (
               <EstimateDisputePopover
                 issueId={r.issue_id}
                 jiraKey={r.jira_key}
@@ -427,30 +458,93 @@ export default function BacklogPage() {
             )}
           </Space>
         </Space>
+        </div>
       ),
     },
+    {
+      title: 'Приоритет', dataIndex: 'priority', className: 'backlog-priority', width: 104, align: 'center' as const, fixed: 'left' as const,
+      onHeaderCell: () => ({ 'data-tour': 'backlog-col-prio' } as HTMLAttributes<HTMLElement>),
+      render: (v: number | null, r: BacklogItemResponse) => {
+        if (isStage(r)) return null;
+        const project = isProject(r);
+        const ranks = r.project_priorities ?? {};
+        if (project && (!estimateTeam || !(estimateTeam in ranks) || !r.jira_key)) {
+          return <Tooltip title="Выберите одну команду, участвующую в проекте">
+            <strong>{Object.keys(ranks).length > 1 ? 'По командам' : v ?? '—'}</strong>
+          </Tooltip>;
+        }
+        if (!editable) return <span>{v ?? '—'}</span>;
+        return (
+          <InputNumber
+            aria-label={'Приоритет ' + (r.jira_key ?? r.title)}
+            title={project ? `Приоритет команды на ${quarter} квартал ${year} года. 1 — самый высокий` : '1 — самый высокий'}
+            key={String(v)}
+            size="small"
+            min={1}
+            max={10}
+            precision={0}
+            value={v ?? null}
+            placeholder="—"
+            changeOnBlur={false}
+            style={{ width: 50 }}
+            onPressEnter={event => event.currentTarget.blur()}
+            onBlur={(event) => {
+              const raw = event.currentTarget.value.trim();
+              const next = raw === '' ? null : Number(raw);
+              if (next === (v ?? null)) return;
+              if (next != null && (!Number.isInteger(next) || next < 1 || next > 10)) {
+                notification.error({ title: 'Укажите приоритет от 1 до 10 или очистите поле' });
+                return;
+              }
+              if (project && r.jira_key) {
+                setPriority.mutate({ key: r.jira_key, team: estimateTeam, year, quarter, priority: next, previous: v ?? null });
+              } else {
+                patch(r.id, { priority: next });
+              }
+            }}
+          />
+        );
+      },
+    },
+    ...(stageTeam ? [{
+      title: 'Тип этапа', key: 'stage', width: 136,
+      render: (_: unknown, r: BacklogItemResponse) => {
+        const item = r.jira_key && stages.byKey.get(r.jira_key);
+        if (!item) return null;
+        return <Button type="link" className="backlog-kind" style={{ padding: 0, height: 'auto', display: 'block' }}
+          onClick={() => editStage(item)}>
+          {item.kind ? <Tag color={item.kind === 'discovery' ? 'purple' : item.kind === 'delivery' ? 'cyan' : 'default'}>{stageLabels[item.kind]}</Tag> : 'Указать тип'}
+          {item.peer && <div>↔ {item.peer}</div>}
+        </Button>;
+      },
+    }] : []),
     {
       title: 'Аналитик',
       key: 'assignee',
       width: 140,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (r.issue_id) {
-          return <span style={{ fontSize: 12, color: 'var(--text-muted, #8faec8)' }}>{r.assignee_display_name ?? '—'}</span>;
+        if (isProject(r) ? !canAssignProject(r) : r.issue_id && !isStage(r)) {
+          return <span className="backlog-person" title={peopleHint(r)}>{r.assignee_display_name ?? '—'}</span>;
         }
         return (
           <Select
+            aria-label={'Аналитик ' + (r.jira_key ?? r.title)}
+            title={peopleHint(r)}
             size="small"
             allowClear
             variant="borderless"
-            value={r.assignee_employee_id ?? undefined}
+            value={r.assignee_employee_id ?? (isProject(r) ? r.assignee_display_name : null) ?? undefined}
+            placeholder={r.assignee_display_name ?? '—'}
+            labelRender={({ label }) => r.assignee_display_name ?? label}
             style={{ width: '100%', fontSize: 12 }}
+            showSearch={{ optionFilterProp: 'label' }}
             // Один человек — одна фаза: разработчик задачи здесь неактивен.
             options={activeEmployees.map((e) =>
               e.id === r.developer_employee_id
                 ? { label: `${e.display_name} — уже разработчик этой задачи`, value: e.id, disabled: true }
                 : { label: e.display_name, value: e.id },
             )}
-            onChange={(val) => patch(r.id, { assignee_employee_id: val ?? null })}
+            onChange={(val) => changePerson(r, 'assignee_employee_id', val ?? null)}
           />
         );
       },
@@ -459,13 +553,17 @@ export default function BacklogPage() {
       title: 'Разработчик',
       key: 'developer',
       width: 140,
-      // Заполняется только вручную, в любой строке — то же значение, что в сценариях.
-      render: (_: unknown, r: BacklogItemResponse) => (
+      render: (_: unknown, r: BacklogItemResponse) => isProject(r) && !canAssignProject(r) ? (
+        <span className="backlog-person" title={peopleHint(r)}>{r.developer_display_name ?? '—'}</span>
+      ) : (
         <Select
+          aria-label={'Разработчик ' + (r.jira_key ?? r.title)}
+          title={peopleHint(r)}
           size="small"
           allowClear
           variant="borderless"
           value={r.developer_employee_id ?? undefined}
+          placeholder={r.developer_display_name ?? '—'}
           style={{ width: '100%', fontSize: 12 }}
           showSearch={{ optionFilterProp: 'label' }}
           options={activeEmployees.map((e) =>
@@ -475,7 +573,7 @@ export default function BacklogPage() {
           )}
           // В закрытом поле — имя с сервера: неактивного сотрудника нет в списке.
           labelRender={({ label }) => r.developer_display_name ?? label}
-          onChange={(val) => patch(r.id, { developer_employee_id: val ?? null })}
+          onChange={(val) => changePerson(r, 'developer_employee_id', val ?? null)}
         />
       ),
     },
@@ -484,11 +582,14 @@ export default function BacklogPage() {
       key: 'customer',
       width: 120,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (r.issue_id) {
-          return <span style={{ fontSize: 12, color: 'var(--bl-customer, #6b8fa8)' }}>{r.customer ?? '—'}</span>;
+        if (isProject(r) ? !canAssignProject(r) : r.issue_id && !isStage(r)) {
+          return <span className="backlog-person" title={peopleHint(r)}>{r.customer ?? '—'}</span>;
         }
         return (
           <input
+            key={r.customer}
+            aria-label={'Заказчик ' + (r.jira_key ?? r.title)}
+            title={peopleHint(r)}
             style={{
               background: 'transparent',
               border: 'none',
@@ -500,11 +601,17 @@ export default function BacklogPage() {
               outline: 'none',
             }}
             defaultValue={r.customer ?? ''}
+            maxLength={500}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') e.currentTarget.value = r.customer ?? '';
+              if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+            }}
             placeholder="Заказчик…"
             onBlur={(e) => {
               const next = e.target.value.trim() || null;
               if (next !== (r.customer ?? null)) {
-                patch(r.id, { customer: next });
+                e.target.value = r.customer ?? '';
+                changePerson(r, 'customer', next);
               }
             }}
           />
@@ -516,6 +623,9 @@ export default function BacklogPage() {
       key: 'subgroup',
       width: 130,
       render: (_: unknown, r: BacklogItemResponse) => {
+        if (isProject(r)) return <span className="backlog-person" title="Группа определяется по этапу команды">
+          {subgroupOptions.find(option => option.value === r.subgroup_id)?.label ?? '—'}
+        </span>;
         if (!r.issue_id) return <span style={{ color: 'var(--text-muted, #8faec8)' }}>—</span>;
         const assigned = r.assigned_subgroup_id ?? null;
         const source = r.subgroup_source;
@@ -588,10 +698,11 @@ export default function BacklogPage() {
     },
     {
       title: opoOffNow ? 'АН / ПР / ТС' : 'АН / ПР / ТС / ОПЭ',
-      key: 'roles',
+      key: 'roles', className: 'backlog-hours',
       width: opoOffNow ? 210 : 280,
       onHeaderCell: () => ({ 'data-tour': 'backlog-col-roles' } as HTMLAttributes<HTMLElement>),
       render: (_: unknown, r: BacklogItemResponse) => {
+        if (budget.missing(r)) return <Typography.Text type="secondary">Нет оценки на квартал</Typography.Text>;
         const raw = {
           analyst: r.estimate_analyst_hours ?? 0,
           dev: r.estimate_dev_hours ?? 0,
@@ -605,7 +716,7 @@ export default function BacklogPage() {
         const qa = eff.qa;
         const op = eff.opo;
         const total = r.estimate_hours ?? raw.analyst + raw.dev + raw.qa + raw.opo;
-        const isEditable = editable && !r.issue_id;
+        const isEditable = editable && !r.issue_id && !r.id.startsWith('project:');
 
         // Правка часов при выключенном ОПЭ окончательно переносит его часы
         // в АН/ПР: иначе введённое значение (уже с долей ОПЭ) задвоилось бы.
@@ -635,7 +746,7 @@ export default function BacklogPage() {
           durationDays?: number | null,
         ) => {
           const role = FIELD_ROLE[field];
-          const disputed = !!r.issue_id && (r.disputed_roles ?? []).includes(role);
+          const disputed = !!r.issue_id && !projectReadOnly(r) && (r.disputed_roles ?? []).includes(role);
           const cellProps = { label, hours, total, color, involvement, durationDays, disputed };
           if (disputed && r.issue_id) {
             return (
@@ -702,7 +813,7 @@ export default function BacklogPage() {
       title: 'ОПЭ→АН', dataIndex: 'opo_analyst_ratio', width: 90,
       hidden: opoOffNow,
       render: (v: number | null, r: BacklogItemResponse) => {
-        if (!editable) {
+        if (!editable || projectReadOnly(r)) {
           return <span style={{ color: 'var(--text-muted, #8faec8)' }}>{v ?? '—'}</span>;
         }
         return (
@@ -727,11 +838,12 @@ export default function BacklogPage() {
       },
     },
     {
-      title: 'Всего часов',
-      key: 'total_hours',
+      title: 'Всего, ч',
+      key: 'total_hours', className: 'backlog-hours',
       width: 90,
       align: 'right' as const,
       render: (_: unknown, r: BacklogItemResponse) => {
+        if (budget.missing(r)) return '—';
         const an = r.estimate_analyst_hours ?? 0;
         const de = r.estimate_dev_hours ?? 0;
         const qa = r.estimate_qa_hours ?? 0;
@@ -741,23 +853,15 @@ export default function BacklogPage() {
         return (
           <div style={{ textAlign: 'right' }}>
             <span style={{ fontFamily: 'monospace', fontSize: 14, fontWeight: 700, color: 'var(--text, #e8f4f8)' }}>
-              {Math.round(total)} ч
+              {total.toLocaleString('ru-RU',{maximumFractionDigits:2})} ч
             </span>
-            {totalHoursAll > 0 && (
+            {totalHoursAll > 0 && !r.has_parent_in_backlog && (
               <div style={{ fontSize: 10, color: 'var(--text-muted, #4a6a80)', marginTop: 1 }}>
-                {pct}% ресурса
+                {pct}% оценок
               </div>
             )}
           </div>
         );
-      },
-    },
-    {
-      title: 'Проект', dataIndex: 'project_id', width: 110,
-      render: (id: string | null) => {
-        if (!id) return <span>—</span>;
-        const p = projectMap.get(id);
-        return p ? <Tooltip title={p.name}><span>{p.key}</span></Tooltip> : id;
       },
     },
   ];
@@ -773,20 +877,7 @@ export default function BacklogPage() {
           />
         </Tooltip>
       )}
-      {r.issue_id ? (
-        <Popconfirm
-          title="Отвязать от Jira?"
-          description="Идея останется в бэклоге, но потеряет связь с задачей."
-          onConfirm={() => unlink.mutate(r.id, {
-            onSuccess: () => notification.success({ title: 'Отвязано' }),
-            onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }),
-          })}
-        >
-          <Tooltip title="Отвязать от Jira">
-            <Button icon={<DisconnectOutlined />} size="small" />
-          </Tooltip>
-        </Popconfirm>
-      ) : (
+      {!r.issue_id && (
         <>
           <Tooltip title="Связать с Jira">
             <Button icon={<LinkOutlined />} size="small" onClick={() => openLink(r)} data-tour="backlog-link-jira" />
@@ -799,9 +890,12 @@ export default function BacklogPage() {
       <Tooltip title="Параметры планирования">
         <Button icon={<SettingOutlined />} size="small" onClick={() => openParams(r)} data-tour="backlog-gear" />
       </Tooltip>
+      {!projectReadOnly(r) && <>
       <Popconfirm
         title="Убрать из активного бэклога?"
-        description="Инициатива попадёт в раздел «Архив». Связь с Jira сохраняется."
+        description={isProject(r)
+          ? 'Проект уйдёт в архив у всех команд. Для исключения только у своей команды выключите «В план».'
+          : 'Инициатива попадёт в раздел «Архив». Связь с Jira сохраняется.'}
         onConfirm={() => archive.mutate(r.id, {
           onSuccess: () => notification.success({ title: 'Архивировано' }),
           onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }),
@@ -830,6 +924,7 @@ export default function BacklogPage() {
       >
         <Button icon={<DeleteOutlined />} size="small" danger />
       </Popconfirm>
+      </>}
     </Space>
   );
 
@@ -879,20 +974,52 @@ export default function BacklogPage() {
     align: 'center' as const,
     className: 'backlog-in-plan-cell',
     onHeaderCell: () => ({ 'data-tour': 'backlog-col-inplan' } as HTMLAttributes<HTMLElement>),
-    render: (_: unknown, r: BacklogItemResponse) => (
-      <InPlanSwitch
-        size="small"
-        role={inPlanRole(r)}
-        checked={r.included_in_planning}
-        loading={includedPending.has(r.id)}
-        ariaLabel={`В план: ${r.jira_key ?? r.title}`}
-        onChange={(val) => setIncluded.mutate({ id: r.id, included: val })}
-      />
-    ),
+    render: (_: unknown, r: BacklogItemResponse) => {
+      if (isStage(r)) return null;
+      const label = `В план: ${r.jira_key ?? r.title}`;
+      if (!isProject(r)) return (
+        <InPlanSwitch
+          size="small"
+          role={inPlanRole(r)}
+          checked={r.included_in_planning}
+          loading={includedPending.has(r.id)}
+          ariaLabel={label}
+          onChange={(val) => setIncluded.mutate({ id: r.id, included: val })}
+        />
+      );
+      const key = r.jira_key;
+      if (!estimateTeam || !key || r.project_included == null) {
+        const reason = !estimateTeam ? 'Выберите одну команду в шапке' : 'В бэклоге нет доступной строки проекта';
+        return <Tooltip title={reason}><span aria-label={reason}>—</span></Tooltip>;
+      }
+      const included = r.project_included;
+      const change = () => setProject.mutate({ key, team: estimateTeam, included: !included });
+      const hint = included
+        ? 'Проект в подборе команды. Выключите, если работы закончены.'
+        : 'Вернуть проект в подбор команды. Отметьте его в нужном сценарии.';
+      const toggle = <Switch size="small" checked={included} aria-label={label} aria-description={hint}
+        disabled={setProject.isPending} loading={setProject.isPending && setProject.variables?.key === key}
+        onChange={included ? undefined : change} />;
+      return (
+        <Tooltip title={hint}>
+          <span>
+            {included ? (
+              <Popconfirm
+                title={'Убрать ' + key + ' из подбора и всех черновиков команды «' + estimateTeam + '»?'}
+                description="Отметки в черновиках снимутся. Оценки и утверждённые планы сохранятся."
+                okText="Исключить" cancelText="Отмена" onConfirm={change}
+              >
+                {toggle}
+              </Popconfirm>
+            ) : toggle}
+          </span>
+        </Tooltip>
+      );
+    },
   };
 
-  const quarterlyColumns = [
-    ...baseColumns(false).filter((c) => !('dataIndex' in c && c.dataIndex === 'project_id')),
+  const quarterlyColumns = projectColumns([
+    ...baseColumns(false),
     {
       title: 'Цели',
       dataIndex: 'goals',
@@ -919,17 +1046,16 @@ export default function BacklogPage() {
         if (!r.approved_scenarios?.length)
           return <span style={{ color: 'var(--text-muted, #8faec8)' }}>—</span>;
         return (
-          <Space orientation="vertical" size={2}>
+          <div className="backlog-scenarios">
             {r.approved_scenarios.map((s) => (
               <Tag key={s.id} color="cyan" style={{ marginInlineEnd: 0 }}>
                 {s.name}
               </Tag>
             ))}
-          </Space>
+          </div>
         );
       },
     },
-    inPlanColumn,
     {
       title: 'Действия',
       key: 'actions',
@@ -941,38 +1067,41 @@ export default function BacklogPage() {
         </Tooltip>
       ),
     },
-  ];
+  ]);
 
   // Раскрытие дерева RFA → дочки. Данные приходят асинхронно, поэтому список
   // раскрытых строк считаем при отрисовке, а не эффектом после неё: по умолчанию
   // раскрыты все родители, а те, что пользователь схлопнул руками, остаются
   // закрытыми и после обновления данных.
   const [collapsedKeys, setCollapsedKeys] = useState<Set<React.Key>>(new Set());
-  const parentKeys = useMemo(() => {
-    const collect = (rows?: BacklogItemResponse[]) =>
-      (rows ?? [])
-        .filter((r) => Array.isArray(r.children) && r.children.length > 0)
-        .map((r) => r.id as React.Key);
-    return [
-      ...collect(activeRows),
-      ...collect(quarterlyRows),
-      ...collect(archivedRows),
-    ];
-  }, [activeRows, quarterlyRows, archivedRows]);
-
-  const expandedKeys = useMemo(
-    () => parentKeys.filter((k) => !collapsedKeys.has(k)),
-    [parentKeys, collapsedKeys],
-  );
-
+  const visibleRows = view === 'active' ? activeShown : view === 'quarterly' ? quarterlyShown : archivedRows;
+  const parentKeys = (visibleRows ?? []).filter(r => r.children?.length).map(r => r.id);
+  const expandedKeys = parentKeys.filter(id => !collapsedKeys.has(id));
+  const setOpen = (ids: string[], open: boolean) => setCollapsedKeys(previous => {
+    const next = new Set(previous);
+    for (const id of ids) {
+      if (open) next.delete(id);
+      else next.add(id);
+    }
+    return next;
+  });
+  const treeRow = (record: BacklogItemResponse): HTMLAttributes<HTMLElement> => {
+    if (!record.children?.length) return {};
+    return {
+      onClick: event => {
+        // Только свободное место ячейки. Вложенные поля, кнопки и ссылки обрабатывают нажатие сами.
+        if (!(event.target instanceof HTMLTableCellElement) || event.target.parentElement !== event.currentTarget) return;
+        if (window.getSelection()?.type === 'Range') return;
+        setOpen([record.id], collapsedKeys.has(record.id));
+      },
+    };
+  };
   const nestedExpandable = {
     expandedRowKeys: expandedKeys,
-    onExpandedRowsChange: (keys: readonly React.Key[]) => {
-      const open = new Set(keys);
-      setCollapsedKeys(new Set(parentKeys.filter((k) => !open.has(k))));
-    },
-    columnWidth: 36,
-    fixed: 'left' as const,
+    indentSize: 0,
+    // Стрелка рисуется в ячейке названия, рядом с проектом.
+    expandIcon: () => null,
+    columnWidth: 0,
   };
 
   // Ширина прокрутки = сумма ширин видимых колонок + колонка раскрытия дерева.
@@ -983,84 +1112,25 @@ export default function BacklogPage() {
   });
 
   const quarterlyTable = (
-    <div>
-      <Button
-        size="small"
-        type={groupActiveByQuarter ? 'primary' : 'default'}
-        onClick={() => toggleGroupActiveByQuarter(!groupActiveByQuarter)}
-        style={{ marginBottom: 8 }}
-      >
-        {groupActiveByQuarter ? 'Сгруппировано по кварталам' : 'Группировать по кварталам'}
-      </Button>
-      {groupActiveByQuarter ? (
-        (() => {
-          const groups = groupByQuarterLabel(quarterlyShown ?? []);
-          if (groups.length === 0) {
-            return (
-              <Table<BacklogItemResponse>
-                dataSource={[]}
-                columns={quarterlyColumns}
-                rowClassName={offPlanRowClass}
-                rowKey="id"
-                loading={quarterly.isLoading}
-                size="small"
-                pagination={false}
-                scroll={scrollX(quarterlyColumns)}
-              />
-            );
-          }
-          return (
-            <Tabs
-              size="small"
-              items={groups.map(([key, rows]) => ({
-                key,
-                label: (
-                  <Space size={6}>
-                    {key === '__none__'
-                      ? <span style={{ color: 'var(--text-muted, #4a6a80)' }}>Без квартала</span>
-                      : <Tag color="purple" style={{ marginInlineEnd: 0 }}>{key}</Tag>
-                    }
-                    <span style={{ fontSize: 12, color: 'var(--text-muted, #4a6a80)' }}>{rows.length}</span>
-                  </Space>
-                ),
-                children: (
-                  <Table<BacklogItemResponse>
-                    dataSource={rows}
-                    columns={quarterlyColumns}
-                    rowClassName={offPlanRowClass}
-                    rowKey="id"
-                    loading={quarterly.isLoading}
-                    size="small"
-                    pagination={false}
-                    scroll={scrollX(quarterlyColumns)}
-                    expandable={nestedExpandable}
-                  />
-                ),
-              }))}
-            />
-          );
-        })()
-      ) : (
-        <Table<BacklogItemResponse>
-          dataSource={quarterlyShown}
-          rowKey="id"
-          loading={quarterly.isLoading}
-          pagination={false}
-          size="small"
-          scroll={scrollX(quarterlyColumns)}
-          rowClassName={offPlanRowClass}
-          columns={quarterlyColumns}
-          expandable={nestedExpandable}
-        />
-      )}
-    </div>
+    <Table<BacklogItemResponse>
+      dataSource={quarterlyShown}
+      rowKey="id"
+      loading={quarterly.isLoading}
+      pagination={false}
+      size="small"
+      scroll={scrollX(quarterlyColumns)}
+      rowClassName={treeRowClass} onRow={treeRow}
+      columns={quarterlyColumns}
+      expandable={nestedExpandable}
+      locale={{ emptyText: quarterly.isError ? 'Не удалось загрузить план' : 'Нет утверждённых задач за выбранный квартал' }}
+    />
   );
 
-  const activeColumns = [
+  const activeColumns = projectColumns([
     ...baseColumns(true),
     inPlanColumn,
-    { title: 'Действия', width: 210, fixed: 'right' as const, render: (_: unknown, r: BacklogItemResponse) => actionsActive(r) },
-  ];
+    { title: 'Действия', width: 164, fixed: 'right' as const, render: (_: unknown, r: BacklogItemResponse) => actionsActive(r) },
+  ]);
 
   const activeTable = (
     <Table<BacklogItemResponse>
@@ -1070,7 +1140,7 @@ export default function BacklogPage() {
       pagination={false}
       size="small"
       scroll={scrollX(activeColumns)}
-      rowClassName={offPlanRowClass}
+      rowClassName={treeRowClass} onRow={treeRow}
       columns={activeColumns}
       expandable={nestedExpandable}
     />
@@ -1122,7 +1192,8 @@ export default function BacklogPage() {
             </div>
             <Table<BacklogItemResponse>
               dataSource={rows}
-              columns={archiveColumns}
+              rowClassName={treeRowClass} onRow={treeRow}
+          columns={archiveColumns}
               rowKey="id"
               loading={archived.isLoading}
               size="small"
@@ -1140,6 +1211,7 @@ export default function BacklogPage() {
           pagination={{ pageSize: 50 }}
           size="small"
           scroll={scrollX(archiveColumns)}
+          rowClassName={treeRowClass} onRow={treeRow}
           columns={archiveColumns}
           expandable={nestedExpandable}
         />
@@ -1152,9 +1224,12 @@ export default function BacklogPage() {
       <PageHeader
         eyebrow="Планирование"
         title="Целевые задачи"
-        subtitle='Активные задачи текущего квартала и бэклог инициатив'
+        subtitle={view==='active' ? (estimateTeam ? budget.context+' · Часы, приоритет и участники за выбранный квартал' : 'Для оценки проекта выберите одну команду') : view === 'quarterly' ? 'Часы по утверждённым версиям · ' + year + ' · Q' + quarter : 'Завершённые, отменённые и архивированные задачи' }
         actions={
           <Space>
+            {view === 'active' && estimateTeam && <ProjectOffers key={estimateTeam} team={estimateTeam} />}
+            <StageManager team={stageTeam} teams={stageTeams} data={stages} onTeam={setPickedTeam} onEdit={editStage} />
+            {stage && stages.byKey.has(stage.key) && <StageEditor row={stage} team={stageTeam} data={stages} close={() => editStage(null)} />}
             {refreshFromJiraMut.isPending ? (
               <Space size="small">
                 {refreshProgress && refreshProgress.total > 0 && (
@@ -1214,6 +1289,7 @@ export default function BacklogPage() {
       />
 
 
+      {budget.header}
       <BacklogManualModal
         open={manualOpen}
         item={editing}
@@ -1224,11 +1300,13 @@ export default function BacklogPage() {
         item={linkTarget}
         onClose={() => { setLinkOpen(false); setLinkTarget(null); }}
       />
-      <BacklogPlanningParamsModal
-        open={paramsOpen}
+      {paramsTarget && <BacklogPlanningParamsModal
         item={paramsTarget}
-        onClose={() => { setParamsOpen(false); setParamsTarget(null); }}
-      />
+        isProject={isProject(paramsTarget)}
+        isStage={isStage(paramsTarget)}
+        readOnly={projectReadOnly(paramsTarget)}
+        onClose={() => setParamsTarget(null)}
+      />}
 
       {showMinor && view !== 'archived' && (
         <MinorChangesCard teams={queryParams.teams} jiraBaseUrl={jiraBaseUrl} />
@@ -1238,8 +1316,19 @@ export default function BacklogPage() {
         data-tour="backlog-tabs"
         activeKey={view}
         tabBarExtraContent={
-          view !== 'archived' ? (
+          <Space size={8} wrap>
+            {!!parentKeys.length && (
+              <Button size="small" type="link" onClick={() => setOpen(parentKeys, !expandedKeys.length)}>
+                {expandedKeys.length ? 'Свернуть все' : 'Развернуть все'}
+              </Button>
+            )}
+          {view !== 'archived' ? (
             <Space size={8}>
+              <Input className="backlog-search" size="small" allowClear placeholder="Ключ или название" style={{ width: 180 }}
+                value={query} onChange={e => setQuery(e.target.value)} />
+              {view === 'active' && stageTeam && missing.length > 0 && (
+                <FilterTag checked={missingOnly} onChange={setMissingOnly}>Без этапов · {missing.length}</FilterTag>
+              )}
               {(disputedCount > 0 || onlyDisputed) && (
                 <FilterTag
                   checked={onlyDisputed}
@@ -1250,7 +1339,7 @@ export default function BacklogPage() {
                   Только спорные · {disputedCount}
                 </FilterTag>
               )}
-              {(offPlanCount > 0 || onlyOffPlan) && (
+              {view === 'active' && (offPlanCount > 0 || onlyOffPlan) && (
                 <FilterTag checked={onlyOffPlan} onChange={setOnlyOffPlan}>
                   Не в плане · {offPlanCount}
                 </FilterTag>
@@ -1259,7 +1348,8 @@ export default function BacklogPage() {
                 Минорные изменения
               </FilterTag>
             </Space>
-          ) : null
+          ) : null}
+          </Space>
         }
         onChange={(k) => {
           const next = new URLSearchParams(searchParams);
@@ -1269,7 +1359,7 @@ export default function BacklogPage() {
         items={[
           {
             key: 'quarterly',
-            label: `Активные (${quarterlyRows?.length ?? 0})`,
+            label: `Утверждённые (${quarterlyRows?.length ?? 0})`,
             children: quarterlyTable,
           },
           {

@@ -1,3 +1,4 @@
+import { StageChecks } from '../components/ProjectStages';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import type { DragEndEvent } from '@dnd-kit/core';
@@ -24,6 +25,7 @@ import ScenarioCompareDrawer from '../components/planning/ScenarioCompareDrawer'
 import ScenarioRevisionHistoryDrawer from '../components/planning/ScenarioRevisionHistoryDrawer';
 import InvolvementDefaultsDrawer from '../components/planning/InvolvementDefaultsDrawer';
 import { useOpoCutoff } from '../hooks/useOpoCutoff';
+import { useProjectStages } from '../hooks/useProjectStages';
 import HoursBreakdownDrawer from '../components/hours/HoursBreakdownDrawer';
 import EmployeeDrawer from '../components/capacity/EmployeeDrawer';
 import { useScenarioContinuationInfo } from '../hooks/useScenarioContinuationInfo';
@@ -38,8 +40,7 @@ import {
   useScenarioResource,
   useScenarioResourceSummary,
   useUpdateScenario,
-  usePatchAllocationAssignee,
-  usePatchAllocationDeveloper,
+  usePatchAllocationPerson,
   useSetAllocationSubgroup,
   useReorderAllocations,
   usePatchBacklogPriority,
@@ -61,10 +62,11 @@ import { trackAction } from '../lib/usage/track';
 import { DARK_THEME, FONTS } from '../utils/constants';
 import { useRoles } from '../hooks/useRoles';
 import { useJiraBaseUrl } from '../hooks/useSettings';
-import { computeDeficitByRole, demandByAssigneeRole, demandByRole } from '../utils/planning';
+import { computeDeficitByRole, demandByAssigneeRole, scenarioRows } from '../utils/planning';
 import { effectiveEstimate } from '../utils/allocationEstimates';
 import { nextPersonSort, sortByPerson, type PersonSort, type PersonSortKey } from '../utils/allocationSort';
 import { neighborsTakenRowIds } from '../utils/multiTeamProgress';
+import type { PersonField } from '../api/planning';
 import type { AllocationResponse } from '../types/api';
 
 const GRID = '24px 36px 60px minmax(220px, 1fr) 130px 130px 180px 260px 90px';
@@ -212,8 +214,7 @@ function usePlanningPage() {
   const updateAppearance = usePatchAppearance();
   const appearanceValue = appearance.data ?? DEFAULT_APPEARANCE;
   const liftIncluded = appearanceValue.scenario_lift_included;
-  const { mutate: patchAssignee } = usePatchAllocationAssignee();
-  const { mutate: patchDeveloper } = usePatchAllocationDeveloper();
+  const { mutate: patchPerson } = usePatchAllocationPerson();
   const { mutateAsync: patchBacklogPriority } = usePatchBacklogPriority();
   const updateScenario = useUpdateScenario();
   const deleteScenario = useDeleteScenario();
@@ -239,11 +240,6 @@ function usePlanningPage() {
       setScenarioId(available[0].id);
     }
   }, [scenarioId, scenarios]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const includedIds = useMemo(
-    () => (allocations ?? []).filter((a) => a.included).map((a) => a.backlog_item_id),
-    [allocations],
-  );
 
   // Порядок строк — целиком с бэка (sort_order). Чек поднимает строку
   // наверх, снятие — оставляет на месте, drag&drop переписывает порядок.
@@ -373,10 +369,7 @@ function usePlanningPage() {
 
   const deficit = useMemo(() => {
     if (!resourceSummary || !allocations) return {};
-    const demand =
-      resourceBase?.employees && resourceBase.employees.length > 0
-        ? demandByAssigneeRole(allocations, resourceBase.employees)
-        : demandByRole(allocations);
+    const demand = demandByAssigneeRole(allocations, resourceBase?.employees ?? []);
     return computeDeficitByRole(resourceSummary.available_for_backlog_by_role, demand);
   }, [resourceSummary, allocations, resourceBase]);
 
@@ -387,7 +380,7 @@ function usePlanningPage() {
     const total = eff.analyst + eff.dev + eff.qa + eff.opo;
     if (total <= 0) return 'row-state-no-estimates';
     if (a.included && hasAnyDeficit) return 'row-state-deficit';
-    if (a.source_category === 'quarterly_tasks') return 'row-state-in-work';
+    if (isApproved && a.included) return 'row-state-in-work';
     return '';
   };
 
@@ -433,20 +426,11 @@ function usePlanningPage() {
     [patchBacklogPriority],
   );
 
-  const handleAssigneeChange = useCallback(
-    (allocId: string, employeeId: string | null) => {
-      if (!scenarioId) return;
-      patchAssignee({ scenarioId, allocId, assigneeEmployeeId: employeeId });
+  const handlePersonChange = useCallback(
+    (alloc: AllocationResponse, field: PersonField, value: string | null) => {
+      if (scenarioId) patchPerson({ scenarioId, alloc, field, value });
     },
-    [patchAssignee, scenarioId],
-  );
-
-  const handleDeveloperChange = useCallback(
-    (allocId: string, employeeId: string | null) => {
-      if (!scenarioId) return;
-      patchDeveloper({ scenarioId, allocId, developerEmployeeId: employeeId });
-    },
-    [patchDeveloper, scenarioId],
+    [patchPerson, scenarioId],
   );
 
   // === Группы внутри команды =============================================
@@ -464,9 +448,15 @@ function usePlanningPage() {
     [],
   );
 
+  const { byKey, data: stageIndex } = useProjectStages(scenario?.team);
+  const missingStages = useMemo(() => new Set(stageIndex?.missing.map(row => row.key)), [stageIndex]);
   const sections = useMemo(() => {
+    const section = (id: string | null, name: string, list: AllocationResponse[]) => {
+      const items = sortByPerson(list, personSort);
+      return { id, name, items, rows: scenarioRows(items, byKey) };
+    };
     if (!hasSubgroups) {
-      return [{ id: null as string | null, name: '', items: sortByPerson(orderedAllocations, personSort) }];
+      return [section(null, '', orderedAllocations)];
     }
     const byGroup = new Map<string, AllocationResponse[]>();
     for (const a of orderedAllocations) {
@@ -476,16 +466,15 @@ function usePlanningPage() {
       else byGroup.set(key, [a]);
     }
     const out = subgroups
-      .map((g) => ({
-        id: g.id as string | null,
-        name: g.name,
-        items: sortByPerson(byGroup.get(g.id) ?? [], personSort),
-      }))
+      .map((g) => section(g.id, g.name, byGroup.get(g.id) ?? []))
       .filter((sec) => sec.items.length > 0);
     const orphans = byGroup.get('');
-    if (orphans?.length) out.push({ id: '', name: 'Без группы', items: sortByPerson(orphans, personSort) });
+    if (orphans?.length) out.push(section('', 'Без группы', orphans));
     return out;
-  }, [hasSubgroups, subgroups, orderedAllocations, subgroupOfAlloc, personSort]);
+  }, [hasSubgroups, subgroups, orderedAllocations, subgroupOfAlloc, personSort, byKey]);
+  const rows = sections.flatMap(sec => sec.rows);
+  const rowCount = rows.length;
+  const includedCount = rows.filter(row => row.included).length;
 
   // Мультикомандные RFA: соседние команды уже взяли задачу, а здесь она не
   // включена. «Показать только их» оставляет в секциях только такие строки.
@@ -500,9 +489,12 @@ function usePlanningPage() {
   const shownSections = useMemo(() => {
     if (!onlyNeighborsTaken || neighborsTakenIds.size === 0) return sections;
     return sections
-      .map((sec) => ({ ...sec, items: sec.items.filter((a) => neighborsTakenIds.has(a.id)) }))
+      .map((sec) => {
+        const items = sec.items.filter(a => neighborsTakenIds.has(a.id));
+        return { ...sec, items, rows: scenarioRows(items, byKey) };
+      })
       .filter((sec) => sec.items.length > 0);
-  }, [sections, onlyNeighborsTaken, neighborsTakenIds]);
+  }, [sections, onlyNeighborsTaken, neighborsTakenIds, byKey]);
 
   // Свёрнутые секции живут в браузере — у каждого планировщика свои.
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => {
@@ -644,7 +636,8 @@ function usePlanningPage() {
     liftIncluded,
     approve,
     revert,
-    includedIds,
+    rowCount,
+    includedCount,
     orderedAllocations,
     personSort,
     setPersonSort,
@@ -661,12 +654,12 @@ function usePlanningPage() {
     toggleAllocation,
     registerRowRef,
     handlePriorityChange,
-    handleAssigneeChange,
-    handleDeveloperChange,
+    handlePersonChange,
     subgroups,
     hasSubgroups,
     ungrouped,
     subgroupOptions,
+    missingStages,
     sections,
     neighborsTakenIds,
     onlyNeighborsTaken,
@@ -722,7 +715,8 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
     liftIncluded,
     approve,
     revert,
-    includedIds,
+    rowCount,
+    includedCount,
     personSort,
     setPersonSort,
     quarterInt,
@@ -853,7 +847,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                 <ScenarioDeficitBadge deficit={deficit} />
                 {allocations && (
                   <span style={{ color: DARK_THEME.textHint, fontSize: 12 }}>
-                    включено {includedIds.length} из {allocations.length}
+                    включено {includedCount} из {rowCount}
                   </span>
                 )}
               </div>
@@ -963,6 +957,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
             )}
           </Card>
 
+          {isDraft && <StageChecks key={scenario.id} team={scenario.team} year={scenario.year} quarter={scenario.quarter} allocations={allocations ?? []} />}
           <ScenarioResourceSummary
             scenarioId={scenarioId}
             enabled={!!scenario.team}
@@ -1138,6 +1133,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
             >
               <PlanningCapacityPanel
                 resourceBase={resourceBase}
+                includedCount={includedCount}
                 allocations={allocations ?? []}
                 quarter={String(quarterInt)}
                 scenarioId={scenarioId}

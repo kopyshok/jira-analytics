@@ -11,7 +11,8 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
+import { useAutoDetectTeams } from '../../hooks/useCapacity';
 import type { Subgroup, TeamRegistryRow } from '../../api/teams';
 import {
   useAddSubgroup,
@@ -87,6 +88,7 @@ function SubgroupList({ team }: { team: TeamRegistryRow }) {
 export default function TeamsRegistryTab() {
   const { notification } = App.useApp();
   const { data: teams = [], isLoading } = useTeamRegistry();
+  const autoDetect = useAutoDetectTeams();
   const toggle = useSetTeamHasSubgroups();
 
   return (
@@ -104,6 +106,22 @@ export default function TeamsRegistryTab() {
           </>
         }
       />
+      <Button
+        icon={<TeamOutlined />}
+        loading={autoDetect.isPending}
+        onClick={() =>
+          autoDetect.mutate(undefined, {
+            onSuccess: (res) =>
+              notification.success({
+                title: 'Команды определены',
+                description: `Назначено: ${res.assigned}, пропущено: ${res.skipped}`,
+              }),
+            onError: (e) => notification.error({ title: 'Ошибка', description: e.message }),
+          })
+        }
+      >
+        Авто-определить команды
+      </Button>
       <Table<TeamRegistryRow>
         rowKey="name"
         loading={isLoading}

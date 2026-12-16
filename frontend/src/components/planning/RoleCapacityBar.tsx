@@ -15,7 +15,7 @@ interface Props {
 export default function RoleCapacityBar({ role, demand, capacity, employeeCount }: Props) {
   const { data: roles = [] } = useRoles();
   const over = demand > capacity;
-  const fillPct = capacity > 0 ? Math.min(100, (demand / capacity) * 100) : 0;
+  const fillPct = over ? 100 : capacity > 0 ? (demand / capacity) * 100 : 0;
   const loadPct = capacity > 0 ? Math.round((demand / capacity) * 100) : 0;
   const roleColor = getRoleColor(roles, role);
 
@@ -104,7 +104,7 @@ export default function RoleCapacityBar({ role, demand, capacity, employeeCount 
             ? `перегруз +${Math.round(demand - capacity)} ч`
             : `запас ${Math.round(capacity - demand)} ч`}
         </span>
-        <span>загрузка {loadPct}%</span>
+        <span>{capacity > 0 ? `загрузка ${loadPct}%` : 'нет ресурса'}</span>
       </div>
     </div>
   );

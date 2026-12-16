@@ -1,4 +1,4 @@
-"""ProjectsService — агрегаты по проектам (quarterly_tasks / archive_target).
+"""ProjectsService — агрегаты по проектам и утверждённым планам.
 
 list_projects()      — список проектов с метриками для левой панели.
 get_project_detail() — полная агрегация для правой панели.
@@ -10,27 +10,41 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, or_, and_
 from sqlalchemy.orm import Session
 
 from app.models.issue import Issue
 from app.models.worklog import Worklog
 from app.models.employee import Employee
 from app.models.category import Category
-from app.models.planning_scenario import PlanningScenario
 from app.models.scenario_allocation import ScenarioAllocation
 from app.models.backlog_item import BacklogItem
 from app.services import subgroup_filter as sgf
 from app.services import team_membership as tm
-from app.services.plan_common import chunked
+from app.services.plan_common import approved_period, chunked, quarter_bounds
+from app.services.backlog_service import BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY, initiative_filter, is_initiative_type
+from app.services.project_stages import linked_peers, project_roots
+from app.services.stage_rules import project_only, research, resolved, project_epics
+from app.models.project_stage import ProjectStage
 
-# Категории, у которых верхний issue считается «проектом».
-PROJECT_CATEGORY_CODES = ("quarterly_tasks", "archive_target")
+
+def _display_category(issue: Issue) -> str:
+    if is_initiative_type(issue.issue_type) and issue.category not in ("archive_target", "archive"):
+        return BACKLOG_CATEGORY
+    return issue.category or ""
 
 
-# ---------------------------------------------------------------------------
-# Output dataclasses
-# ---------------------------------------------------------------------------
+def project_catalog():
+    """Инициативы с карточкой и прежние самостоятельные квартальные задачи."""
+    return or_(
+        Issue.category.in_((QUARTERLY_TASKS_CATEGORY, "archive_target")),
+        and_(initiative_filter(), or_(
+            Issue.category == BACKLOG_CATEGORY,
+            and_(or_(Issue.category.is_(None), Issue.category == "unfilled_worklog"),
+                 Issue.id.in_(select(BacklogItem.issue_id).where(BacklogItem.archived_at.is_(None)))),
+        )),
+    )
+
 
 @dataclass
 class ProjectListItem:
@@ -108,6 +122,7 @@ class ProjectDetail:
     categories: list[CategoryBreakdown] = field(default_factory=list)
     employees: list[EmployeeBreakdown] = field(default_factory=list)
     top_issues: list[TopIssue] = field(default_factory=list)
+    stages: list[dict] = field(default_factory=list)
     issue_hours_by_key: list[tuple[str, float]] = field(default_factory=list)
 
 
@@ -138,16 +153,9 @@ class ProjectsService:
     ) -> list[ProjectListItem]:
         """Список проектов с метриками.
 
-        Без year+quarter: проект = issue с категорией quarterly_tasks /
-        archive_target и без parent_id.
-
-        С year+quarter: только issues, утверждённые (included_flag=True)
-        в approved scenario для данного квартала. Ограничение
-        parent_id IS NULL не накладывается — utверждённая allocation
-        сама делает issue «проектом квартала».
+        Без периода используем каталог, с периодом — состав утверждённого плана.
         """
         db = self._db
-
         stmt = self._project_roots_stmt(
             team_filter=team_filter,
             status_category=status_category,
@@ -163,10 +171,13 @@ class ProjectsService:
         if not roots:
             return []
 
+        roots, peers = project_roots(db, roots)
         root_ids = [r.id for r in roots]
 
         # Для каждого корня соберём все id поддерева одним обходом.
-        subtree_map = self._build_subtree_map(root_ids)
+        trees = project_only(db, self._build_subtree_map(root_ids + list(peers.values())))
+        subtree_map = {rid: trees[rid] | trees.get(peers.get(rid), set()) for rid in root_ids}
+        bounds = quarter_bounds(year, quarter) if year and quarter else None
 
         # Соберём все id задач из всех поддеревьев.
         all_issue_ids = set()
@@ -238,6 +249,9 @@ class ProjectsService:
             # считаем от того, что осталось.
             rows = [r for iid in sub_ids for r in wl_by_issue.get(iid, [])]
 
+            if root.id in peers and bounds:
+                rows = [r for r in rows if bounds[0] <= r.started_at.date() <= bounds[1]]
+
             # Worklog-based team filter — только в legacy-режиме (без year+quarter).
             # В approved-scenario mode team_filter уже применён к PlanningScenario.team.
             # Принадлежность автора берётся на дату списания: перевод человека
@@ -260,7 +274,7 @@ class ProjectsService:
                 summary=root.summary,
                 status=root.status,
                 status_category=root.status_category,
-                category=root.category or "",
+                category=_display_category(root),
                 total_hours=total_hours,
                 child_count=child_count,
                 employee_count=len(employees),
@@ -330,6 +344,7 @@ class ProjectsService:
         if stmt is None:
             return []
         roots: list[Issue] = self._db.execute(stmt).scalars().all()
+        roots, _ = project_roots(self._db, roots)
         return [r.key for r in roots]
 
     def get_project_detail(self, key: str) -> Optional[ProjectDetail]:
@@ -349,7 +364,9 @@ class ProjectsService:
         if root is None:
             return None
 
-        subtree_ids = self._collect_subtree(root.id)
+        peer = linked_peers(db, [root.id]).get(root.id)
+        trees = self._build_subtree_map([root.id, peer] if peer else [root.id])
+        subtree_ids = set().union(*trees.values())
 
         # Worklogs всего поддерева с join сотрудника.
         wl_rows = (
@@ -367,6 +384,35 @@ class ProjectsService:
             )
             .all()
         )
+
+        research_ids=research(db)
+        stages = []
+        candidates=db.query(Issue, ProjectStage).outerjoin(
+            ProjectStage, ProjectStage.issue_id == Issue.id
+        ).filter(Issue.id.in_(list(trees))).order_by(Issue.key).all()
+        eligible=project_epics(db,[epic for epic,_ in candidates])
+        for epic,stage in candidates:
+            if epic.id not in eligible:
+                continue
+            kind=resolved(epic,stage)
+            if not kind:
+                continue
+            quarters = {}
+            separate = included = 0.0
+            for row in wl_rows:
+                if row.issue_id not in trees[epic.id]:
+                    continue
+                if row.issue_id in research_ids:
+                    if not research_ids[row.issue_id]:
+                        separate+=row.hours
+                        continue
+                    included+=row.hours
+                stamp = row.started_at
+                label = f"{stamp.year}-Q{(stamp.month - 1) // 3 + 1}"
+                quarters[label] = quarters.get(label, 0) + row.hours
+            stages.append(dict(key=epic.key, kind=kind, quarters=quarters,
+                               separate=round(separate,2), included=round(included,2)))
+        wl_rows=[r for r in wl_rows if research_ids.get(r.issue_id,True)]
 
         # Часы по сотрудникам.
         from collections import defaultdict
@@ -494,7 +540,7 @@ class ProjectsService:
             description=root.description,
             status=root.status,
             status_category=root.status_category,
-            category=root.category or "",
+            category=_display_category(root),
             total_hours=total_hours,
             child_count=len(subtree_ids) - 1,
             employee_count=len(emp_hours),
@@ -511,6 +557,7 @@ class ProjectsService:
             employees=employees,
             top_issues=top_issues,
             issue_hours_by_key=issue_hours_by_key,
+            stages=stages,
         )
 
     # ------------------------------------------------------------------
@@ -586,9 +633,8 @@ class ProjectsService:
         """Запрос корней-проектов — общий для list_projects и list_project_keys.
 
         Вынесен отдельно, чтобы условия фильтрации не разъезжались между
-        двумя методами. Без year+quarter: проект = issue с категорией
-        quarterly_tasks/archive_target и без parent_id. С year+quarter:
-        только issues, утверждённые (included_flag=True) в approved scenario
+        двумя методами. Без периода — корни каталога проектов. С year+quarter:
+        только задачи, утверждённые (included_flag=True) в approved scenario
         для данного квартала — команда фильтруется здесь же, через
         PlanningScenario.team (новые задачи без worklogs не должны отсекаться
         worklog-фильтром по команде).
@@ -604,18 +650,7 @@ class ProjectsService:
         db = self._db
 
         if year is not None and quarter is not None:
-            quarter_str = f"Q{quarter}"
-            scenarios_q = (
-                select(PlanningScenario.id)
-                .where(
-                    PlanningScenario.status == "approved",
-                    PlanningScenario.year == year,
-                    PlanningScenario.quarter == quarter_str,
-                )
-            )
-            if team_filter:
-                scenarios_q = scenarios_q.where(PlanningScenario.team.in_(team_filter))
-            scenario_ids = db.execute(scenarios_q).scalars().all()
+            scenario_ids = [s.id for s in approved_period(db, year, quarter, team_filter)]
             if not scenario_ids:
                 return None
 
@@ -645,13 +680,17 @@ class ProjectsService:
             stmt = (
                 select(Issue)
                 .where(
-                    Issue.category.in_(PROJECT_CATEGORY_CODES),
+                    project_catalog(),
                     Issue.parent_id.is_(None),
                 )
             )
         if status_category:
             stmt = stmt.where(Issue.status_category == status_category)
-        if category:
+        if category == BACKLOG_CATEGORY:
+            stmt = stmt.where(initiative_filter(), ~Issue.category.in_(("archive", "archive_target")))
+        elif category == QUARTERLY_TASKS_CATEGORY:
+            stmt = stmt.where(~initiative_filter(), Issue.category == category)
+        elif category:
             stmt = stmt.where(Issue.category == category)
         if search:
             like = f"%{search}%"

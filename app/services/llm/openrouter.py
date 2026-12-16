@@ -248,6 +248,10 @@ class OpenRouterProvider:
             },
             "required": ["clusters"],
         }
+        return await self.structured_json(prompt, schema)
+
+    async def structured_json(self, prompt: str, schema: dict) -> tuple[dict, dict]:
+        schema = {**schema, "additionalProperties": False}
         chain = [self.model] + [m for m in self.fallback_models if m and m != self.model]
         last_exc: Exception | None = None
         for model_id in chain:
@@ -256,19 +260,19 @@ class OpenRouterProvider:
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in _FALLBACK_STATUSES:
                     logger.warning(
-                        "OpenRouter %s cluster_candidates → HTTP %s, fallback",
+                        "OpenRouter %s structured_json → HTTP %s, fallback",
                         model_id, e.response.status_code,
                     )
                     last_exc = e
                     continue
                 raise
             except (LLMResponseError, httpx.TimeoutException) as e:
-                logger.warning("OpenRouter %s cluster_candidates → %s, fallback", model_id, e)
+                logger.warning("OpenRouter %s structured_json → %s, fallback", model_id, e)
                 last_exc = e
                 continue
         if last_exc is not None:
             raise last_exc
-        raise LLMResponseError("cluster_candidates: пустая цепочка моделей")
+        raise LLMResponseError("structured_json: пустая цепочка моделей")
 
     async def synthesize_work_type_report(self, prompt: str) -> tuple[dict, dict]:
         """Reduce-фаза. Возвращает сырой JSON-ответ + meta. Validation делает caller."""

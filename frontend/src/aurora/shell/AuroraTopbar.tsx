@@ -24,22 +24,24 @@ export function AuroraTopbar() {
   return (
     <div className="topbar">
       <div className="eyebrow">Анализ Jira · Планирование квартала</div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div className="topbar-actions">
         <SyncIndicator />
         {user && (
           <>
             <span data-tour="header-team" style={{ display: 'inline-flex' }}><GlobalTeamFilterButton /></span>
             <span data-tour="header-period" style={{ display: 'inline-flex' }}><GlobalPeriodPicker /></span>
-            <OnboardingButton />
-            <span data-tour="header-help" style={{ display: 'inline-flex' }}><GlobalHelpButton /></span>
-            <ThemeSelect width={170} />
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <Avatar name={user.display_name} size={30} />
-              <span style={{ fontSize: 13, color: 'var(--text-2)' }}>{user.display_name}</span>
-            </span>
-            <button className="icon-btn" title="Выйти" onClick={handleLogout}>
-              <LogOut size={17} strokeWidth={1.8} />
-            </button>
+            <div className="topbar-tools">
+              <OnboardingButton />
+              <span data-tour="header-help" style={{ display: 'inline-flex' }}><GlobalHelpButton /></span>
+              <ThemeSelect width={170} />
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <Avatar name={user.display_name} size={30} />
+                <span style={{ fontSize: 13, color: 'var(--text-2)' }}>{user.display_name}</span>
+              </span>
+              <button className="icon-btn" title="Выйти" onClick={handleLogout}>
+                <LogOut size={17} strokeWidth={1.8} />
+              </button>
+            </div>
           </>
         )}
       </div>

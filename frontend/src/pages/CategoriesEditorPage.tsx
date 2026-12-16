@@ -1,3 +1,6 @@
+import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
+import { CategoryPicker, rememberChoice } from '../components/CategoryPicker';
+import { useAuth } from '../hooks/useAuth';
 import { useState, useMemo, useEffect, useCallback, useRef, memo, type HTMLAttributes, type Key, type SyntheticEvent } from 'react';
 import { useTeamRegistry } from '../hooks/useTeamRegistry';
 import { useSetIssueSubgroup } from '../hooks/useIssueTree';
@@ -29,6 +32,7 @@ import {
   useLoadChildrenMutation,
 } from '../hooks/useIssueLazyTree';
 import { getIssueChildrenByTab, getTreeRoots, locateIssue } from '../api/issues';
+import StageTypeCell from '../components/StageTypeCell';
 import type { IssueTreeRootNode, IssueTreeRootsPage } from '../types/api';
 import {
   buildRootsQuery,
@@ -82,8 +86,8 @@ const QUEUE_ORDER: InnerTab[] = ['stack', 'active', 'initiatives', 'archive_targ
 const QUEUE_META: Record<InnerTab, { title: string; hint: string; tone: string }> = {
   stack: { title: 'К разбору', hint: 'без решения', tone: 'attention' },
   active: { title: 'Активные', hint: 'попадают в анализ', tone: 'success' },
-  initiatives: { title: 'Инициативы', hint: 'на потом', tone: 'warning' },
-  archive_target: { title: 'Архив квартальных целей', hint: 'квартальные цели старых периодов', tone: 'archive' },
+  initiatives: { title: 'Проекты', hint: 'проекты, этапы и квартальные задачи', tone: 'warning' },
+  archive_target: { title: 'Архив проектов и этапов', hint: 'квартальные цели старых периодов', tone: 'archive' },
   archive: { title: 'Архив неактуальных задач', hint: 'старые и не актуальные задачи', tone: 'muted' },
 };
 
@@ -102,6 +106,12 @@ function countUnverifiedBelow(node: TreeNodeWithChildren): number {
 // never re-enters these components.
 
 type CategoryCellProps = {
+  projectTeam?: string;
+  projectRole?: 'project' | 'stage';
+  quick: boolean;
+  historyKey: string;
+  parentKey: string | null;
+  recommendation?: string;
   issueId: string;
   isGroup: boolean;
   isContext: boolean;
@@ -118,38 +128,52 @@ type CategoryCellProps = {
 };
 
 const CategoryCell = memo(function CategoryCell({
-  issueId, isGroup, isContext, hasChildren,
+  projectTeam, projectRole, issueId, isGroup, isContext, hasChildren, quick, historyKey, parentKey, recommendation,
   hasPending, pendingValue, assignedValue,
   derivedCategory,
   categoryOptions, categoryLabels, saving, onChange, onSave,
 }: CategoryCellProps) {
   const [popOpen, setPopOpen] = useState(false);
   if (isGroup) return null;
-  if (isContext) return <Text type="secondary" style={{ fontSize: 11 }}>контекст</Text>;
-  const value = hasPending ? pendingValue : assignedValue;
-  const derivedCat = !value ? derivedCategory : null;
-  const placeholderCode = derivedCat;
+  if (isContext) return projectTeam && projectRole === 'project'
+    ? <ContextProject team={projectTeam} id={issueId} /> : <Text type="secondary" style={{ fontSize: 11 }}>контекст</Text>;
+  // Сохранённое значение старого плана не перезаписываем при открытии списка.
+  const display = (code?: string | null) => projectRole && code === 'quarterly_tasks' ? 'initiatives_rfa' : code;
+  const value = hasPending ? pendingValue : display(assignedValue) ?? undefined;
+  const placeholderCode = !value ? display(derivedCategory) : null;
   const placeholderLabel = placeholderCode
     ? (categoryLabels[placeholderCode] || placeholderCode)
     : 'Не назначена';
+  const choices = projectRole ? categoryOptions.filter(o => o.value !== 'quarterly_tasks') : categoryOptions;
   // Кнопка сохранения только когда выбранная категория отличается от сохранённой.
   const hasChange = hasPending && (pendingValue ?? null) !== (assignedValue ?? null);
   return (
     <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-      <Select
-        placeholder={placeholderLabel}
-        value={value}
-        onChange={(val) => onChange(issueId, val || null)}
-        allowClear
-        size="small"
-        style={{
-          flex: 1,
-          minWidth: 0,
-          opacity: !value && placeholderCode ? 'var(--dim-opacity, 0.6)' : 1,
-          boxShadow: hasPending ? `0 0 4px ${DARK_THEME.cyanPrimary}` : undefined,
-        }}
-        options={categoryOptions}
-      />
+      {quick ? (
+        <CategoryPicker small storageKey={historyKey} parentKey={parentKey} recommendation={recommendation}
+          options={choices} placeholder={placeholderLabel} value={value}
+          onChange={val => onChange(issueId, val || null)}
+          style={{
+            opacity: !value && placeholderCode ? 'var(--dim-opacity, 0.6)' : 1,
+            boxShadow: hasPending ? `0 0 4px ${DARK_THEME.cyanPrimary}` : undefined,
+          }}
+        />
+      ) : (
+        <Select
+          placeholder={placeholderLabel}
+          value={value}
+          onChange={(val) => onChange(issueId, val || null)}
+          allowClear
+          size="small"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            opacity: !value && placeholderCode ? 'var(--dim-opacity, 0.6)' : 1,
+            boxShadow: hasPending ? `0 0 4px ${DARK_THEME.cyanPrimary}` : undefined,
+          }}
+          options={choices}
+        />
+      )}
       {hasChange && (
         hasChildren ? (
           <Popover
@@ -211,11 +235,14 @@ const IncludeCell = memo(function IncludeCell({
 // Constant Table props — lifted out of render so every click doesn't
 // hand AntD a fresh object reference.
 const tableComponents = { header: { cell: ResizableTitle } };
-const tableScroll = { x: 1360, y: 'calc(100vh - 420px)' };
+const tableScroll = { x: 1540, y: 'calc(100vh - 420px)' };
 
 export default function CategoriesEditorPage() {
   const { notification, message } = App.useApp();
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const historyKey = 'category-choice:' + user?.id;
+  const [quick, setQuick] = useState(() => localStorage.getItem(historyKey + ':quick') !== 'off');
   const { queryParams: globalQueryParams } = useGlobalTeamFilter();
   const selectedTeams = useMemo(
     () => (globalQueryParams.teams ? globalQueryParams.teams.split(',').filter(Boolean) : []),
@@ -248,7 +275,7 @@ export default function CategoriesEditorPage() {
 
   const [widths, setWidths] = useState<Record<string, number>>({
     key: 130, summary: 380, status: 140, statusChanged: 150, goals: 110,
-    category: 260, subgroup: 170, include: 80,
+    stage_type: 180, category: 260, subgroup: 170, include: 80,
     verify: 160,
   });
   const [innerTab, setInnerTab] = useState<InnerTab>('stack');
@@ -320,12 +347,22 @@ export default function CategoriesEditorPage() {
   const [loadedChildren, setLoadedChildren] = useState<Map<string, IssueTreeRootNode[]>>(new Map());
   const loadChildrenMut = useLoadChildrenMutation();
 
+  const jumpRequest = useRef(0);
+  const preparedTab = useRef<InnerTab | null>(null);
+  useEffect(() => {
+    jumpRequest.current++;
+  }, [listSignature]);
+
   // Reset loaded children and expanded keys on tab/scope/team change.
   // В режиме 'filter' сброс также при изменении поиска (т.к. дерево
   // перефильтровывается на сервере). В 'jump' дерево не зависит от
   // поиска — не сбрасываем, чтобы раскрытый путь не схлопывался.
   // «Только переехавшие» тоже отбирает подзадачи на сервере — сброс.
   useEffect(() => {
+    if (preparedTab.current === innerTab) {
+      preparedTab.current = null;
+      return; // Страница и раскрытый путь уже подготовлены поиском.
+    }
     setLoadedChildren(new Map());
     setExpandedRowKeys([]);
     setJumpedKey(null);
@@ -452,6 +489,16 @@ export default function CategoriesEditorPage() {
   // ─── Статусы для «Скрытых статусов»: вся очередь + раскрытые строки ──
 
   const queueStatuses = rootsQuery.data?.statuses;
+  const parentCategories = useMemo(() => {
+    const categories = new Map<string, string | null>();
+    const add = (node: IssueTreeRootNode) => {
+      categories.set(node.key, pendingCats.has(node.id) ? pendingCats.get(node.id) ?? null : node.assigned_category ?? node.category);
+    };
+    rootItems?.forEach(add);
+    loadedChildren.forEach(nodes => nodes.forEach(add));
+    return categories;
+  }, [rootItems, loadedChildren, pendingCats]);
+
   const uniqueStatuses = useMemo(() => {
     const s = new Set<string>(queueStatuses ?? []);
     Array.from(loadedChildren.values()).flat().forEach(n => { if (n.status) s.add(n.status); });
@@ -509,6 +556,7 @@ export default function CategoriesEditorPage() {
         verify: true,
         overwrite,
       });
+      rememberChoice(historyKey, bulkCategory);
       // Дерево уже помечено устаревшим в самой мутации — повторный вызов
       // отменял бы начатую перезагрузку и запускал её заново.
       void refreshLoadedChildren();
@@ -613,6 +661,7 @@ export default function CategoriesEditorPage() {
       { issueId, cascade, categoryCode, hasCategoryCode },
       {
         onSuccess: () => {
+          rememberChoice(historyKey, categoryCode);
           void refreshLoadedChildren();
           if (hasCategoryCode) {
             setPendingCats(prev => {
@@ -626,7 +675,7 @@ export default function CategoriesEditorPage() {
         onError: (err) => notification.error({ title: 'Ошибка верификации', description: (err as Error).message }),
       },
     );
-  }, [pendingCats, verifyMut, notification, refreshLoadedChildren]);
+  }, [historyKey, pendingCats, verifyMut, notification, refreshLoadedChildren]);
 
   // ─── Точечное сохранение категории одной строки ───────────────
   // cascade=false → только эта задача; cascade=true → и всё поддерево.
@@ -640,6 +689,7 @@ export default function CategoriesEditorPage() {
       { issueId, cascade, categoryCode, hasCategoryCode },
       {
         onSuccess: () => {
+          rememberChoice(historyKey, categoryCode);
           void refreshLoadedChildren();
           setPendingCats(prev => {
             if (!prev.has(issueId)) return prev;
@@ -652,7 +702,7 @@ export default function CategoriesEditorPage() {
         onSettled: () => setSavingRowId(null),
       },
     );
-  }, [pendingCats, verifyMut, refreshLoadedChildren, notification]);
+  }, [historyKey, pendingCats, verifyMut, refreshLoadedChildren, notification]);
 
   const handleResize = useCallback((colKey: string) =>
     (_: SyntheticEvent, { size }: { size: { width: number; height: number } }) => {
@@ -716,66 +766,73 @@ export default function CategoriesEditorPage() {
 
   // ─── Jump-to flow (SEARCH_MODE === 'jump') ───────────────────
   const jumpToSearch = useCallback(async (raw: string) => {
+    const request = ++jumpRequest.current;
     const key = raw.trim().toUpperCase();
     if (!key) { setJumpedKey(null); return; }
-    let located: { found: boolean; id?: string; ancestor_ids: string[] };
     try {
-      located = await locateIssue(key);
-    } catch (e) {
-      notification.error({ title: 'Не удалось найти задачу', description: (e as Error).message });
-      return;
-    }
-    if (!located.found || !located.id) {
-      message.warning(`Задача ${key} не найдена`);
-      return;
-    }
-    // Ветка задачи может быть на другой странице — сервер отдаёт ту, где она.
-    let focusPage: IssueTreeRootsPage;
-    try {
-      focusPage = await getTreeRoots({ ...rootsParams, focus_id: located.id });
-    } catch (e) {
-      notification.error({ title: 'Не удалось найти задачу', description: (e as Error).message });
-      return;
-    }
-    if (!focusPage.focus_found) {
-      message.warning(`Задача ${key} не входит в очередь «${QUEUE_META[innerTab].title}» при текущем отборе`);
-      return;
-    }
-    const targetPage = pageOfOffset(focusPage.offset, pageSize);
-    qc.setQueryData(issueRootsKey(buildRootsQuery({ ...rootsInput, page: targetPage })), focusPage);
-    if (targetPage !== page) setPage(targetPage);
-    // Load every ancestor's children sequentially (path is short — typically ≤4 levels).
-    const newLoaded = new Map(loadedChildren);
-    for (const ancestorId of located.ancestor_ids) {
-      if (newLoaded.has(ancestorId)) continue;
-      try {
-        const kids = await loadChildrenMut.mutateAsync({
-          parentId: ancestorId,
-          tab: innerTab,
-          teams: selectedTeams.length > 0 ? selectedTeams.join(',') : undefined,
-          project_keys: scopeKeys || undefined,
-          only_moved: onlyMovedActive,
-        });
-        newLoaded.set(ancestorId, kids);
-      } catch (e) {
-        notification.error({ title: 'Ошибка раскрытия пути', description: (e as Error).message });
+      const located = await locateIssue(key);
+      if (request !== jumpRequest.current) return;
+      if (!located.found || !located.id || !located.tab) {
+        message.warning(`Задача ${key} не найдена`);
         return;
       }
+      const tab = located.tab;
+      const target = { ...rootsInput, tab, onlyMoved: onlyMovedActive && tab === 'stack' };
+      const first = buildRootsQuery({ ...target, page: 1 });
+      const focus = await getTreeRoots({ ...first, focus_id: located.id });
+      if (request !== jumpRequest.current) return;
+      const path = [...located.ancestor_ids, located.id];
+      const outside = () => message.warning(`Задача ${key} недоступна при текущих фильтрах`);
+      if (!focus.focus_found || !focus.items.some(row => row.id === path[0] && (path.length > 1 || !row.is_context))) {
+        outside();
+        return;
+      }
+
+      const switching = tab !== innerTab;
+      const children = new Map(switching ? [] : loadedChildren);
+      for (const [index, parentId] of located.ancestor_ids.entries()) {
+        const opts = {
+          teams: first.teams, project_keys: first.project_keys, search: first.search,
+          only_moved: target.onlyMoved,
+        };
+        let kids = children.get(parentId) ?? await getIssueChildrenByTab(parentId, tab, opts);
+        if (request !== jumpRequest.current) return;
+        const nextId = path[index + 1];
+        // В длинной ветке искомая строка может быть за пределами первых 200.
+        if (kids.length >= 200 && !kids.some(row => row.id === nextId)) {
+          const exact = await getIssueChildrenByTab(parentId, tab, { ...opts, search: key });
+          if (request !== jumpRequest.current) return;
+          kids = [...kids, ...exact.filter(row => row.id === nextId)];
+        }
+        const next = kids.find(row => row.id === nextId);
+        if (!next || !passesHiddenStatuses(next) || (nextId === located.id && next.is_context)) {
+          outside();
+          return;
+        }
+        children.set(parentId, kids);
+      }
+
+      const targetPage = pageOfOffset(focus.offset, pageSize);
+      qc.setQueryData(issueRootsKey(buildRootsQuery({ ...target, page: targetPage })), focus);
+      if (switching) {
+        preparedTab.current = tab;
+        setOnlyMoved(false);
+        setInnerTab(tab);
+      }
+      setPageState({ signature: JSON.stringify(first), page: targetPage });
+      setLoadedChildren(children);
+      setExpandedRowKeys([...new Set([...(switching ? [] : expandedRowKeys), ...located.ancestor_ids])]);
+      setJumpedKey(key);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`tr[data-row-key="${located.id}"]`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    } catch (e) {
+      if (request === jumpRequest.current) {
+        notification.error({ title: 'Не удалось найти задачу', description: (e as Error).message });
+      }
     }
-    setLoadedChildren(newLoaded);
-    const expandSet = new Set<Key>(expandedRowKeys);
-    located.ancestor_ids.forEach(id => expandSet.add(id));
-    setExpandedRowKeys(Array.from(expandSet));
-    setJumpedKey(key);
-    // Дать AntD один тик перерисовать дерево, затем скроллим.
-    setTimeout(() => {
-      const row = document.querySelector<HTMLElement>(`tr[data-row-key="${located.id}"]`);
-      if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 200);
-  }, [
-    loadedChildren, loadChildrenMut, innerTab, selectedTeams, scopeKeys, expandedRowKeys, notification, message,
-    rootsParams, rootsInput, pageSize, page, setPage, qc, onlyMovedActive,
-  ]);
+  }, [innerTab, rootsInput, onlyMovedActive, loadedChildren, expandedRowKeys, passesHiddenStatuses, pageSize, qc, message, notification]);
 
   // ─── Columns ──────────────────────────────────────────────────
 
@@ -806,6 +863,8 @@ export default function CategoriesEditorPage() {
           return (
             <span>
               <Text>{s}</Text>
+              {record.stage_info && ['initiatives_rfa', 'quarterly_tasks'].includes(record.category ?? '') &&
+                <Tag style={{ marginLeft: 6 }}>Этап проекта</Tag>}
               {count > 0 && (
                 <Tag
                   color="default"
@@ -829,12 +888,23 @@ export default function CategoriesEditorPage() {
         },
       },
       {
+        title: 'Тип этапа', key: 'stage_type', width: widths.stage_type,
+        render: (_: unknown, record: TreeNodeWithChildren) => <StageTypeCell row={record} refresh={refreshLoadedChildren} />,
+      },
+      {
         title: 'Категория',
         key: 'category',
         width: widths.category,
         className: 'category-column',
         render: (_: unknown, record: TreeNodeWithChildren) => (
           <CategoryCell
+            projectRole={record.stage_info ? 'stage' : /^(инициатива|initiative)/i.test(record.issue_type) ? 'project' : undefined}
+            projectTeam={selectedTeams.length === 1 ? selectedTeams[0] : undefined}
+            quick={quick}
+            historyKey={historyKey}
+            parentKey={record.parent_key}
+            recommendation={record.stage_info?.kind ? 'initiatives_rfa'
+              : (record.parent_key && parentCategories.get(record.parent_key)) || undefined}
             issueId={record.id}
             isGroup={record.issue_type === 'group'}
             isContext={!!record.is_context}
@@ -982,8 +1052,8 @@ export default function CategoriesEditorPage() {
       }),
     }));
   }, [
-    widths, jiraBaseUrl,
-    pendingCats, categoryOptions, categoryLabels, savingRowId,
+    widths, jiraBaseUrl, refreshLoadedChildren,
+    selectedTeams, quick, historyKey, parentCategories, pendingCats, categoryOptions, categoryLabels, savingRowId,
     setPendingCategory, toggleInclude, handleResize, handleSaveRow,
     anyTeamSplit, subgroupOptions, setIssueSubgroupMut, savingSubgroupId, patchSubgroupRow, reloadLoadedSubtree,
     sort,
@@ -1104,9 +1174,19 @@ export default function CategoriesEditorPage() {
             Выберите задачи, назначьте категорию и сохраните черновик.
           </Text>
         </Space>
-        <Tag color={counts.stack > 0 ? 'gold' : 'cyan'} className="category-triage-attention" data-tour="categories-waiting">
-          {counts.stack} {plural(counts.stack, 'ждёт', 'ждут', 'ждут')} разбора
-        </Tag>
+        <Space wrap size="middle">
+          <Space>
+            {selectedTeams.length === 1 && <ProjectOffers key={selectedTeams[0]} team={selectedTeams[0]} />}
+            <Switch size="small" checked={quick} aria-label="Быстрый выбор" onChange={checked => {
+              setQuick(checked);
+              localStorage.setItem(historyKey + ':quick', checked ? 'on' : 'off');
+            }} />
+            <Text>Быстрый выбор</Text>
+          </Space>
+          <Tag color={counts.stack > 0 ? 'gold' : 'cyan'} className="category-triage-attention" data-tour="categories-waiting">
+            {counts.stack} {plural(counts.stack, 'ждёт', 'ждут', 'ждут')} разбора
+          </Tag>
+        </Space>
       </section>
 
       <div className="category-queue-summary" aria-label="Очереди разбора задач" data-tour="categories-queues">
@@ -1140,15 +1220,16 @@ export default function CategoriesEditorPage() {
           <Button size="small" onClick={collapseAll}>Свернуть всё</Button>
           <Input.Search
             placeholder={SEARCH_MODE === 'jump'
-              ? 'Введите ключ задачи и нажмите Enter'
+              ? 'Ключ во всех вкладках · Enter'
               : 'Поиск по ключу или названию'}
             value={searchQuery}
             onChange={(e) => {
+              jumpRequest.current++;
               setSearchQuery(e.target.value);
               if (SEARCH_MODE === 'jump' && !e.target.value.trim()) setJumpedKey(null);
             }}
             onSearch={(v) => {
-              if (SEARCH_MODE === 'jump') void jumpToSearch(v);
+              if (SEARCH_MODE === 'jump' || /^[a-z][a-z0-9_]*-\d+$/i.test(v.trim())) void jumpToSearch(v);
               else setSearchQuery(v);
             }}
             allowClear
@@ -1274,15 +1355,20 @@ export default function CategoriesEditorPage() {
           )}
         </Text>
         <div style={{ marginTop: 12 }}>
-          <Select
-            placeholder="Выберите категорию"
-            value={bulkCategory}
-            onChange={setBulkCategory}
-            showSearch
-            optionFilterProp="label"
-            style={{ width: '100%' }}
-            options={categoryOptions}
-          />
+          {quick ? (
+            <CategoryPicker storageKey={historyKey} placeholder="Выберите категорию"
+              value={bulkCategory} onChange={setBulkCategory} options={categoryOptions} />
+          ) : (
+            <Select
+              placeholder="Выберите категорию"
+              value={bulkCategory}
+              onChange={setBulkCategory}
+              showSearch
+              optionFilterProp="label"
+              style={{ width: '100%' }}
+              options={categoryOptions}
+            />
+          )}
         </div>
       </Modal>
     </Space>

@@ -96,6 +96,7 @@ export const useAutoDetectTeams = () => {
       ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['employees'] });
+      qc.invalidateQueries({ queryKey: ['teams'] });
       qc.invalidateQueries({ queryKey: ['capacity'] });
     },
   });

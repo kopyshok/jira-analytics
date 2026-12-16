@@ -50,25 +50,17 @@ export const getScenarioRules = (sid: string) =>
 export const putScenarioRules = (sid: string, rules: ScenarioRuleInput[]) =>
   api.put<ScenarioRuleOut[]>(`/planning/scenarios/${sid}/rules`, { rules });
 
-export const patchAllocationAssignee = (
-  scenarioId: string,
-  allocId: string,
-  assigneeEmployeeId: string | null,
-): Promise<AllocationResponse> =>
-  api.patch<AllocationResponse>(
-    `/planning/scenarios/${scenarioId}/allocations/${allocId}/assignee`,
-    { assignee_employee_id: assigneeEmployeeId },
-  );
+export type PersonField = 'assignee_employee_id' | 'developer_employee_id' | 'customer';
 
-export const patchAllocationDeveloper = (
-  scenarioId: string,
-  allocId: string,
-  developerEmployeeId: string | null,
-): Promise<AllocationResponse> =>
-  api.patch<AllocationResponse>(
-    `/planning/scenarios/${scenarioId}/allocations/${allocId}/developer`,
-    { developer_employee_id: developerEmployeeId },
+export const patchAllocationPerson = ({ scenarioId, alloc, field, value }: {
+  scenarioId: string; alloc: AllocationResponse; field: PersonField; value: string | null;
+}) => {
+  const path = { assignee_employee_id: 'assignee', developer_employee_id: 'developer', customer: 'customer' };
+  return api.patch<AllocationResponse>(
+    `/planning/scenarios/${scenarioId}/allocations/${alloc.id}/${path[field]}`,
+    { [field]: value, previous: alloc[field] ?? null, people_source_key: alloc.people_source_key },
   );
+};
 
 /** Кандидаты строки сценария: «Из Jira» / «Моя команда» / «Другие команды».
  *  phase='dev' — для колонки «Разработчик» («Из Jira» — поле «Разработчик»). */

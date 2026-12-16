@@ -178,6 +178,8 @@ class Issue(Base, SyncedMixin):
         nullable=True,
         index=True,
     )
+    auto_stage: Mapped[Optional[str]] = mapped_column(String(16))
+    manual_stage: Mapped[Optional[str]] = mapped_column(String(16))
     assigned_category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     category_verified: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=true(), nullable=False

@@ -90,6 +90,75 @@ def approved_included_backlog_ids(db: Session) -> set[str]:
     }
 
 
+def is_initiative_type(issue_type: Optional[str]) -> bool:
+    return (issue_type or "").lower().startswith(("инициатива", "initiative"))
+
+
+def initiative_filter(model=Issue):
+    """Инициативы обоих вариантов названия типа в Jira."""
+    return or_(model.issue_type.like("Инициатива%"), model.issue_type.like("Initiative%"))
+
+
+def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
+    """BacklogItem.id по единой схеме «проект — этапы».
+
+    Возвращает проекты (инициативы), этапы (эпики под инициативой) и эпики
+    «Проектов» или «Квартальных задач» без родительской инициативы. В сценарии
+    отмечается проект целиком, этапы видны в «Целевых задачах». Эпик проекта
+    без инициативы не планируется: укажите инициативу или смените категорию.
+    """
+    parent = aliased(Issue)
+    rows = (
+        db.query(BacklogItem.id, Issue.issue_type, Issue.category, parent.issue_type)
+        .join(Issue, BacklogItem.issue_id == Issue.id)
+        .outerjoin(parent, parent.id == Issue.parent_id)
+        .filter(or_(Issue.issue_type.in_(("Эпик", "Epic")),
+                    Issue.issue_type.like("Инициатива%"), Issue.issue_type.like("Initiative%")))
+    )
+    projects, stages, orphans = set(), set(), set()
+    for bid, issue_type, category, parent_type in rows:
+        if is_initiative_type(issue_type):
+            projects.add(bid)
+        elif is_initiative_type(parent_type):
+            stages.add(bid)
+        elif category in (BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY):
+            orphans.add(bid)
+    return projects, stages, orphans
+
+
+def approved_conflict_ids(db: Session, year, quarter, projects: Optional[set] = None, team=None) -> set[str]:
+    """Утверждённые работы, которые не предлагаем в черновик квартала.
+
+    Проект идёт несколько кварталов и у нескольких команд: он исключается, только
+    если утверждён этой же командой в этом же квартале. Остальное — по любому утверждению.
+    """
+    if projects is None:
+        projects = project_rows(db)[0]
+    rows = (
+        db.query(ScenarioAllocation.backlog_item_id, PlanningScenario.year, PlanningScenario.quarter,
+                 PlanningScenario.team)
+        .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
+        .filter(PlanningScenario.status == "approved", ScenarioAllocation.included_flag == True)  # noqa: E712
+    )
+    from app.services.plan_common import _quarter_variants
+    quarters = _quarter_variants(quarter) if quarter is not None else [None]
+    blocked = {bid for bid, y, q, t in rows if bid not in projects or (y == year and q in quarters and t == team)}
+    # В старой утверждённой версии могли остаться этапы. Не предлагать поверх них
+    # второй раз их проект в том же квартале той же команды.
+    parent = aliased(BacklogItem)
+    stages = db.query(parent.id).select_from(ScenarioAllocation).join(
+        PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id
+    ).join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id).join(
+        Issue, Issue.id == BacklogItem.issue_id
+    ).join(parent, parent.issue_id == Issue.parent_id).filter(
+        PlanningScenario.status == "approved", PlanningScenario.team == team,
+        PlanningScenario.year == year, PlanningScenario.quarter.in_(quarters),
+        ScenarioAllocation.included_flag.is_(True), Issue.issue_type.in_(("Эпик", "Epic")),
+        Issue.team == team,
+    )
+    return blocked | {pid for pid, in stages if pid in projects}
+
+
 def descendant_backlog_ids_of_included_ancestors(db: Session) -> set[str]:
     """BacklogItem.id, чьи задачи имеют предка (любой глубины), уже включённого
     в утверждённый сценарий.
@@ -269,13 +338,17 @@ def service_epic_backlog_ids(db: Session) -> set[str]:
 
 
 def not_in_plan_backlog_ids(db: Session) -> set[str]:
-    """Элементы бэклога со снятой галочкой «В план» — не кандидаты ни в один сценарий."""
+    """Элементы бэклога со снятой галочкой «В план» — не кандидаты ни в один сценарий.
+
+    Проекта это не касается: галочка одна на все команды, а проект каждая команда
+    планирует сама; у прежних проектов «по эпикам» она снята по смыслу старой схемы.
+    """
     return {
         bid
         for (bid,) in db.query(BacklogItem.id)
         .filter(BacklogItem.included_in_planning.is_(False))
         .all()
-    }
+    } - project_rows(db)[0]
 
 
 def _mode_groups(
@@ -361,7 +434,8 @@ def mode_excluded_backlog_ids(db: Session) -> set[str]:
     excluded |= {item.id for item, _ in by_epics if not item.included_in_planning}
     if lock_enabled:
         excluded |= multi_team_backlog_ids(db)
-    return excluded
+    # Проект планирует каждая команда своей оценкой, в том числе мультикомандный.
+    return excluded - project_rows(db)[0]
 
 
 def multi_team_backlog_ids(db: Session) -> set[str]:
@@ -445,6 +519,27 @@ def choose_assignee(item: BacklogItem, emp: Optional[Employee]) -> None:
     item.assignee_jira_account_at_choice = jira_account if item.assignee_manual else None
 
 
+def stage_parent(issue: Issue) -> bool:
+    """У инициативы без своей категории проект может быть заведен через эпик."""
+    return (is_initiative_type(issue.issue_type) and not issue.assigned_category
+            and issue.category in (None, "unfilled_worklog") and issue.status_category != "done"
+            and not is_cancel_like(issue))
+
+
+def project_stage_teams(db: Session, parents) -> dict[str, set[str]]:
+    """Учитываем только проектные этапы, которые действительно есть в бэклоге."""
+    if not parents:
+        return {}
+    teams: dict[str, set[str]] = {}
+    for pid, team in (db.query(Issue.parent_id, Issue.team).join(BacklogItem, BacklogItem.issue_id == Issue.id)
+                      .filter(Issue.parent_id.in_(parents), Issue.issue_type.in_(("Эпик", "Epic")),
+                              Issue.category == BACKLOG_CATEGORY, Issue.team.isnot(None),
+                              func.coalesce(Issue.status, "").notin_(CANCEL_STATUSES),
+                              BacklogItem.archived_at.is_(None))):
+        teams.setdefault(pid, set()).add(team)
+    return teams
+
+
 class BacklogService:
     """Sync BacklogItem records to Issue.category.
 
@@ -455,12 +550,12 @@ class BacklogService:
     def __init__(self, db: Session):
         self.db = db
 
-    def sync_from_issue(self, issue: Issue) -> Optional[BacklogItem]:
+    def sync_from_issue(self, issue: Issue, *, restore_project: bool = False) -> Optional[BacklogItem]:
         """Идемпотентно выравнивает BacklogItem с Issue по текущей категории.
 
         - ``category in TRACKED_CATEGORIES`` И статус НЕ cancel-like —
           create-or-update, перетягивает Jira-поля и сбрасывает
-          ``archived_at`` (auto-restore). При создании или разархивации —
+          ``archived_at``, кроме ручного архива проекта. При создании или разархивации —
           допроставляет allocations в draft-сценариях.
         - Иначе: если BacklogItem существует — проставляем ``archived_at=now()``
           и удаляем allocations из draft-сценариев (утверждённые — не трогаем).
@@ -473,6 +568,30 @@ class BacklogService:
         existing = (
             self.db.query(BacklogItem).filter_by(issue_id=issue.id).one_or_none()
         )
+
+        if is_initiative_type(issue.issue_type) and issue.category in TRACKED_CATEGORIES:
+            # Статус Jira участвует в отборе. Ручной архив хранится отдельно от статуса:
+            # повторный импорт не возвращает инициативу и не стирает отметки в черновиках.
+            if is_cancel_like(issue) or (existing and existing.archived_at and not restore_project):
+                return existing
+
+        derived = stage_parent(issue)
+        if derived:
+            # Категория инициативы в Jira остаётся прежней. Повторный импорт
+            # не должен снимать с черновиков проект, заведённый через этап.
+            if existing:
+                if existing.archived_at is None:
+                    existing.title = issue.summary
+                    self.db.flush()
+                return existing
+            participants = {issue.team, *parse_participating_teams(issue.participating_teams)}
+            if participants & project_stage_teams(self.db, [issue.id]).get(issue.id, set()):
+                card = BacklogItem(issue_id=issue.id, project_id=issue.project_id, title=issue.summary,
+                                   cost_type=issue.cost_type, impact=issue.impact, risk=issue.risk)
+                self.db.add(card)
+                self.db.flush()
+                return card
+            return None
 
         if issue.category in TRACKED_CATEGORIES and not is_cancel_like(issue):
             is_new = existing is None
@@ -492,7 +611,10 @@ class BacklogService:
                 # Авто-маппинг приоритета из Jira только при создании.
                 # Дальше PM управляет приоритетом вручную при планировании;
                 # ресинки (approve / revert-to-draft / refresh) его не трогают.
-                existing.priority = _jira_priority_to_int(issue.priority)
+                if not is_initiative_type(issue.issue_type) and not (
+                    issue.parent_id and issue.issue_type in ("Эпик", "Epic")
+                ):
+                    existing.priority = _jira_priority_to_int(issue.priority)
                 # Служебный эпик (Дискавери внутри RFA) по умолчанию не в плане:
                 # его часы идут сверх родителя, PM включает его сам.
                 if is_service_epic(
@@ -532,6 +654,11 @@ class BacklogService:
             existing.estimate_hours = total or None
             existing.archived_at = None
             self.db.flush()
+            if (issue.parent_id and issue.issue_type in ("Эпик", "Epic")
+                    and issue.category == BACKLOG_CATEGORY and issue.status_category != "done"):
+                parent = self.db.get(Issue, issue.parent_id)
+                if parent and stage_parent(parent):
+                    self.sync_from_issue(parent)
             if is_new or was_archived:
                 # Leaf-типы (OS/PMD) не пускаем в сценарии. Служебные эпики —
                 # не leaf: их отсекает галочка «В план» в _ensure_draft_allocations.
@@ -572,12 +699,12 @@ class BacklogService:
         Не доливает, если у элемента снята галочка «В план».
         """
         item = self.db.query(BacklogItem).filter_by(id=item_id).one_or_none()
-        # Галочка «В план» снята — задача не кандидат ни в один черновик.
-        if item is not None and not item.included_in_planning:
+        projects, stages, orphans = project_rows(self.db)
+        # Галочка «В план» снята — задача не кандидат ни в один черновик (кроме проекта).
+        if item is not None and not item.included_in_planning and item_id not in projects:
             return
-        # Skip if already included in approved scenario — нет смысла предлагать
-        # уже зафиксированную в утверждённом плане инициативу повторно.
-        if item_id in approved_included_backlog_ids(self.db):
+        # Этап планируется в составе проекта, эпик проекта без инициативы — нигде.
+        if item_id in stages or item_id in orphans:
             return
         # Skip RFA-родителей в режиме «по эпикам» (контекст, не кандидат).
         if item_id in mode_excluded_backlog_ids(self.db):
@@ -589,18 +716,25 @@ class BacklogService:
                 return
         # Берём только draft-сценарии той же команды, что у задачи (или
         # сценарии без привязки к команде). Чужие команды — не наша забота.
-        item_team: Optional[str] = None
+        item_team = item.team if item is not None else None
         if item is not None and item.issue_id is not None:
             issue_for_team = self.db.get(Issue, item.issue_id)
             item_team = issue_for_team.team if issue_for_team is not None else None
         draft_q = self.db.query(PlanningScenario.id).filter(
             PlanningScenario.status == "draft"
         )
+        if item is not None and item.issue_id is None and not item_team:
+            return
         if item_team is not None:
             draft_q = draft_q.filter(
                 or_(PlanningScenario.team.is_(None), PlanningScenario.team == item_team)
             )
-        draft_scenario_ids = [sid for (sid,) in draft_q.all()]
+        # Уже утверждённое не предлагаем повторно; проект — только в том же квартале.
+        draft_scenario_ids = [
+            sid for sid, year, quarter, team in draft_q.with_entities(
+                PlanningScenario.id, PlanningScenario.year, PlanningScenario.quarter, PlanningScenario.team)
+            if item_id not in approved_conflict_ids(self.db, year, quarter, projects, team)
+        ]
         if not draft_scenario_ids:
             return
         existing_scenario_ids = {
@@ -630,17 +764,16 @@ class BacklogService:
             )
         self.db.flush()
 
-    def _remove_draft_allocations(self, item_id: str) -> None:
+    def _remove_draft_allocations(self, item_id: str, period: Optional[tuple] = None) -> None:
         """Удалить allocations на этот элемент из всех draft-сценариев.
 
         Утверждённые сценарии не трогаем — у них уже зафиксирован состав.
+        ``period`` — (год, квартал): только черновики этого квартала.
         """
-        draft_scenario_ids = [
-            sid
-            for (sid,) in self.db.query(PlanningScenario.id)
-            .filter(PlanningScenario.status == "draft")
-            .all()
-        ]
+        drafts = self.db.query(PlanningScenario.id).filter(PlanningScenario.status == "draft")
+        if period is not None:
+            drafts = drafts.filter(PlanningScenario.year == period[0], PlanningScenario.quarter == period[1])
+        draft_scenario_ids = [sid for (sid,) in drafts.all()]
         if not draft_scenario_ids:
             return
         self.db.query(ScenarioAllocation).filter(

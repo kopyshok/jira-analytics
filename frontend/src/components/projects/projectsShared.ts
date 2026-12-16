@@ -7,6 +7,7 @@ export const STATUS_CATEGORY_LABEL: Record<string, string> = {
 };
 
 export const CATEGORY_LABEL: Record<string, string> = {
+  initiatives_rfa: 'Проект',
   quarterly_tasks: 'Квартальные',
   archive_target: 'Архив',
 };

@@ -5,7 +5,7 @@ import { useScenarioResourceSummary } from '../../hooks/usePlanning';
 import { useRoles } from '../../hooks/useRoles';
 import { getRoleLabel, getRoleColor, getRoleInk } from '../../utils/roles';
 import { DARK_THEME, FONTS } from '../../utils/constants';
-import { demandByAssigneeRole, demandByRole } from '../../utils/planning';
+import { demandByAssigneeRole, rolesWithDemand } from '../../utils/planning';
 import type { AllocationResponse, ResourceEmployee } from '../../types/api';
 
 interface Props {
@@ -136,12 +136,10 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
   };
 
   // Потребность по роли исполнителя: часы РП идут в пул РП, не аналитика
-  const roleDemand = useMemo(() => {
-    if (!allocations) return { analyst: 0, dev: 0, qa: 0 };
-    return employees && employees.length > 0
-      ? demandByAssigneeRole(allocations, employees)
-      : demandByRole(allocations);
-  }, [allocations, employees]);
+  const roleDemand = useMemo(
+    () => demandByAssigneeRole(allocations ?? [], employees ?? []),
+    [allocations, employees],
+  );
 
   // Измеренные высоты двух вариантов — для плавной height-анимации.
   // Оба варианта рендерятся одновременно (один невидимый), но крайне дёшево:
@@ -174,20 +172,22 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
     );
   }
 
-  if (!summary || summary.roles.length === 0) return null;
+  if (!summary) return null;
+  const columns = rolesWithDemand(summary.roles, roleDemand);
+  if (!columns.length) return null;
 
-  const collapsedTotalDemand = Object.values(roleDemand).reduce((s, v) => s + v, 0);
-  const collapsedTotalRemaining = Math.round(summary.available_for_backlog_total - collapsedTotalDemand);
+  const totalDemand = Object.values(roleDemand).reduce((s, v) => s + v, 0);
+  const collapsedTotalRemaining = Math.round(summary.available_for_backlog_total - totalDemand);
   const collapsedTotalDeficit = collapsedTotalRemaining < 0;
 
   // Фиксированные ширины крайних колонок + minmax(0, 1fr) на ролевые: гарантирует,
   // что колонки выравниваются между независимыми сетками строк (max-content
   // по содержимому давал расхождение между строкой шапки и «На бэклог»).
-  const gridCols = `300px repeat(${summary.roles.length}, minmax(0, 1fr)) 140px`;
+  const gridCols = `300px repeat(${columns.length}, minmax(0, 1fr)) 140px`;
 
   const roleBorderStyle = (role: string): React.CSSProperties => {
     const color = getRoleColor(roles, role);
-    const isLast = role === summary.roles[summary.roles.length - 1];
+    const isLast = role === columns.at(-1);
     return {
       borderLeft: `2px solid ${color}`,
       ...(isLast ? { borderRight: `2px solid ${color}` } : {}),
@@ -196,7 +196,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
 
   const roleCellStyle = (role: string): React.CSSProperties => {
     const color = getRoleColor(roles, role);
-    const isLast = role === summary.roles[summary.roles.length - 1];
+    const isLast = role === columns.at(-1);
     return {
       borderLeft: `2px solid ${color}`,
       ...(isLast ? { borderRight: `2px solid ${color}` } : {}),
@@ -222,11 +222,9 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
     borderTop: opts?.borderTop ?? ROW_DIVIDER,
   });
 
-  const totalDemand = Object.values(roleDemand).reduce((s, v) => s + v, 0);
-
   const collapsedCard = (
-    <Card styles={{ body: { padding: 0, overflow: 'hidden' } }}>
-      <div style={{ display: 'flex', alignItems: 'center', height: 40 }}>
+    <Card styles={{ body: { padding: 0, overflowX: 'auto' } }}>
+      <div style={{ display: 'flex', alignItems: 'center', height: 40, whiteSpace: 'nowrap' }}>
         <div style={{
           padding: '0 14px',
           fontSize: 12,
@@ -240,7 +238,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
         }}>
           На бэклог
         </div>
-        {summary.roles.map((role) => {
+        {columns.map((role) => {
           const avail = summary.available_for_backlog_by_role[role] ?? 0;
           const used = roleDemand[role as keyof typeof roleDemand] ?? 0;
           const remaining = Math.round(avail - used);
@@ -275,7 +273,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
           alignItems: 'center',
         }}>
           <span style={{ fontSize: 15, fontWeight: 700, fontFamily: FONTS.mono, color: collapsedTotalDeficit ? DARK_THEME.amber : DARK_THEME.cyanPrimary }}>
-            {collapsedTotalDemand > 0 ? collapsedTotalRemaining : Math.round(summary.available_for_backlog_total)} ч
+            {collapsedTotalRemaining} ч
           </span>
         </div>
         <button
@@ -298,10 +296,10 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
   );
 
   const expandedCard = (
-    <Card styles={{ body: { padding: 0, overflow: 'hidden', borderRadius: 8 } }}>
+    <Card styles={{ body: { padding: 0, overflowX: 'auto', borderRadius: 8 } }}>
       <div style={{ display: 'flex', alignItems: 'stretch' }}>
         {/* Основная таблица */}
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ flex: 1, minWidth: 440 + columns.length * 134 }}>
           {/* Кнопка свернуть — всегда над таблицей */}
           <div style={{
             display: 'flex',
@@ -327,7 +325,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
           {/* Header row */}
           <div style={headerStyle}>
             <div style={{ ...CELL_LABEL, background: DARK_THEME.darkAccent }} />
-            {summary.roles.map((role) => {
+            {columns.map((role) => {
               const names = summary.role_employee_names[role] ?? [];
               const label = getRoleLabel(roles, role);
               return (
@@ -410,7 +408,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
             >
               Рабочее время
             </div>
-            {summary.roles.map((role) => (
+            {columns.map((role) => (
               <div key={role} style={{ ...CELL, ...roleCellStyle(role), fontWeight: 600 }}>
                 {Math.round(summary.total_by_role[role] ?? 0).toLocaleString('ru')}
               </div>
@@ -432,7 +430,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
               >
                 — {row.work_type_label}
               </div>
-              {summary.roles.map((role) => {
+              {columns.map((role) => {
                 const h = row.by_role[role] ?? 0;
                 const pct = row.by_role_pct[role];
                 return (
@@ -467,14 +465,14 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
             >
               На бэклог
             </div>
-            {summary.roles.map((role) => {
+            {columns.map((role) => {
               const avail = summary.available_for_backlog_by_role[role] ?? 0;
               const used = roleDemand[role as keyof typeof roleDemand] ?? 0;
               const remaining = Math.round(avail - used);
               const isDeficit = remaining < 0;
               const isExternal = role === 'qa' && summary.external_qa_hours != null;
               const hasUsed = used > 0;
-              const utilPct = avail > 0 ? Math.min(150, (used / avail) * 100) : 0;
+              const utilPct = avail > 0 ? Math.min(150, (used / avail) * 100) : hasUsed ? 150 : 0;
               const barColor =
                 utilPct > 110 ? '#f5222d' :
                 utilPct > 100 ? '#fa8c16' :
@@ -489,7 +487,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
                     color: isDeficit ? DARK_THEME.amber : DARK_THEME.cyanPrimary,
                     fontWeight: 700,
                     fontSize: 17,
-                    whiteSpace: 'nowrap' as const,
+                    overflowWrap: 'anywhere',
                     position: 'relative' as const,
                     paddingBottom: 12,
                   }}
@@ -725,8 +723,8 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
         // человек тоже состоит — сервер вычел её из «На бэклог»; команды,
         // взявшие его к себе, подстраиваются сами — их часы только справочно.
         const rank = (role: string) => {
-          const i = summary.roles.indexOf(role);
-          return i < 0 ? summary.roles.length : i;
+          const i = columns.indexOf(role);
+          return i < 0 ? columns.length : i;
         };
         const byRole = (hours?: Record<string, number>) =>
           Object.entries(hours ?? {})
@@ -789,7 +787,7 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
                 <div style={{ fontSize: 13, color: DARK_THEME.textSecondary, paddingLeft: 4 }}>
                   {g.name}
                 </div>
-                {summary.roles.map((role) => (
+                {columns.map((role) => (
                   <div
                     key={role}
                     style={{

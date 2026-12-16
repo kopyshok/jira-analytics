@@ -14,6 +14,8 @@ from datetime import date, datetime
 from typing import Dict, Optional
 
 from sqlalchemy.orm import Session, joinedload
+from app.services.backlog_service import is_initiative_type
+from app.services.project_stages import EPICS
 
 from app.models import (
     BacklogItem,
@@ -82,16 +84,18 @@ class ContinuationService:
 
         allocations = (
             self.db.query(ScenarioAllocation)
-            .options(joinedload(ScenarioAllocation.backlog_item))
+            .options(joinedload(ScenarioAllocation.backlog_item).joinedload(BacklogItem.issue))
             .filter(ScenarioAllocation.scenario_id == scenario_id)
             .all()
         )
 
-        root_issue_ids = [
-            a.backlog_item.issue_id
-            for a in allocations
-            if a.backlog_item is not None and a.backlog_item.issue_id is not None
-        ]
+        issues = [a.backlog_item.issue for a in allocations if a.backlog_item and a.backlog_item.issue]
+        projects = {i.id for i in issues if is_initiative_type(i.issue_type)}
+        # Утверждённые раньше этапы считаем по отдельности. В черновике их
+        # скрытые старые строки не должны перехватывать списания у проекта.
+        root_issue_ids = [i.id for i in issues if not (
+            i.parent_id in projects and i.issue_type in EPICS and scenario.status == "draft"
+        )]
 
         # Разворачиваем поддерево каждого корня вниз по Issue.parent_id.
         # Ворклоги, как правило, лежат на детях Initiative — не на самом
@@ -106,12 +110,14 @@ class ContinuationService:
                 for i in range(0, len(frontier), CHUNK):
                     chunk = frontier[i : i + CHUNK]
                     children = (
-                        self.db.query(Issue.id, Issue.parent_id)
+                        self.db.query(Issue.id, Issue.parent_id, Issue.issue_type, Issue.team)
                         .filter(Issue.parent_id.in_(chunk))
                         .all()
                     )
-                    for child_id, parent_id in children:
+                    for child_id, parent_id, kind, team in children:
                         if child_id in root_by_descendant:
+                            continue
+                        if parent_id in projects and scenario.team and kind in EPICS and team != scenario.team:
                             continue
                         root_by_descendant[child_id] = root_by_descendant[parent_id]
                         new_pairs.append((child_id, parent_id))

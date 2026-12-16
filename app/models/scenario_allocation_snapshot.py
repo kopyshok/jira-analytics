@@ -1,6 +1,6 @@
 """ScenarioAllocationSnapshot — копия allocation вместе с атрибутами backlog_item на момент утверждения."""
 from typing import Optional, TYPE_CHECKING
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import expression
 from app.models.base import TimestampMixin, generate_uuid
@@ -45,5 +45,6 @@ class ScenarioAllocationSnapshot(Base, TimestampMixin):
     assignee_employee_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     assignee_role_at_approval: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     developer_employee_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    project_people: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     revision: Mapped["ScenarioRevision"] = relationship(back_populates="allocation_snapshots")

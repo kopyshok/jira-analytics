@@ -4,7 +4,7 @@ CRUD сценариев квартального планирования.
 
 Flow:
 1. PM создаёт сценарий: `POST /scenarios` с `{name, year, quarter}` →
-   создаётся draft, в allocations кладутся ВСЕ текущие BacklogItem
+   создаётся draft, в allocations кладутся доступные строки бэклога
    c `included_flag=False, planned_hours=0`.
 2. PM отмечает нужные задачи: `PATCH /scenarios/{id}/allocations/{alloc_id}`
    с `{included: true|false}`. Сервер сам подставляет
@@ -24,8 +24,9 @@ from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session, aliased, joinedload
+from sqlalchemy.orm import Session, joinedload
 
+from app.core.auth_deps import get_current_user
 from app.database import get_db
 from app.models import (
     Absence,
@@ -33,10 +34,8 @@ from app.models import (
     AppSetting,
     BacklogItem,
     Employee,
-    HierarchyRule,
     Issue,
     PlanningScenario,
-    Project,
     RoleCapacityRule,
     ScenarioAbsenceSnapshot,
     ScenarioAllocation,
@@ -67,12 +66,9 @@ from app.services.event_bus import EventBroadcaster, get_event_bus
 from app.services.backlog_service import (
     BACKLOG_CATEGORY,
     BacklogService,
-    approved_included_backlog_ids,
-    choose_assignee,
     descendant_backlog_ids_of_included_ancestors,
     issue_is_multi_team,
-    mode_excluded_backlog_ids,
-    not_in_plan_backlog_ids,
+    project_rows,
 )
 from app.services.multi_team_progress import multi_team_progress, row_progress
 from app.services.assignee_candidates import candidate_groups, jira_assignee_id
@@ -81,7 +77,8 @@ from app.services.cross_team_occupancy import quarter_num
 from app.services.jira_developer import jira_developers_for_items
 from app.services.plan_common import quarter_bounds
 from app.services.subgroup_flow_service import flow_for_team
-from app.services.hierarchy_rules import is_planning_leaf, load_rules
+from app.services.planning_candidates import apply_exclusions, begin_plan_change, candidates, new_allocation
+from app.services.backlog_service import approved_conflict_ids
 
 
 router = APIRouter()
@@ -105,88 +102,6 @@ def _resolve_absence_hours(absence: Absence, capacity_svc: CapacityService) -> f
     if absence.hours_total is not None:
         return float(absence.hours_total)
     return capacity_svc._norm_hours_in_range(absence.start_date, absence.end_date)
-
-
-def _backlog_item_is_leaf(item: BacklogItem, rules) -> bool:
-    """True если связанный Issue — leaf-тип (HierarchyRule is_container=False).
-
-    Leaf-задачи (OS/PMD-доработки) не попадают в сценарии — это
-    операционная работа, в планирование пускаются только инициативы
-    (RFA / ITL / Цель и т.п.).
-    Служебные эпики (Дискавери) листом не считаются — их решает галочка «В план».
-    """
-    if item.issue_id is None or item.issue is None:
-        return False
-    issue = item.issue
-    project_key = issue.project.key if issue.project else ""
-    return is_planning_leaf(
-        rules,
-        project_key=project_key,
-        issue_type=issue.issue_type or "",
-        has_parent=issue.parent_id is not None,
-    )
-
-
-# Подпись состояния, от которого зависит self-heal раскладок черновика.
-# Пока она не изменилась, пересобирать список кандидатов бессмысленно —
-# результат будет тот же, а стоит он ~180 мс на каждое чтение раскладок.
-# ponytail: кэш живёт в памяти процесса; при нескольких воркерах каждый
-# прогреется сам. Если понадобится общий кэш — вынести в БД/Redis.
-_ALLOC_HEAL_SIGNATURES: dict[str, tuple] = {}
-
-
-def _alloc_heal_signature(db: Session) -> tuple:
-    """Дёшево (4 агрегата) снять слепок всего, на что смотрит self-heal."""
-    items_count, items_ts = db.query(
-        func.count(BacklogItem.id), func.max(BacklogItem.updated_at)
-    ).one()
-    alloc_count, alloc_ts = db.query(
-        func.count(ScenarioAllocation.id), func.max(ScenarioAllocation.updated_at)
-    ).one()
-    rules_ts = db.query(func.max(HierarchyRule.updated_at)).scalar()
-    settings_ts = db.query(func.max(AppSetting.updated_at)).scalar()
-    return (
-        items_count,
-        str(items_ts),
-        alloc_count,
-        str(alloc_ts),
-        str(rules_ts),
-        str(settings_ts),
-    )
-
-
-def _filter_leaf_backlog_ids(db: Session, item_ids) -> set:
-    """Subset of item_ids whose Issue is an explicit leaf — chunked для
-    избежания SQLite parameter limit и больших WHERE IN.
-
-    Тянем только те четыре поля, что нужны правилам иерархии: гидрация полных
-    ORM-объектов BacklogItem+Issue+Project на всём бэклоге стоила ~290 мс на
-    каждый GET раскладок.
-    """
-    rules = load_rules(db)
-    if not item_ids:
-        return set()
-    leaves: set = set()
-    ids = list(item_ids)
-    chunk = 500
-    for start in range(0, len(ids), chunk):
-        batch = ids[start : start + chunk]
-        rows = (
-            db.query(BacklogItem.id, Project.key, Issue.issue_type, Issue.parent_id)
-            .join(Issue, BacklogItem.issue_id == Issue.id)
-            .outerjoin(Project, Issue.project_id == Project.id)
-            .filter(BacklogItem.id.in_(batch))
-            .all()
-        )
-        for item_id, project_key, issue_type, parent_id in rows:
-            if is_planning_leaf(
-                rules,
-                project_key=project_key or "",
-                issue_type=issue_type or "",
-                has_parent=parent_id is not None,
-            ):
-                leaves.add(item_id)
-    return leaves
 
 
 # === Schemas ===
@@ -337,6 +252,10 @@ class AllocationResponse(BaseModel):
     title: str
     jira_key: Optional[str] = None
     priority: Optional[int] = None
+    people_source_key: Optional[str] = None
+    project_priority: bool = False
+    # Часы этапа заданы оценкой проекта командой: whole — общая, stages — по этапам.
+    project_estimate: Optional[str] = None
     estimate_hours: Optional[float] = None
     estimate_analyst_hours: Optional[float] = None
     estimate_dev_hours: Optional[float] = None
@@ -368,12 +287,21 @@ class AllocationResponse(BaseModel):
     multi_team_progress: Optional[MultiTeamProgressOut] = None
 
 
-class AllocationAssigneePatch(BaseModel):
-    assignee_employee_id: Optional[str] = None
+class AllocationPersonPatch(BaseModel):
+    people_source_key: str | None = None
+    previous: str | None = None
 
 
-class AllocationDeveloperPatch(BaseModel):
-    developer_employee_id: Optional[str] = None
+class AllocationAssigneePatch(AllocationPersonPatch):
+    assignee_employee_id: str | None
+
+
+class AllocationDeveloperPatch(AllocationPersonPatch):
+    developer_employee_id: str | None
+
+
+class AllocationCustomerPatch(AllocationPersonPatch):
+    customer: str | None = Field(max_length=500)
 
 
 class AllocationsReorderBody(BaseModel):
@@ -506,6 +434,12 @@ def _subgroup_by_employee(db: Session, scenario: PlanningScenario) -> dict:
     return out
 
 
+from app.services.project_stages import EPICS, project_period, team_priorities, _initiative, _participates
+from app.services.project_people import (
+    ApprovedProject, apply_people, approved_projects, jira_source, people_for, project_for_edit,
+    set_project_person, team_sources, validate_people,
+)
+
 def _to_allocation_resp(
     alloc: ScenarioAllocation,
     item: BacklogItem,
@@ -513,32 +447,23 @@ def _to_allocation_resp(
     parents_in_backlog: set | None = None,
     subgroup_by_employee: dict | None = None,
     multi_team_progress: Optional[MultiTeamProgressOut] = None,
+    ranks: dict | None = None,
+    sources: dict | None = None,
+    approved: ApprovedProject | None = None,
 ) -> AllocationResponse:
-    jira_assignee_name = item.issue.assignee_display_name if item.issue else None
-    if item.assignee_manual:
-        # Выбран в сценарии вручную — показываем выбранного, а не Jira.
-        assignee_name = item.assignee.display_name if item.assignee else None
-        resolved_role = item.assignee.role if item.assignee else None
-    else:
-        assignee_name = jira_assignee_name or (
-            item.assignee.display_name if item.assignee else None
-        )
-        resolved_role = (
-            item.assignee.role if item.assignee
-            else (
-                employee_role_by_name.get(jira_assignee_name)
-                if employee_role_by_name and jira_assignee_name
-                else None
-            )
-        )
+    people = approved.people if approved else people_for(item, sources or {}, employee_role_by_name)
     has_children = bool(
         parents_in_backlog and item.issue_id and item.issue_id in parents_in_backlog
     )
     # Группа берётся из материализованного поля задачи — там уже отработала
     # лесенка резолвера. Идея без задачи опирается на группу исполнителя.
-    subgroup_id = item.issue.effective_subgroup_id if item.issue else None
-    if not subgroup_id and subgroup_by_employee and item.assignee_employee_id:
-        subgroup_id = subgroup_by_employee.get(item.assignee_employee_id)
+    subgroup_id = people.subgroup_id
+    if not subgroup_id and subgroup_by_employee and people.assignee_employee_id:
+        subgroup_id = subgroup_by_employee.get(people.assignee_employee_id)
+    # У неотмеченных проектов прежних черновиков ещё нет квартальных полей.
+    # Общие часы Jira не должны появляться в строке сценария.
+    project = bool(item.issue and _initiative(item.issue))
+    original = not project or alloc.included_flag
     return AllocationResponse(
         id=alloc.id,
         scenario_id=alloc.scenario_id,
@@ -547,12 +472,13 @@ def _to_allocation_resp(
         planned_hours=alloc.planned_hours,
         title=item.title,
         jira_key=item.issue.key if item.issue else None,
-        priority=item.priority,
-        estimate_hours=item.estimate_hours,
-        estimate_analyst_hours=item.estimate_analyst_hours,
-        estimate_dev_hours=item.estimate_dev_hours,
-        estimate_qa_hours=item.estimate_qa_hours,
-        estimate_opo_hours=item.estimate_opo_hours,
+        priority=approved.priority if approved else (ranks or {}).get(item.issue_id, item.priority),
+        project_priority=project,
+        estimate_hours=item.estimate_hours if original else None,
+        estimate_analyst_hours=item.estimate_analyst_hours if original else None,
+        estimate_dev_hours=item.estimate_dev_hours if original else None,
+        estimate_qa_hours=item.estimate_qa_hours if original else None,
+        estimate_opo_hours=item.estimate_opo_hours if original else None,
         override_estimate_analyst_hours=alloc.override_estimate_analyst_hours,
         override_estimate_dev_hours=alloc.override_estimate_dev_hours,
         override_estimate_qa_hours=alloc.override_estimate_qa_hours,
@@ -560,12 +486,13 @@ def _to_allocation_resp(
         opo_analyst_ratio=item.opo_analyst_ratio,
         impact=item.impact,
         risk=item.risk,
-        assignee_employee_id=item.assignee_employee_id,
-        assignee_display_name=assignee_name,
-        assignee_role=resolved_role,
-        developer_employee_id=item.developer_employee_id,
-        developer_display_name=item.developer.display_name if item.developer else None,
-        customer=item.customer,
+        assignee_employee_id=people.assignee_employee_id,
+        assignee_display_name=people.assignee_display_name,
+        assignee_role=people.assignee_role,
+        developer_employee_id=people.developer_employee_id,
+        developer_display_name=people.developer_display_name,
+        customer=people.customer,
+        people_source_key=people.people_source_key,
         cost_type=item.cost_type,
         source_category=item.issue.category if item.issue else None,
         status=item.issue.status if item.issue else None,
@@ -656,13 +583,23 @@ def list_scenarios(
     return [_to_scenario_resp(s) for s in rows]
 
 
+def _append_candidates(db, scenario, items, offset=0):
+    from app.services.team_estimates import scenario_estimates
+
+    ranks = team_priorities(db, [i.issue_id for i in items if i.issue_id], scenario.team, project_period(scenario))
+    estimates = scenario_estimates(db, scenario)
+    items.sort(key=lambda i: (ranks.get(i.issue_id, i.priority) or 999, i.title or ""))
+    for index, item in enumerate(items, 1):
+        db.add(new_allocation(scenario, item, estimates, offset + index))
+
+
 @router.post("/scenarios", response_model=ScenarioResponse, status_code=201)
 def create_scenario(
     data: ScenarioCreate,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
-    """Создать draft-сценарий. В allocations кладутся ВСЕ текущие BacklogItem
+    """Создать draft-сценарий. В allocations кладутся доступные строки бэклога
     c ``included_flag=False, planned_hours=0`` — PM отмечает нужные галочками.
     """
     scenario = PlanningScenario(
@@ -676,51 +613,8 @@ def create_scenario(
     db.add(scenario)
     db.flush()
 
-    items_q = (
-        db.query(BacklogItem)
-        .outerjoin(Issue, BacklogItem.issue_id == Issue.id)
-        .options(joinedload(BacklogItem.issue).joinedload(Issue.project))
-        .filter(BacklogItem.archived_at.is_(None))
-    )
-    if data.team:
-        # Сценарий привязан к команде — берём только задачи этой команды
-        # (или ручные элементы без issue). Чужие команды — не наша забота.
-        items_q = items_q.filter(
-            or_(BacklogItem.issue_id.is_(None), Issue.team == data.team)
-        )
-    items = (
-        items_q.order_by(
-            BacklogItem.priority.is_(None),
-            BacklogItem.priority,
-            BacklogItem.title,
-        )
-        .all()
-    )
-    rules = load_rules(db)
-    items = [it for it in items if not _backlog_item_is_leaf(it, rules)]
-    # Дети утверждённых инициатив не предлагаем как отдельных кандидатов.
-    descendant_ids = descendant_backlog_ids_of_included_ancestors(db)
-    items = [it for it in items if it.id not in descendant_ids]
-    # Уже включённые в утверждённый сценарий — тоже не предлагаем:
-    # инициатива уже зафиксирована в квартальном плане другого сценария.
-    approved_included_ids = approved_included_backlog_ids(db)
-    items = [it for it in items if it.id not in approved_included_ids]
-    # RFA-родители в режиме «по эпикам» — контекст, не кандидаты.
-    mode_excluded = mode_excluded_backlog_ids(db)
-    items = [it for it in items if it.id not in mode_excluded]
-    # Снятая галочка «В план» — не кандидат.
-    not_in_plan = not_in_plan_backlog_ids(db)
-    items = [it for it in items if it.id not in not_in_plan]
-    for idx, item in enumerate(items, start=1):
-        db.add(
-            ScenarioAllocation(
-                scenario_id=scenario.id,
-                backlog_item_id=item.id,
-                included_flag=False,
-                planned_hours=0,
-                sort_order=float(idx),
-            )
-        )
+    items = candidates(db, scenario)
+    _append_candidates(db, scenario, items)
 
     # Копировать правила из role_capacity_rules для указанного квартала.
     template_rules = (
@@ -760,6 +654,7 @@ def approve_scenario(
     """
     # Строка сценария — под замок: два утверждения сразу (двойной клик, два
     # пользователя) дали бы два пересмотра с одним номером.
+    begin_plan_change(db)
     scenario = db.get(PlanningScenario, scenario_id, with_for_update=True)
     _require_draft(scenario)
 
@@ -780,6 +675,45 @@ def approve_scenario(
                 status_code=409,
                 detail="Нельзя утвердить: у сотрудников нет группы — " + ", ".join(names),
             )
+
+    # В плане отмечается проект целиком: этапы прежней схемы сворачиваем в проект.
+    # Эпик «Проектов» без инициативы не утверждается — нужна инициатива или другая категория.
+    from app.services.team_estimates import fold_stages
+    fold_stages(db, scenario)
+    projects, _stages, orphans = project_rows(db)
+    # Другой черновик мог утвердиться после выбора этих же проектов.
+    picked = (db.query(BacklogItem.id, BacklogItem.issue_id).join(
+        ScenarioAllocation, ScenarioAllocation.backlog_item_id == BacklogItem.id
+    ).filter(ScenarioAllocation.scenario_id == scenario.id,
+             ScenarioAllocation.included_flag.is_(True), BacklogItem.id.in_(projects)).all())
+    if picked and scenario.team:
+        issues = {i.id:i for i in db.query(Issue).filter(Issue.id.in_([iid for _, iid in picked]))
+                  .order_by(Issue.id).populate_existing().with_for_update()}
+        from app.services.backlog_service import is_cancel_like
+        archived = {iid for iid, in db.query(BacklogItem.issue_id).filter(
+            BacklogItem.issue_id.in_(list(issues)), BacklogItem.archived_at.isnot(None))}
+        unavailable = sorted(i.key for i in issues.values() if i.id in archived
+                             or i.status_category == "done" or is_cancel_like(i)
+                             or not _participates(i, scenario.team))
+        if unavailable:
+            raise HTTPException(409, "Проверьте статус проекта и участие команды в Jira или снимите отметки у "
+                                + ", ".join(unavailable))
+        blocked = approved_conflict_ids(db, scenario.year, scenario.quarter, projects, scenario.team)
+        conflicts = sorted(issues[iid].key for bid, iid in picked if bid in blocked)
+        if conflicts:
+            raise HTTPException(409, "У команды уже утверждены проекты в этом квартале. Снимите отметки у "
+                                + ", ".join(conflicts))
+    lost = sorted(
+        item.issue.key if item.issue else item.title
+        for alloc, item in db.query(ScenarioAllocation, BacklogItem)
+        .join(BacklogItem, ScenarioAllocation.backlog_item_id == BacklogItem.id)
+        .filter(ScenarioAllocation.scenario_id == scenario_id,
+                ScenarioAllocation.included_flag == True,  # noqa: E712
+                BacklogItem.id.in_(orphans))
+    )
+    if lost:
+        raise HTTPException(status_code=409, detail="Нельзя утвердить: у эпика нет инициативы — "
+                            "укажите её или смените категорию: " + ", ".join(lost))
 
     now = datetime.utcnow()
 
@@ -865,6 +799,11 @@ def approve_scenario(
             action="excluded",
         ))
 
+    # Оценки проектов — в строки до снимков: в историю попадают учтённые часы.
+    from app.services.team_estimates import apply as apply_project_estimates
+    if apply_project_estimates(db, scenario):
+        db.flush()
+
     # --- Снапшоты ревизии (v2) ---
     writer = SnapshotWriter(db)
     writer.write_team_snapshot(revision, scenario)
@@ -927,6 +866,8 @@ def approve_scenario(
                 hours_total=_resolve_absence_hours(ab, capacity_svc),
             ))
 
+    from app.services.team_estimates import freeze
+    freeze(db, scenario, revision)
     scenario.status = "approved"
 
     # Помечаем существующие ResourcePlan этого сценария как stale —
@@ -951,7 +892,8 @@ def approve_scenario(
         if item.issue_id is None:
             continue
         issue = db.get(Issue, item.issue_id)
-        if issue is None or issue.category != BACKLOG_CATEGORY:
+        # Проект живёт несколько кварталов и у нескольких команд — остаётся в «Проектах».
+        if issue is None or issue.category != BACKLOG_CATEGORY or item.id in projects or item.id in _stages:
             continue
         issue.assigned_category = "quarterly_tasks"
         # assigned_category — источник истины; resolver подтверждает его и
@@ -998,7 +940,7 @@ def approve_scenario(
     archived_or_wrong_team_filter = [BacklogItem.archived_at.isnot(None)]
     if scenario.team:
         archived_or_wrong_team_filter.append(
-            and_(BacklogItem.issue_id.isnot(None), Issue.team != scenario.team)
+            and_(BacklogItem.issue_id.isnot(None), Issue.team != scenario.team, BacklogItem.id.notin_(projects))
         )
     bad_alloc_ids = [
         aid
@@ -1265,6 +1207,10 @@ def revert_scenario(
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
 
+    from app.services.project_quarters import approved_items
+    from app.services.team_estimates import set_hours
+    frozen = approved_items(db, scenario.id)
+    projects, stages, _ = project_rows(db)
     scenario.status = "draft"
     db.flush()  # status=draft должен быть виден до sync_from_issue/_ensure_draft_allocations
 
@@ -1280,13 +1226,15 @@ def revert_scenario(
 
     resolver = CategoryResolver(db)
     backlog_svc = BacklogService(db)
-    for _, item in included_rows:
+    for alloc, item in included_rows:
+        if item.id in frozen and effective_estimate_hours(alloc) != frozen[item.id][2]:
+            set_hours(alloc, frozen[item.id][2])
         if item.issue_id is None:
             continue
         issue = db.get(Issue, item.issue_id)
         if issue is None:
             continue
-        if issue.category != "quarterly_tasks":
+        if item.id in projects or item.id in stages or issue.category != "quarterly_tasks":
             continue
 
         # Не откатывать, если другой approved сценарий держит эту задачу included
@@ -1307,8 +1255,10 @@ def revert_scenario(
 
         issue.assigned_category = "initiatives_rfa"
         issue.category = resolver.resolve_for_issue(issue).category_code
-        backlog_svc.sync_from_issue(issue)
+        if item.archived_at is None:
+            backlog_svc.sync_from_issue(issue)
 
+    apply_exclusions(db, scenario)
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"]})
     db.refresh(scenario)
@@ -1408,7 +1358,7 @@ def sync_backlog(
     db: Session = Depends(get_db),
 ):
     """Досоздать allocations для новых BacklogItem, которых не было при
-    создании сценария. Удалённые из бэклога — подчистить.
+    создании сценария. Недоступные больше не предлагать.
 
     Только для draft-сценариев.
     """
@@ -1417,73 +1367,6 @@ def sync_backlog(
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
     _require_draft(scenario)
-
-    existing_ids = {
-        a.backlog_item_id
-        for a in db.query(ScenarioAllocation)
-        .filter(ScenarioAllocation.scenario_id == scenario_id)
-        .all()
-    }
-    current_q = (
-        db.query(BacklogItem.id)
-        .outerjoin(Issue, BacklogItem.issue_id == Issue.id)
-        .filter(BacklogItem.archived_at.is_(None))
-    )
-    if scenario.team:
-        current_q = current_q.filter(
-            or_(BacklogItem.issue_id.is_(None), Issue.team == scenario.team)
-        )
-    current_ids = {iid for (iid,) in current_q.all()}
-    leaf_ids = _filter_leaf_backlog_ids(db, current_ids | existing_ids)
-    descendant_ids = descendant_backlog_ids_of_included_ancestors(db)
-    approved_included_ids = approved_included_backlog_ids(db)
-    mode_excluded = mode_excluded_backlog_ids(db)
-    not_in_plan = not_in_plan_backlog_ids(db)
-
-    # Новые allocations добавляем в конец списка — PM сам перетащит куда нужно.
-    next_order = (
-        db.query(func.max(ScenarioAllocation.sort_order))
-        .filter(ScenarioAllocation.scenario_id == scenario_id)
-        .scalar()
-        or 0.0
-    ) + 1.0
-    for item_id in ((((((current_ids - existing_ids) - leaf_ids) - descendant_ids) - approved_included_ids) - mode_excluded) - not_in_plan):
-        db.add(
-            ScenarioAllocation(
-                scenario_id=scenario_id,
-                backlog_item_id=item_id,
-                included_flag=False,
-                planned_hours=0,
-                sort_order=next_order,
-            )
-        )
-        next_order += 1.0
-    # Безусловный снос: потомки утверждённых, RFA-родители «по эпикам» и
-    # задачи со снятой галочкой «В план» (даже если PM отметил — иначе
-    # часы посчитаются дважды / задача вернётся вопреки галочке).
-    stale_unconditional = existing_ids & (descendant_ids | mode_excluded | not_in_plan)
-    # Опциональный снос (только если PM не включил): архивированные,
-    # задачи чужой команды, физически удалённые из бэклога, инициативы
-    # уже включённые в утверждённый сценарий, leaf-типы (если PM поставил
-    # галочку вручную — оставляем, пусть сам разруливает конфликт).
-    stale_if_unincluded = (
-        (existing_ids - current_ids)
-        | (existing_ids & approved_included_ids)
-        | (existing_ids & leaf_ids)
-    ) - stale_unconditional
-    if stale_unconditional:
-        db.query(ScenarioAllocation).filter(
-            ScenarioAllocation.scenario_id == scenario_id,
-            ScenarioAllocation.backlog_item_id.in_(stale_unconditional),
-        ).delete(synchronize_session=False)
-    if stale_if_unincluded:
-        db.query(ScenarioAllocation).filter(
-            ScenarioAllocation.scenario_id == scenario_id,
-            ScenarioAllocation.backlog_item_id.in_(stale_if_unincluded),
-            ScenarioAllocation.included_flag.is_(False),
-        ).delete(synchronize_session=False)
-
-    db.commit()
 
     return list_scenario_allocations(scenario_id, db)
 
@@ -1498,99 +1381,30 @@ def list_scenario_allocations(
 ):
     """Список раскладок сценария c денормализованными полями бэклога.
 
-    Сортировка — по priority (nulls last), затем по title.
+    Сортировка по сохранённому порядку сценария.
     """
     scenario = db.get(PlanningScenario, scenario_id)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
 
-    # Self-heal: для draft-сценария добиваем allocations всеми текущими
-    # неархивными BacklogItem, которых ещё нет, И чистим уже добавленные
-    # leaf-allocations (OS/PMD). Идемпотентно. Закрывает пробел для
-    # исторических scenario'в.
-    # Запускаем только когда изменилось что-то, на что self-heal смотрит:
-    # раньше он крутился на каждом чтении, и клик по галочке ждал его дважды.
-    signature = _alloc_heal_signature(db) if scenario.status == "draft" else None
-    if scenario.status == "draft" and _ALLOC_HEAL_SIGNATURES.get(scenario_id) != signature:
-        # Вкладки перечитывают сценарий разом (после события) — лечат по
-        # очереди, иначе каждая добавит те же недостающие строки.
-        db.query(PlanningScenario.id).filter(PlanningScenario.id == scenario_id).with_for_update().one()
-        existing_ids = {
-            bid
-            for (bid,) in db.query(ScenarioAllocation.backlog_item_id)
-            .filter(ScenarioAllocation.scenario_id == scenario_id)
-            .all()
-        }
-        current_q = (
-            db.query(BacklogItem.id)
-            .outerjoin(Issue, BacklogItem.issue_id == Issue.id)
-            .filter(BacklogItem.archived_at.is_(None))
-        )
-        if scenario.team:
-            current_q = current_q.filter(
-                or_(BacklogItem.issue_id.is_(None), Issue.team == scenario.team)
-            )
-        current_ids = {iid for (iid,) in current_q.all()}
-        leaf_ids = _filter_leaf_backlog_ids(db, current_ids | existing_ids)
-        # Дети утверждённых инициатив тоже выкидываем из черновых allocations.
-        descendant_ids = descendant_backlog_ids_of_included_ancestors(db)
-        # Инициативы, уже включённые в утверждённый сценарий — не предлагаем.
-        approved_included_ids = approved_included_backlog_ids(db)
-        # RFA-родители «по эпикам» — контекст, не кандидаты.
-        mode_excluded = mode_excluded_backlog_ids(db)
-        # Снятая галочка «В план» — не кандидат.
-        not_in_plan = not_in_plan_backlog_ids(db)
-        missing = ((((((current_ids - existing_ids) - leaf_ids) - descendant_ids) - approved_included_ids) - mode_excluded) - not_in_plan)
-        # Безусловный stale: потомки утверждённых, RFA «по эпикам», «не в плане».
-        stale_unconditional = existing_ids & (descendant_ids | mode_excluded | not_in_plan)
-        # Опциональный stale (только если PM не включил вручную):
-        # архивированные BacklogItem, задачи чужой команды, leaf-типы,
-        # инициативы уже включённые в утверждённый сценарий (PM мог
-        # намеренно держать галочку — оставляем при included=True).
-        stale_if_unincluded = (
-            (existing_ids - current_ids)
-            | (existing_ids & approved_included_ids)
-            | (existing_ids & leaf_ids)
-        ) - stale_unconditional
-        changed = False
+    # Под одной блокировкой сворачиваем прежние этапы и добавляем новые строки.
+    changed = False
+    if scenario.status == "draft":
+        from app.services.team_estimates import fold_stages
+        scenario = db.query(PlanningScenario).filter_by(id=scenario_id).populate_existing().with_for_update().one()
+        changed = fold_stages(db, scenario)
+
+    items = candidates(db, scenario)
+    available = {item.id for item in items}
+    if scenario.status == "draft":
+        existing = dict(db.query(ScenarioAllocation.backlog_item_id, ScenarioAllocation.sort_order)
+                        .filter_by(scenario_id=scenario_id).all())
+        missing = [item for item in items if item.id not in existing]
         if missing:
-            next_order = (
-                db.query(func.max(ScenarioAllocation.sort_order))
-                .filter(ScenarioAllocation.scenario_id == scenario_id)
-                .scalar()
-                or 0.0
-            ) + 1.0
-            for item_id in missing:
-                db.add(
-                    ScenarioAllocation(
-                        scenario_id=scenario_id,
-                        backlog_item_id=item_id,
-                        included_flag=False,
-                        planned_hours=0,
-                        sort_order=next_order,
-                    )
-                )
-                next_order += 1.0
-            changed = True
-        if stale_unconditional:
-            db.query(ScenarioAllocation).filter(
-                ScenarioAllocation.scenario_id == scenario_id,
-                ScenarioAllocation.backlog_item_id.in_(stale_unconditional),
-            ).delete(synchronize_session=False)
-            changed = True
-        if stale_if_unincluded:
-            db.query(ScenarioAllocation).filter(
-                ScenarioAllocation.scenario_id == scenario_id,
-                ScenarioAllocation.backlog_item_id.in_(stale_if_unincluded),
-                ScenarioAllocation.included_flag.is_(False),
-            ).delete(synchronize_session=False)
+            _append_candidates(db, scenario, missing, max((v or 0 for v in existing.values()), default=0))
             changed = True
         if changed:
             db.commit()
-            # После правок подпись другая — пересчитываем, иначе следующий
-            # запрос прогонит self-heal вхолостую.
-            signature = _alloc_heal_signature(db)
-        _ALLOC_HEAL_SIGNATURES[scenario_id] = signature
 
     query = (
         db.query(ScenarioAllocation, BacklogItem)
@@ -1603,33 +1417,10 @@ def list_scenario_allocations(
         .filter(ScenarioAllocation.scenario_id == scenario_id)
     )
 
-    if scenario.status == "draft":
-        # Допустимые категории задач:
-        # - всегда initiatives_rfa (новые из бэклога)
-        # - quarterly_tasks ТОЛЬКО если сценарий уже был approved
-        #   (имеет ревизии): после approve+revert allocations сохранились,
-        #   а issue реклассифицирована в quarterly_tasks — их нужно видеть.
-        was_approved = (
-            db.query(ScenarioRevision.id)
-            .filter(ScenarioRevision.scenario_id == scenario_id)
-            .first()
-            is not None
-        )
-        allowed_categories = [BACKLOG_CATEGORY]
-        if was_approved:
-            allowed_categories.append("quarterly_tasks")
-        # Фильтр через outer join, а не `issue_id IN (подзапрос)`: подзапрос
-        # заставлял SQLite перебирать всю таблицу задач (сотни тысяч строк)
-        # на каждое чтение раскладок — ~100 мс на пустом месте.
-        category_issue = aliased(Issue)
-        query = query.outerjoin(
-            category_issue, BacklogItem.issue_id == category_issue.id
-        ).filter(
-            or_(
-                BacklogItem.issue_id.is_(None),
-                category_issue.category.in_(allowed_categories),
-            )
-        )
+    # Сохранённые отметки остаются при закрытии проекта. Устаревшие
+    # неотмеченные строки скрываем без потери ручных оценок и порядка.
+    query = query.filter(or_(ScenarioAllocation.included_flag.is_(True),
+                             BacklogItem.id.in_(available)))
 
     rows = (
         query.order_by(
@@ -1640,6 +1431,11 @@ def list_scenario_allocations(
         )
         .all()
     )
+    if scenario.status == "approved":
+        from app.services.project_quarters import approved_items, view_hours
+        snapshots = approved_items(db, scenario.id)
+        rows = [(view_hours(alloc, snapshots[item.id][2]) if item.id in snapshots else alloc, item)
+                for alloc, item in rows]
     # Lookup для автоматического разрешения роли по имени из Jira, когда
     # assignee_employee_id не заполнен вручную.
     active_employees = db.query(Employee).filter(Employee.is_active == True).all()  # noqa: E712
@@ -1672,16 +1468,26 @@ def list_scenario_allocations(
             return None
         return MultiTeamProgressOut.from_row(row_progress(
             progress_by_rfa,
-            issue_id=item.issue.id, parent_id=item.issue.parent_id, team=item.issue.team,
+            issue_id=item.issue.id, parent_id=item.issue.parent_id,
+            team=scenario.team if scenario.team and _initiative(item.issue) else item.issue.team,
         ))
 
-    return [
+    sources = team_sources(db, scenario.team, [item for _, item in rows], period=project_period(scenario))
+    frozen = approved_projects(db, scenario.id, scenario.team) if scenario.status == "approved" else {}
+    ranks = team_priorities(db, [i.id for i in row_issues], scenario.team, project_period(scenario))
+    from app.services.team_estimates import project_hours
+    modes = {aid: mode for aid, (mode, _) in project_hours(db, scenario, shown=True).items()}
+    result = [
         _to_allocation_resp(
             alloc, item, emp_role_by_name, parents_in_backlog, subgroup_by_employee,
-            multi_team_progress=_progress(item),
+            multi_team_progress=_progress(item), ranks=ranks, sources=sources,
+            approved=frozen.get(item.id),
         )
         for alloc, item in rows
     ]
+    for row in result:
+        row.project_estimate = modes.get(row.id)
+    return result
 
 
 @router.patch(
@@ -1752,7 +1558,8 @@ def patch_allocation(
     ``backlog_item.estimate_hours``. При ``included=False`` — planned_hours → 0.
     Разрешено только для draft-сценариев.
     """
-    scenario = db.get(PlanningScenario, scenario_id)
+    begin_plan_change(db)
+    scenario = db.get(PlanningScenario, scenario_id, with_for_update=True)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
     _require_draft(scenario)
@@ -1766,6 +1573,21 @@ def patch_allocation(
         raise HTTPException(status_code=500, detail="Allocation references missing backlog item")
 
     patch = data.model_dump(exclude_unset=True)
+
+    if patch.get("included") and not alloc.included_flag:
+        projects, stages, orphans = project_rows(db)
+        if item.id in stages:
+            raise HTTPException(409, "Этап планируется в составе проекта: отметьте проект")
+        if item.id in orphans:
+            raise HTTPException(409, "У эпика проекта нет инициативы: укажите её или смените категорию")
+        if item.id not in {i.id for i in candidates(db, scenario)}:
+            raise HTTPException(409, "Задача больше недоступна для планирования. Обновите сценарий")
+        if item.id in projects:
+            from app.services.team_estimates import prepare_project
+            if scenario.team and (period := project_period(scenario)):
+                project = db.get(Issue, item.issue_id, with_for_update=True, populate_existing=True)
+                db.add(project_for_edit(db, project, scenario.team, period))
+            prepare_project(alloc)
 
     if "included" in patch:
         was_included = bool(alloc.included_flag)
@@ -1785,9 +1607,24 @@ def patch_allocation(
                 alloc.sort_order = (current_min if current_min is not None else 1.0) - 1.0
         else:
             alloc.planned_hours = 0
+            # В старой версии без карточки инициативы в бэклоге выбор проекта
+            # хранится на нескольких этапах. Снимаем отметку всей группы атомарно.
+            if (was_included and item.issue and item.issue.issue_type in EPICS
+                    and item.issue.parent_id and item.issue.team == scenario.team):
+                parent = db.get(Issue, item.issue.parent_id)
+                if parent and _initiative(parent):
+                    siblings = db.query(BacklogItem.id).join(Issue, Issue.id == BacklogItem.issue_id).filter(
+                        Issue.parent_id == parent.id, Issue.team == scenario.team, Issue.issue_type.in_(EPICS))
+                    db.query(ScenarioAllocation).filter(
+                        ScenarioAllocation.scenario_id == scenario_id,
+                        ScenarioAllocation.backlog_item_id.in_(siblings),
+                        ScenarioAllocation.included_flag.is_(True),
+                    ).update({"included_flag": False, "planned_hours": 0}, synchronize_session="fetch")
 
     if "planned_hours" in patch:
         alloc.planned_hours = patch["planned_hours"]
+    from app.services.team_estimates import apply as apply_project_estimates
+    apply_project_estimates(db, scenario)
 
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"]})
@@ -1803,137 +1640,79 @@ def patch_allocation(
         .first()
     )
     return _to_allocation_resp(
-        alloc, item, subgroup_by_employee=_subgroup_by_employee(db, scenario)
+        alloc, item, subgroup_by_employee=_subgroup_by_employee(db, scenario),
+        ranks=team_priorities(db, [item.issue_id], scenario.team, project_period(scenario)),
+        sources=team_sources(db, scenario.team, [item], period=project_period(scenario)),
     )
 
 
-@router.patch(
-    "/scenarios/{scenario_id}/allocations/{alloc_id}/assignee",
-    response_model=AllocationResponse,
-)
+def _change_person(
+    scenario_id: str, alloc_id: str, data: AllocationPersonPatch,
+    db: Session, event_bus: EventBroadcaster, current_user,
+) -> AllocationResponse:
+    """В черновике назначения проекта общие только для команды и квартала этого сценария."""
+    begin_plan_change(db)
+    scenario = db.get(PlanningScenario, scenario_id, with_for_update=True, populate_existing=True)
+    _require_draft(scenario)
+    team = scenario.team
+    if current_user.role == "manager" and current_user.default_team != team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
+    alloc = db.query(ScenarioAllocation).filter_by(id=alloc_id, scenario_id=scenario_id).one_or_none()
+    if not alloc:
+        raise HTTPException(404, "Allocation not found")
+    item = db.get(BacklogItem, alloc.backlog_item_id, with_for_update=True, populate_existing=True)
+    if not item:
+        raise HTTPException(404, "BacklogItem not found")
+    patch = data.model_dump(exclude={"people_source_key", "previous"})
+    field, value = next(iter(patch.items()))
+    if item.issue and _initiative(item.issue):
+        project = db.get(Issue, item.issue_id, with_for_update=True, populate_existing=True)
+        set_project_person(db, project, team, project_period(scenario), field, value, data.previous)
+    else:
+        task_team = item.issue.team if item.issue else item.team
+        if team and task_team not in (team, None):
+            raise HTTPException(409, "Задача больше не относится к этой команде")
+        current = people_for(item, team_sources(db, team, [item], period=project_period(scenario)))
+        if data.people_source_key != current.people_source_key:
+            raise HTTPException(409, "Этап проекта изменился. Проверьте назначения")
+        if "previous" in data.model_fields_set and getattr(current, field) != data.previous:
+            raise HTTPException(409, "Значение уже изменено. Проверьте назначения")
+        validate_people(db, item, patch)
+        apply_people(db, item, patch)
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog", "resource_planning"]})
+    return _to_allocation_resp(
+        alloc, item, subgroup_by_employee=_subgroup_by_employee(db, scenario),
+        ranks=team_priorities(db, [item.issue_id], team, project_period(scenario)),
+        sources=team_sources(db, team, [item], period=project_period(scenario)),
+    )
+
+
+@router.patch("/scenarios/{scenario_id}/allocations/{alloc_id}/assignee", response_model=AllocationResponse)
 def patch_allocation_assignee(
-    scenario_id: str,
-    alloc_id: str,
-    data: AllocationAssigneePatch,
-    db: Session = Depends(get_db),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
+    scenario_id: str, alloc_id: str, data: AllocationAssigneePatch,
+    db: Session = Depends(get_db), event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
-    """Сменить исполнителя строки сценария; ручной выбор держится до смены исполнителя в Jira."""
-    alloc = (
-        db.query(ScenarioAllocation)
-        .filter(
-            ScenarioAllocation.id == alloc_id,
-            ScenarioAllocation.scenario_id == scenario_id,
-        )
-        .first()
-    )
-    if not alloc:
-        raise HTTPException(status_code=404, detail="Allocation not found")
-
-    scenario = db.get(PlanningScenario, scenario_id)
-    _require_draft(scenario)
-
-    backlog_item = (
-        db.query(BacklogItem)
-        .options(
-            joinedload(BacklogItem.issue),
-            joinedload(BacklogItem.assignee),
-            joinedload(BacklogItem.developer),
-        )
-        .filter(BacklogItem.id == alloc.backlog_item_id)
-        .first()
-    )
-    if not backlog_item:
-        raise HTTPException(status_code=404, detail="BacklogItem not found")
-
-    emp = None
-    if data.assignee_employee_id is not None:
-        emp = db.query(Employee).filter(Employee.id == data.assignee_employee_id).first()
-        if not emp:
-            raise HTTPException(status_code=404, detail="Employee not found")
-        if data.assignee_employee_id == backlog_item.developer_employee_id:
-            raise HTTPException(
-                status_code=422, detail="Этот сотрудник уже разработчик задачи"
-            )
-    choose_assignee(backlog_item, emp)
-
-    db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"]})
-    # Reload with relationships after commit.
-    backlog_item = (
-        db.query(BacklogItem)
-        .options(
-            joinedload(BacklogItem.issue),
-            joinedload(BacklogItem.assignee),
-            joinedload(BacklogItem.developer),
-        )
-        .filter(BacklogItem.id == backlog_item.id)
-        .first()
-    )
-    return _to_allocation_resp(
-        alloc,
-        backlog_item,
-        subgroup_by_employee=_subgroup_by_employee(db, scenario),
-    )
+    return _change_person(scenario_id, alloc_id, data, db, event_bus, current_user)
 
 
-@router.patch(
-    "/scenarios/{scenario_id}/allocations/{alloc_id}/developer",
-    response_model=AllocationResponse,
-)
+@router.patch("/scenarios/{scenario_id}/allocations/{alloc_id}/developer", response_model=AllocationResponse)
 def patch_allocation_developer(
-    scenario_id: str,
-    alloc_id: str,
-    data: AllocationDeveloperPatch,
-    db: Session = Depends(get_db),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
+    scenario_id: str, alloc_id: str, data: AllocationDeveloperPatch,
+    db: Session = Depends(get_db), event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
-    """Сменить разработчика строки сценария. Выбор только ручной; один человек
-    не может быть и аналитиком, и разработчиком строки."""
-    alloc = (
-        db.query(ScenarioAllocation)
-        .filter(
-            ScenarioAllocation.id == alloc_id,
-            ScenarioAllocation.scenario_id == scenario_id,
-        )
-        .first()
-    )
-    if not alloc:
-        raise HTTPException(status_code=404, detail="Allocation not found")
+    return _change_person(scenario_id, alloc_id, data, db, event_bus, current_user)
 
-    scenario = db.get(PlanningScenario, scenario_id)
-    _require_draft(scenario)
 
-    backlog_item = db.get(BacklogItem, alloc.backlog_item_id)
-    if not backlog_item:
-        raise HTTPException(status_code=404, detail="BacklogItem not found")
-    if data.developer_employee_id is not None:
-        if not db.get(Employee, data.developer_employee_id):
-            raise HTTPException(status_code=404, detail="Employee not found")
-        if data.developer_employee_id == backlog_item.assignee_employee_id:
-            raise HTTPException(
-                status_code=422, detail="Этот сотрудник уже аналитик задачи"
-            )
-    backlog_item.developer_employee_id = data.developer_employee_id
-
-    db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"]})
-    # Reload with relationships after commit.
-    backlog_item = (
-        db.query(BacklogItem)
-        .options(
-            joinedload(BacklogItem.issue),
-            joinedload(BacklogItem.assignee),
-            joinedload(BacklogItem.developer),
-        )
-        .filter(BacklogItem.id == backlog_item.id)
-        .first()
-    )
-    return _to_allocation_resp(
-        alloc,
-        backlog_item,
-        subgroup_by_employee=_subgroup_by_employee(db, scenario),
-    )
+@router.patch("/scenarios/{scenario_id}/allocations/{alloc_id}/customer", response_model=AllocationResponse)
+def patch_allocation_customer(
+    scenario_id: str, alloc_id: str, data: AllocationCustomerPatch,
+    db: Session = Depends(get_db), event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
+):
+    return _change_person(scenario_id, alloc_id, data, db, event_bus, current_user)
 
 
 @router.get(
@@ -1979,6 +1758,8 @@ def scenario_assignee_candidates(
         .filter(BacklogItem.id == backlog_item_id)
         .first()
     )
+    if item and item.issue and _initiative(item.issue):
+        item = jira_source(item, team_sources(db, scenario.team, [item], period=project_period(scenario)))
     if phase == "dev":
         # «Из Jira» для разработчика — поле «Разработчик» задачи или её подзадач.
         jira_id = (
@@ -2183,6 +1964,7 @@ def delete_revision(
         scenario = db.get(PlanningScenario, scenario_id)
         if scenario and scenario.status == "approved":
             scenario.status = "draft"
+            apply_exclusions(db, scenario)
 
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"]})
@@ -2463,6 +2245,8 @@ def patch_allocation_override(
     alloc = db.get(ScenarioAllocation, allocation_id)
     if alloc is None or alloc.scenario_id != scenario_id:
         raise HTTPException(status_code=404, detail="allocation not found in scenario")
+    if alloc.backlog_item.issue and _initiative(alloc.backlog_item.issue):
+        raise HTTPException(status_code=409, detail="Измените оценку проекта для команды")
 
     alloc.override_estimate_analyst_hours = body.analyst
     alloc.override_estimate_dev_hours = body.dev

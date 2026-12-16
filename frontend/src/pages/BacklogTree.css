@@ -1,0 +1,160 @@
+.backlog-tree {
+  --project-fill: #131f34;
+  --project-hover: #1a2c46;
+  --project-ink: #83d8ff;
+  --branch: #435a74;
+}
+html[data-mode="light"] .backlog-tree {
+  --project-fill: #e4effc;
+  --project-hover: #d7e8fb;
+  --project-ink: #075d94;
+  --branch: #8ca9c8;
+}
+html[data-theme] .ant-table-tbody > tr.backlog-project > td.ant-table-cell {
+  background: var(--project-fill) !important;
+}
+html[data-theme] .ant-table-tbody > tr.backlog-expandable:hover > td.ant-table-cell {
+  background: var(--project-hover) !important;
+}
+.backlog-project > td:first-child {
+  box-shadow: inset 2px 0 var(--project-ink);
+}
+.backlog-project-label {
+  display: inline-block;
+  margin-right: 1px;
+  color: var(--project-ink);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  font-weight: 700;
+  font-size: 10px;
+}
+.backlog-count { color: var(--text-muted, #9fafc6); font-size: 12px; }
+.backlog-person { color: var(--text-muted, #8faec8); font-size: 12px; overflow-wrap: anywhere; }
+.backlog-scenarios { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+html[data-theme] .backlog-scenarios .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  padding-block: 2px;
+}
+.backlog-meta { line-height: 18px; }
+.backlog-name .backlog-title { display: block; font-size: 13px; font-weight: 500; line-height: 1.42; }
+.backlog-project .backlog-name .backlog-title { font-weight: 650; font-size: 14px; }
+.backlog-expandable > td { cursor: pointer; }
+.backlog-expandable > td > :not(.backlog-arrow):not(button):not(a) { cursor: auto; }
+.backlog-tree .backlog-kind { font-size: 12px; }
+.backlog-tree .backlog-kind:not(:hover) { color: var(--text-muted, #a4b7d1); }
+html[data-theme="aurora"][data-mode] .ant-tabs .ant-input-affix-wrapper.backlog-search > input.ant-input { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+.backlog-tree .backlog-hours { font-variant-numeric: tabular-nums; }
+.backlog-tree .brc-cell {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-content: center;
+  align-items: baseline;
+  padding: 5px 4px !important;
+  line-height: 14px;
+  box-sizing: border-box;
+  min-height: 46px;
+  background: color-mix(in srgb, var(--brc-color) 10%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--brc-color) 23%, transparent) !important;
+}
+.backlog-tree .brc-cell .brc-label {
+  grid-area: 2 / 1;
+  margin: 0 !important;
+  font-weight: 600 !important;
+  color: color-mix(in srgb, var(--brc-color) 65%, white) !important;
+}
+html[data-mode="light"] .backlog-tree .brc-cell .brc-label {
+  color: color-mix(in srgb, var(--brc-color) 58%, black) !important;
+}
+.backlog-tree .brc-cell div:nth-of-type(2) { grid-area: 1 / 1 / 2 / 3; margin-bottom: 4px !important; }
+.backlog-tree .brc-cell div:nth-of-type(2) span { color: var(--text, #e5edfc) !important; }
+.backlog-tree .brc-cell div:nth-of-type(2) span:first-child { font-size: 14px !important; font-weight: 650 !important; }
+.backlog-tree .brc-cell div:last-child { grid-area: 2 / 2; color: var(--text-muted, #adbed4) !important; opacity: 1 !important; }
+.backlog-tree .brc-empty { background: transparent !important; border-color: transparent !important; }
+.backlog-tree .brc-empty div:last-child { display: none; }
+.backlog-tree .brc-empty .brc-label { grid-column: 1 / 3; }
+.backlog-tree .brc-empty div:nth-of-type(2) span { color: var(--text-muted, #94a8c0) !important; }
+/* ---------- Приоритет: узкая колонка, число по центру ---------- */
+html[data-theme] .ant-table-cell.backlog-priority {
+  padding-inline: 8px !important;
+  text-align: center !important;
+}
+html[data-theme] .backlog-priority .ant-input-number { width: 44px !important; }
+html[data-theme] .backlog-priority .ant-input-number-input {
+  text-align: center !important;
+  padding-inline: 0 !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Название: стрелка и текст в одной строке ---------- */
+.backlog-name-wrap { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.backlog-name-wrap > .ant-space { min-width: 0; flex: 1; }
+.backlog-arrow, .backlog-arrow-gap { flex: none; width: 24px; height: 24px; }
+.backlog-arrow {
+  display: grid;
+  place-items: center;
+  margin-top: -1px;
+  padding: 0;
+  font-size: 11px;
+  color: var(--project-ink);
+  background: color-mix(in srgb, var(--project-ink) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--project-ink) 28%, transparent);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.backlog-arrow:hover { background: color-mix(in srgb, var(--project-ink) 24%, transparent); }
+.backlog-arrow .anticon { transition: transform .15s; }
+
+/* Названия не длиннее двух строк, полное — в подсказке браузера не нужно: колонка широкая. */
+.backlog-name .backlog-title {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ---------- Проект: заголовок группы ---------- */
+html[data-theme] .ant-table-tbody > tr.backlog-project > td.ant-table-cell {
+  padding-block: 12px !important;
+  border-top: 1px solid color-mix(in srgb, var(--project-ink) 30%, transparent);
+}
+.backlog-project > td:first-child { box-shadow: inset 3px 0 var(--project-ink); }
+.backlog-project-label {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--project-ink) 16%, transparent);
+}
+
+/* ---------- Этап: отступ под стрелку проекта и линия дерева ---------- */
+html[data-theme] .ant-table-tbody > tr.ant-table-row-level-1 > td.ant-table-cell { padding-block: 10px !important; }
+.backlog-tree.ant-table-row-level-1 > td.backlog-name {
+  padding-inline-start: 50px !important;
+}
+.backlog-tree.ant-table-row-level-1 > td.backlog-name::before,
+.backlog-tree.ant-table-row-level-1 > td.backlog-name::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  top: 0;
+  height: 22px;
+  width: 14px;
+  border-left: 1px solid var(--branch);
+  border-bottom: 1px solid var(--branch);
+  border-bottom-left-radius: 6px;
+  pointer-events: none;
+}
+.backlog-tree.ant-table-row-level-1 > td.backlog-name::after { display: none; }
+.backlog-tree.ant-table-row-level-1:has(+ .ant-table-row-level-1) > td.backlog-name::after {
+  display: block;
+  height: auto;
+  bottom: 0;
+  border-bottom: none;
+  border-radius: 0;
+}
+.backlog-row-off-plan > td.backlog-hours > *,
+.backlog-row-off-plan > td.backlog-in-plan-cell .ant-switch:not(:hover) { opacity: .63; }
+html[data-theme] .ant-table-thead > tr > th.backlog-priority { white-space: nowrap; }
+html[data-theme] .backlog-priority .ant-input-number-actions { display: none !important; }

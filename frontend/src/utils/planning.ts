@@ -1,6 +1,37 @@
 import type { AllocationResponse } from '../types/api';
 import { effectiveEstimate } from './allocationEstimates';
 
+/** Нужная роль без сотрудников тоже должна быть видна с доступными 0 ч. */
+export function rolesWithDemand(roles: string[], demand: Record<string, number>) {
+  return [...new Set([...roles, ...Object.keys(demand).filter(role => demand[role] > 0)])];
+}
+
+/** Утверждённые этапы одной секции — один проект в таблице и счётчиках. Часы считаются по исходным строкам. */
+export function scenarioRows(
+  items: AllocationResponse[],
+  stages: ReadonlyMap<string, { parent: string; parent_title: string }>,
+) {
+  type Row = {
+    key: string;
+    project?: { key: string; title: string };
+    included: boolean;
+    items: AllocationResponse[];
+  };
+  const rows = new Map<string, Row>();
+  for (const item of items) {
+    const stage = item.jira_key && !item.project_priority ? stages.get(item.jira_key) : undefined;
+    const key = stage?.parent ?? item.id;
+    let row = rows.get(key);
+    if (!row) {
+      row = { key, project: stage && { key: stage.parent, title: stage.parent_title }, included: false, items: [] };
+      rows.set(key, row);
+    }
+    row.items.push(item);
+    row.included ||= item.included;
+  }
+  return [...rows.values()];
+}
+
 /**
  * Возвращает дефицит по ролям: для ролей, где demand > avail, вернёт
  * положительное число часов недостачи. Роли без дефицита в результате
@@ -15,9 +46,9 @@ export function computeDeficitByRole(
   demand: Record<string, number>,
 ): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const role of Object.keys(available)) {
+  for (const role of Object.keys(demand)) {
     const used = demand[role] ?? 0;
-    const remaining = available[role] - used;
+    const remaining = (available[role] ?? 0) - used;
     if (remaining < 0) {
       out[role] = Math.round(-remaining);
     }
@@ -80,7 +111,7 @@ export function demandByEmployee(
     // ищем сотрудника по имени в команде сценария. Сопоставление толерантное:
     // сравниваем множества слов — порядок и лишние слова не мешают
     // («Копышков Николай» ↔ «Копышков Николай Сергеевич»).
-    if (!emp && alloc.assignee_display_name) {
+    if (!alloc.assignee_employee_id && alloc.assignee_display_name) {
       const tokens = (s: string) =>
         new Set(s.toLowerCase().split(/\s+/).filter((t) => t.length >= 3));
       const need = tokens(alloc.assignee_display_name);

@@ -6,7 +6,7 @@ commit делает вызывающий код.
 import calendar
 from datetime import date, datetime, timedelta
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.services import subgroup_shares as ss
 from app.services import team_membership as tm
@@ -33,6 +33,9 @@ from app.models import (
 )
 from app.services.allocation_estimates import effective_estimate_hours
 from app.services.capacity_service import QUARTER_MONTHS
+from app.services.project_people import people_for, team_sources
+from app.services.backlog_service import is_initiative_type
+from app.services.project_stages import project_period, team_priorities
 
 
 def _split_proportional(total: float, weights: list[float]) -> list[float]:
@@ -473,14 +476,14 @@ class SnapshotWriter:
         (allocation_id, backlog_item_id, sort_order, included_flag,
         involvement_coefficient).
 
-        assignee_role_at_approval резолвится одним батчевым запросом по всем
-        assignee_employee_id.
+        Для проекта сохраняем назначения именно этой команды на момент утверждения.
 
         Allocations с included_flag=False не попадают в snapshot.
         """
         rows = (
             self.db.query(ScenarioAllocation, BacklogItem)
             .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
+            .options(joinedload(BacklogItem.issue), joinedload(BacklogItem.assignee), joinedload(BacklogItem.developer))
             .filter(
                 ScenarioAllocation.scenario_id == scenario.id,
                 ScenarioAllocation.included_flag.is_(True),
@@ -490,22 +493,10 @@ class SnapshotWriter:
         if not rows:
             return
 
-        # Батчевый запрос ролей по всем assignee_employee_id
-        assignee_ids = {
-            bi.assignee_employee_id
-            for _, bi in rows
-            if bi.assignee_employee_id
-        }
-        role_by_employee_id: dict[str, str | None] = {}
-        if assignee_ids:
-            for emp in (
-                self.db.query(Employee)
-                .filter(Employee.id.in_(assignee_ids))
-                .all()
-            ):
-                role_by_employee_id[emp.id] = emp.role
-
+        sources = team_sources(self.db, scenario.team, [bi for _, bi in rows], period=project_period(scenario))
+        ranks = team_priorities(self.db, [bi.issue_id for _, bi in rows if bi.issue_id], scenario.team, project_period(scenario))
         for alloc, bi in rows:
+            people = people_for(bi, sources)
             self.db.add(
                 ScenarioAllocationSnapshot(
                     revision_id=revision.id,
@@ -517,11 +508,11 @@ class SnapshotWriter:
                     title=bi.title,
                     issue_id=bi.issue_id,
                     project_id=bi.project_id,
-                    customer=bi.customer,
+                    customer=people.customer,
                     cost_type=bi.cost_type,
                     impact=bi.impact,
                     risk=bi.risk,
-                    priority=bi.priority,
+                    priority=ranks.get(bi.issue_id, bi.priority),
                     estimate_analyst_hours=bi.estimate_analyst_hours,
                     estimate_dev_hours=bi.estimate_dev_hours,
                     estimate_qa_hours=bi.estimate_qa_hours,
@@ -531,11 +522,16 @@ class SnapshotWriter:
                     override_estimate_qa_hours=alloc.override_estimate_qa_hours,
                     override_estimate_opo_hours=alloc.override_estimate_opo_hours,
                     opo_analyst_ratio=bi.opo_analyst_ratio,
-                    assignee_employee_id=bi.assignee_employee_id,
-                    assignee_role_at_approval=role_by_employee_id.get(
-                        bi.assignee_employee_id
-                    ) if bi.assignee_employee_id else None,
-                    developer_employee_id=bi.developer_employee_id,
+                    assignee_employee_id=people.assignee_employee_id,
+                    assignee_role_at_approval=people.assignee_role,
+                    developer_employee_id=people.developer_employee_id,
+                    project_people={
+                        "assignee_display_name": people.assignee_display_name,
+                        "developer_display_name": people.developer_display_name,
+                        "assignee_manual": people.assignee_manual,
+                        "subgroup_id": people.subgroup_id,
+                        "people_source_key": people.people_source_key,
+                    } if bi.issue_id in ranks else None,
                 )
             )
 
@@ -611,7 +607,10 @@ class SnapshotWriter:
             and float(scenario.external_qa_hours or 0) > 0
         )
 
+        sources = team_sources(self.db, scenario.team, [bi for _, bi in allocs], period=project_period(scenario))
         for alloc, bi in allocs:
+            people = people_for(bi, sources)
+            project = bi.issue is not None and is_initiative_type(bi.issue.issue_type)
             # 1. Квартальные часы по ролям — через effective (override приоритетнее BI)
             eff = effective_estimate_hours(alloc)
             opo = eff["opo"]
@@ -619,20 +618,17 @@ class SnapshotWriter:
                 bi.opo_analyst_ratio if bi.opo_analyst_ratio is not None else 0.5
             )
             an_total = eff["analyst"] + opo * opo_an_ratio
-            rp_total = opo * (1 - opo_an_ratio)
-            dev_total = eff["dev"]
+            # В проектной оценке вторую долю ОПЭ ведёт разработчик, как в плане и Excel.
+            remainder = opo * (1 - opo_an_ratio)
+            rp_total = 0 if project else remainder
+            dev_total = eff["dev"] + (remainder if project else 0)
             qa_total = eff["qa"]
 
             # 2. Роль/сотрудник для аналитика
-            assignee_role = (
-                role_by_emp.get(bi.assignee_employee_id)
-                if bi.assignee_employee_id else None
-            )
-            an_role = "consultant" if assignee_role == "consultant" else "analyst"
-            an_emp_id = (
-                bi.assignee_employee_id
-                if assignee_role in {"analyst", "consultant"} else None
-            )
+            assignee_role = people.assignee_role if project else role_by_emp.get(people.assignee_employee_id)
+            allowed = {"analyst", "consultant", "RP", "project_manager"} if project else {"analyst", "consultant"}
+            an_role = assignee_role if assignee_role in allowed else "analyst"
+            an_emp_id = people.assignee_employee_id if assignee_role in allowed else None
 
             # 3. Сплит по месяцам — закрытия `_split_emp`/`_split_pool`
             #    определены выше, чтобы не пересоздаваться на каждой allocation.
@@ -663,15 +659,17 @@ class SnapshotWriter:
                         hours=h,
                     ))
 
-            # dev (pool, NULL employee)
+            # У проекта берём разработчика команды, без назначения — общий пул.
             if dev_total > 0:
-                for month, h in zip(months, _split_pool(dev_total, devs)):
+                dev_id = people.developer_employee_id if project else None
+                split = _split_emp(dev_total, dev_id) if dev_id else _split_pool(dev_total, devs)
+                for month, h in zip(months, split):
                     self.db.add(ScenarioAllocationBreakdownSnapshot(
                         revision_id=revision.id,
                         allocation_id=alloc.id,
                         month=month,
                         role="dev",
-                        employee_id=None,
+                        employee_id=dev_id,
                         is_external=False,
                         hours=h,
                     ))

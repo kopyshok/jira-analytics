@@ -1,19 +1,19 @@
 """Backlog items API endpoints.
 
-Пул задач-инициатив (категория «Инициативы и RFA»). Квартальной привязки
-у элементов нет — квартал выбирается в сценарии планирования.
+Карточки проектов не зависят от периода. Приоритет и участники относятся к кварталу команды.
 """
 
 import asyncio
 import json
 from contextlib import suppress
 from datetime import datetime
-from typing import Awaitable, Callable, List, Literal, Optional
+from typing import Annotated, Awaitable, Callable, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.connectors.jira_client import JiraClient, JiraClientError
@@ -33,17 +33,25 @@ from app.services.backlog_service import (
     TRACKED_CATEGORIES,
     BacklogService,
     apply_jira_assignee,
-    choose_assignee,
-    descendant_backlog_ids_of_included_ancestors,
     is_cancel_like,
     issue_is_multi_team,
+    initiative_filter,
+    stage_parent,
     mode_excluded_backlog_ids,
     mode_group_ids,
     multi_team_lock_enabled,
     parse_participating_teams,
 )
+from app.models.project_stage import TeamProjectPlanning
+from app.services.planning_candidates import (
+    active_items, begin_plan_change, completed_for_archive, project_available, team_choices, uncheck_projects,
+)
+from app.services.plan_common import approved_period
+from app.services.project_people import approved_projects, apply_people, people_for, project_for_edit, set_project_person, team_sources, validate_people
+from app.services.project_stages import _participates
 from app.services.category_resolver import CategoryResolver
 from app.services.event_bus import EventBroadcaster, get_event_bus
+from app.services.project_stages import EPICS, StageEdit, save_stage, stage_index, project_priorities, _initiative
 from app.services.hierarchy_rules import is_explicit_leaf, is_service_epic, load_rules
 from app.services.minor_changes import minor_changes_summary
 from app.services.multi_team_progress import RfaProgress, multi_team_progress, row_progress
@@ -95,8 +103,7 @@ class BacklogItemUpdate(BaseModel):
     duration_dev_days: Optional[float] = Field(default=None, ge=0)
     duration_qa_days: Optional[float] = Field(default=None, ge=0)
     duration_launch_days: Optional[float] = Field(default=None, ge=0)
-    # Аналитика на бэклоге правят только у идей без задачи Jira (у задачи он
-    # из Jira). Разработчик — в любой строке, только вручную.
+    customer: Optional[str] = Field(default=None, max_length=500)
     assignee_employee_id: Optional[str] = None
     developer_employee_id: Optional[str] = None
 
@@ -124,7 +131,18 @@ class EstimateCandidateSchema(BaseModel):
 InPlanRole = Literal["regular", "inert", "by_epics", "by_epics_locked"]
 
 
-class BacklogChildSchema(BaseModel):
+class StagePeople(BaseModel):
+    assignee_employee_id: Optional[str] = None
+    assignee_display_name: Optional[str] = None
+    developer_employee_id: Optional[str] = None
+    developer_display_name: Optional[str] = None
+    customer: Optional[str] = None
+    people_source_key: Optional[str] = None
+
+
+class BacklogChildSchema(StagePeople):
+    priority: Optional[int] = None
+    team: Optional[str] = None
     id: str              # backlog_item.id (нужен для PATCH /included)
     issue_id: str
     key: str
@@ -156,16 +174,24 @@ class BacklogChildSchema(BaseModel):
     multi_team_progress: Optional[MultiTeamProgressOut] = None
 
 
-class ParentContextSchema(BaseModel):
+class ParentContextSchema(StagePeople):
     """Родительская задача, которой нет в текущем списке — только для контекста."""
 
     key: str
     title: str
+    project_included: Optional[bool] = None
+    subgroup_id: Optional[str] = None
     team: Optional[str] = None
     is_multi_team: bool = False
 
 
+    project_priorities: Optional[dict[str, Optional[int]]] = None
+
+
 class BacklogItemResponse(BaseModel):
+    project_included: Optional[bool] = None
+    people_source_key: Optional[str] = None
+    project_priorities: Optional[dict[str, Optional[int]]] = None
     id: str
     title: str
     project_id: Optional[str] = None
@@ -423,16 +449,36 @@ def _in_plan_roles(
     return {it.id: role(it.id) for it in items}
 
 
-def _item_response(db: Session, item: BacklogItem) -> BacklogItemResponse:
+def _backlog_period(year: int | None, quarter: int | None) -> tuple[int, int]:
+    if year is None and quarter is None:
+        return current_quarter()
+    if year is None or quarter is None:
+        raise HTTPException(422, "Выберите год и квартал")
+    return year, quarter
+
+
+def _item_response(
+    db: Session, item: BacklogItem, team: str | None = None, period: tuple[int, int] | None = None,
+) -> BacklogItemResponse:
     """Ответ по одному элементу: утверждённые сценарии, блокировка и роль «В план»."""
     lock_enabled = multi_team_lock_enabled(db)
     locked_ids = _include_locked_ids([item], lock_enabled)
-    return _to_response(
+    response = _to_response(
         item,
         _approved_scenarios_for(db, item.id),
         include_locked=item.id in locked_ids,
         in_plan_role=_in_plan_roles(db, [item], locked_ids, lock_enabled)[item.id],
     )
+    if item.issue and _initiative(item.issue):
+        team = team or item.issue.team
+        period = period or current_quarter()
+        response.project_priorities = project_priorities(db, [item.issue_id], [team] if team else [], period)[item.issue_id]
+        response.priority = response.project_priorities.get(team)
+        people = people_for(item, team_sources(db, team, [item], period=period))
+        for field in StagePeople.model_fields:
+            setattr(response, field, getattr(people, field))
+        response.subgroup_id = people.subgroup_id
+    return response
 
 
 def _to_response(
@@ -467,7 +513,7 @@ def _to_response(
         team=(issue.team if issue else item.team),
         issue_id=item.issue_id,
         jira_key=issue.key if issue else None,
-        priority=item.priority,
+        priority=None if issue and issue.issue_type in EPICS and issue.parent_id else item.priority,
         estimate_hours=item.estimate_hours,
         estimate_analyst_hours=item.estimate_analyst_hours,
         estimate_dev_hours=item.estimate_dev_hours,
@@ -573,13 +619,16 @@ def list_backlog_items(
     teams: Optional[str] = Query(None, description="Comma-separated team codes to filter by"),
     subgroups: Optional[str] = Query(None, description="Группы внутри команды CSV"),
     db: Session = Depends(get_db),
+    year: Annotated[int | None, Query(ge=2000, le=2099)] = None,
+    quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
 ):
     """Список бэклога с фильтром по виду.
 
-    - ``active`` (default): не архивные, статус не done.
+    - ``active``: кандидаты, включая готовые этапы открытых проектов.
     - ``archived``: ``archived_at IS NOT NULL`` или статус done.
     - ``in_work``: включены в утверждённый сценарий или статус в работе.
     """
+    period = _backlog_period(year, quarter)
     ParentIssue = aliased(Issue)
     query = (
         db.query(BacklogItem)
@@ -595,71 +644,20 @@ def list_backlog_items(
         query = query.filter(BacklogItem.project_id == project_id)
 
     teams_list = [t.strip() for t in (teams or "").split(",") if t.strip()]
-    if teams_list:
-        # Привязанные к Jira элементы фильтруем по команде задачи; ручные идеи
-        # (issue_id IS NULL) — по собственному полю team. Ручные идеи без команды
-        # (team IS NULL) показываем всегда, чтобы фильтр их не прятал.
-        query = query.filter(
-            or_(
-                Issue.team.in_(teams_list),
-                and_(
-                    BacklogItem.issue_id.is_(None),
-                    or_(
-                        BacklogItem.team.is_(None),
-                        BacklogItem.team.in_(teams_list),
-                    ),
-                ),
-            )
-        )
+    team = teams_list[0] if len(teams_list) == 1 else None
+    if teams_list and view != "quarterly":
+        by_team = or_(Issue.team.in_(teams_list),
+                      and_(BacklogItem.issue_id.is_(None), BacklogItem.team.in_(teams_list)))
+        if view == "archived":
+            by_team = or_(by_team, and_(initiative_filter(), Issue.participating_teams.isnot(None)))
+        query = query.filter(by_team)
 
     cancel_like = Issue.status.in_(list(CANCEL_STATUSES))
 
-    if view == "active":
-        quarterly_filter = or_(
-            func.coalesce(Issue.assigned_category, "") == QUARTERLY_TASKS_CATEGORY,
-            func.coalesce(Issue.category, "") == QUARTERLY_TASKS_CATEGORY,
-        )
-        in_work_ids = (
-            db.query(ScenarioAllocation.backlog_item_id)
-            .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
-            .filter(
-                PlanningScenario.status == "approved",
-                ScenarioAllocation.included_flag == True,
-            )
-            .distinct()
-            .scalar_subquery()
-        )
-        query = query.filter(
-            BacklogItem.archived_at.is_(None),
-            func.coalesce(Issue.status_category, "").notin_(["done"]),
-            or_(
-                BacklogItem.issue_id.is_(None),
-                ~quarterly_filter,
-            ),
-            BacklogItem.id.notin_(in_work_ids),
-            # Cancel-like статусы — в архив, не сюда
-            or_(
-                BacklogItem.issue_id.is_(None),
-                ~cancel_like,
-            ),
-        )
-    elif view == "archived":
-        # Архив:
-        # - явно отправленные в архив (archived_at)
-        # - cancel-like ("Отменено") — выкинуты из плана
-        # - done initiatives_rfa (выполненные инициативы из бэклога)
-        # Done quarterly_tasks остаются в Активных как часть плана.
-        query = query.filter(
-            or_(
-                BacklogItem.archived_at.isnot(None),
-                cancel_like,
-                and_(
-                    Issue.status_category == "done",
-                    func.coalesce(Issue.category, "") != QUARTERLY_TASKS_CATEGORY,
-                    func.coalesce(Issue.assigned_category, "") != QUARTERLY_TASKS_CATEGORY,
-                ),
-            ),
-        )
+    if view == "archived":
+        query = query.filter(or_(
+            BacklogItem.archived_at.isnot(None), cancel_like, completed_for_archive(ParentIssue),
+        ))
     elif view == "in_work":
         in_work_ids = (
             db.query(ScenarioAllocation.backlog_item_id)
@@ -684,38 +682,31 @@ def list_backlog_items(
             ),
         )
     elif view == "quarterly":
-        # Only root-level quarterly tasks — exclude children whose parent is also quarterly
-        not_quarterly_parent = or_(
-            Issue.parent_id.is_(None),
-            ParentIssue.id.is_(None),
-            and_(
-                func.coalesce(ParentIssue.assigned_category, "") != QUARTERLY_TASKS_CATEGORY,
-                func.coalesce(ParentIssue.category, "") != QUARTERLY_TASKS_CATEGORY,
-            ),
-        )
-        query = query.filter(
-            BacklogItem.archived_at.is_(None),
-            or_(
-                Issue.assigned_category == QUARTERLY_TASKS_CATEGORY,
-                Issue.category == QUARTERLY_TASKS_CATEGORY,
-            ),
-            not_quarterly_parent,
-            # Только cancel-like прячем (Отменено = выкинуто из плана).
-            # status_category='done' (Закрыт/Done) остаётся видимым —
-            # это выполненная по плану задача, утверждённая в сценарии.
-            or_(
-                BacklogItem.issue_id.is_(None),
-                ~cancel_like,
-            ),
-        )
+        # Утверждение относится к сценарию команды. В старых версиях в нём могли быть этапы.
+        from app.services.project_quarters import approved_hours
+        from app.services.allocation_estimates import effective_estimate_hours
+        plans = {s.id: s for s in approved_period(db, *period, teams_list)}
+        frozen = {s.id: approved_hours(db, s.id) for s in plans.values()}
+        people = {s.id: approved_projects(db, s.id, s.team) for s in plans.values()}
+        selected: dict[str, list[ScenarioRef]] = {}
+        hours: dict[str, dict[str, float]] = {}
+        for alloc in db.query(ScenarioAllocation).options(joinedload(ScenarioAllocation.backlog_item)).filter(
+            ScenarioAllocation.scenario_id.in_(list(plans)), ScenarioAllocation.included_flag.is_(True),
+        ):
+            plan = plans[alloc.scenario_id]
+            bid = alloc.backlog_item_id
+            selected.setdefault(bid, []).append(ScenarioRef(id=plan.id, name=plan.name))
+            snapshot = frozen[plan.id].get(bid)
+            values = snapshot if snapshot is not None else effective_estimate_hours(alloc)
+            total = hours.setdefault(bid, {})
+            for role, value in values.items():
+                total[role] = total.get(role, 0) + value
+        query = query.filter(BacklogItem.id.in_(list(selected)))
 
-    items = query.all()
-
-    if view == "active":
-        # Дети утверждённой инициативы уже в плане через неё — как и в
-        # кандидатах сценария, отдельной строкой в Бэклоге их не держим.
-        descendant_ids = descendant_backlog_ids_of_included_ancestors(db)
-        items = [i for i in items if i.id not in descendant_ids]
+    items = active_items(db, teams_list, project_id) if view == "active" else query.all()
+    if view == "archived" and teams_list:
+        items = [it for it in items if not it.issue or it.issue.team in teams_list or
+                 any(_participates(it.issue, name) for name in teams_list)]
 
     # Группа внутри команды: инициатива живёт на всю команду, поэтому решают
     # работы под ней. Инициатива без единой проставленной группы и ручная идея
@@ -752,15 +743,13 @@ def list_backlog_items(
     }
     # Родитель не в этом списке (чужая команда, архив) — служебный эпик идёт
     # корнем с контекстом родителя: он кандидат в сценарии своей команды.
-    items = [it for it in items if it.id in service_ids or not _item_is_leaf(it)]
+    if view != "quarterly":
+        items = [it for it in items if it.id in service_ids or not _item_is_leaf(it)]
 
-    items.sort(
-        key=lambda i: (
-            i.priority is None,
-            i.priority if i.priority is not None else 0,
-            i.title or "",
-        )
-    )
+    if view == "active":
+        items.sort(key=lambda i: (i.created_at, i.id))
+    else:
+        items.sort(key=lambda i: i.title or "")
 
     # Hierarchy: build issue_id → parent_id map и issue_id → BacklogItem map.
     issue_id_to_item: dict[str, BacklogItem] = {
@@ -779,7 +768,7 @@ def list_backlog_items(
     # Дочерние issue_id (те, чей parent тоже в backlog) — скрываем из flat-списка.
     child_issue_ids = {
         iid for iid, pid in parent_map.items()
-        if pid is not None and pid in backlog_issue_ids
+        if view != "quarterly" and pid is not None and pid in backlog_issue_ids
     }
 
     # Фильтруем: оставляем только корни (не дочки).
@@ -808,13 +797,14 @@ def list_backlog_items(
         if issue is None or not progress_by_rfa:
             return None
         return MultiTeamProgressOut.from_row(row_progress(
-            progress_by_rfa, issue_id=issue.id, parent_id=issue.parent_id, team=issue.team,
+            progress_by_rfa, issue_id=issue.id, parent_id=issue.parent_id,
+            team=team if team and _initiative(issue) else issue.team,
         ))
 
     # Строим Map: parent_issue_id → List[BacklogChildSchema].
     children_map: dict[str, list[BacklogChildSchema]] = {}
     for iid, pid in parent_map.items():
-        if pid is None or pid not in backlog_issue_ids:
+        if view == "quarterly" or pid is None or pid not in backlog_issue_ids:
             continue
         child_bi = issue_id_to_item[iid]
         child_issue = child_bi.issue
@@ -824,6 +814,8 @@ def list_backlog_items(
             issue_id=iid,
             key=child_issue.key if child_issue else iid,
             title=child_bi.title,
+            priority=None if child_issue and child_issue.issue_type in EPICS else child_bi.priority,
+            team=child_issue.team if child_issue else None,
             issue_type=child_issue.issue_type if child_issue else None,
             status=child_issue.status if child_issue else None,
             included_in_planning=child_bi.included_in_planning,
@@ -862,6 +854,23 @@ def list_backlog_items(
         for iid, pid in parent_map.items()
         if pid is not None and pid not in backlog_issue_ids and iid not in child_issue_ids
     }
+    ranks = project_priorities(db, backlog_issue_ids | outside_parent_ids, teams_list, period)
+    choices = team_choices(db, team)
+    external = {i.issue_id: i for i in db.query(BacklogItem).filter(
+        BacklogItem.issue_id.in_(outside_parent_ids & ranks.keys())
+    )} if outside_parent_ids else {}
+    sources = team_sources(db, team, [*items, *external.values()], period=period,
+                           contexts=outside_parent_ids & ranks.keys())
+
+    def fill_people(target, item):
+        people = people_for(item, sources)
+        for field in StagePeople.model_fields:
+            setattr(target, field, getattr(people, field))
+        if item.issue_id in ranks:
+            target.subgroup_id = people.subgroup_id
+            if team and team in ranks[item.issue_id] and item.archived_at is None:
+                target.project_included = project_available(item, choices, lock_enabled)
+
     parent_context_map: dict[str, ParentContextSchema] = {}
     if outside_parent_ids:
         for parent in (
@@ -872,17 +881,69 @@ def list_backlog_items(
                 title=parent.summary or parent.key,
                 team=parent.team,
                 is_multi_team=issue_is_multi_team(parent),
+                project_priorities=ranks.get(parent.id),
             )
+            if parent.id in external:
+                fill_people(parent_context_map[parent.id], external[parent.id])
+            elif sources.get(parent.id):
+                # У исторического этапа может не быть карточки инициативы в бэклоге.
+                source = sources[parent.id]
+                context = parent_context_map[parent.id]
+                fill_people(context, source)
+                context.people_source_key = source.issue.key
+                context.subgroup_id = source.issue.effective_subgroup_id
 
     def _parent_context(item: BacklogItem) -> Optional[ParentContextSchema]:
         if item.issue_id is None:
             return None
         parent_id = parent_map.get(item.issue_id)
-        return parent_context_map.get(parent_id) if parent_id else None
+        context = parent_context_map.get(parent_id) if parent_id else None
+        if context and context.project_priorities is not None and (
+            item.issue.issue_type not in EPICS or item.issue.team not in context.project_priorities
+        ):
+            return context.model_copy(update={"project_priorities": None})
+        return context
 
-    if view in ("in_work", "quarterly"):
+    def apply_priorities(rows):
+        _apply_backlog_subgroups(db, rows)
+        for row in rows:
+            if row.issue_id:
+                fill_people(row, issue_id_to_item[row.issue_id])
+            for child in row.children:
+                fill_people(child, issue_id_to_item[child.issue_id])
+            if row.issue_id in ranks:
+                values = ranks[row.issue_id]
+                row.project_priorities = values
+                row.include_locked = False
+                row.in_plan_role = "regular"
+                if row.project_included is not None:
+                    row.included_in_planning = row.project_included
+                if view == "active":
+                    team_estimates.rollup(row)
+                row.priority = next(iter(values.values())) if len(values) == 1 else None
+        return rows
+
+    if view == "quarterly":
+        label = f"{period[1]} кв. {period[0]}"
+        result = apply_priorities([
+            _to_response(i, selected[i.id], label, parent_context=_parent_context(i),
+                         multi_team_progress=_progress(i))
+            for i in visible_items
+        ])
+        for row in result:
+            for role, value in hours[row.id].items():
+                setattr(row, f"estimate_{role}_hours", value)
+            row.estimate_hours = sum(hours[row.id].values())
+            if len(row.approved_scenarios) == 1:
+                snapshot = people[row.approved_scenarios[0].id].get(row.id)
+                if snapshot:
+                    row.priority = snapshot.priority
+                    for field in StagePeople.model_fields:
+                        setattr(row, field, getattr(snapshot.people, field))
+        return result
+    if view == "in_work":
         labels = _quarter_labels_bulk(db, [i.id for i in visible_items])
-        return _apply_backlog_subgroups(db, [
+        return apply_priorities([
             _to_response(
                 i, _approved_scenarios_for(db, i.id), labels.get(i.id),
                 *_hierarchy_flags(i), _children_for(i),
@@ -896,7 +957,7 @@ def list_backlog_items(
         ])
     if view == "archived":
         labels = _quarter_labels_bulk(db, [i.id for i in visible_items])
-        return _apply_backlog_subgroups(db, [
+        return apply_priorities([
             _to_response(
                 i, None, labels.get(i.id), *_hierarchy_flags(i), _children_for(i),
                 multi_team_lock=lock_enabled, parent_context=_parent_context(i),
@@ -906,7 +967,7 @@ def list_backlog_items(
             )
             for i in visible_items
         ])
-    return _apply_backlog_subgroups(db, [
+    return apply_priorities([
         _to_response(
             i, None, None, *_hierarchy_flags(i), _children_for(i),
             multi_team_lock=lock_enabled, parent_context=_parent_context(i),
@@ -1056,7 +1117,7 @@ async def _perform_refresh(
                 # берём из строки задачи: синк уже заменил учётку слитой карточки.
                 apply_jira_assignee(item, issue_row.assignee_account_id, emp_by_account)
                 # Заказчик
-                if customer_field_id:
+                if customer_field_id and not item.customer_manual:
                     raw = (jira_issue.fields._extra or {}).get(customer_field_id)
                     item.customer = (
                         (raw.get("displayName") or raw.get("name"))
@@ -1113,7 +1174,7 @@ async def _perform_refresh(
         svc.sync_from_issue(issue)
         if was_present:
             updated += 1
-            if was_archived:
+            if was_archived and existing.archived_at is None:
                 restored += 1
         else:
             created += 1
@@ -1133,7 +1194,7 @@ async def _perform_refresh(
         if item.issue is None:
             continue
         resolved = resolver.resolve_for_issue(item.issue).category_code
-        if resolved in (BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY):
+        if resolved in TRACKED_CATEGORIES or stage_parent(item.issue):
             continue
         if item.archived_at is None:
             svc.sync_from_issue(item.issue)
@@ -1235,10 +1296,34 @@ async def refresh_from_jira_stream(
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
+from app.services import team_estimates
+router.include_router(team_estimates.router)
+
+
+@router.get("/stages")
+def list_project_stages(team: str = Query(min_length=1, max_length=200), db: Session = Depends(get_db)):
+    """Этапы, кандидаты и инициативы без эпика выбранной команды."""
+    return stage_index(db, team)
+
+
+@router.put("/stages/{key}")
+def set_project_stage(
+    key: str, data: StageEdit, db: Session = Depends(get_db),
+    event_bus: EventBroadcaster = Depends(get_event_bus),
+):
+    """Сохранить этапы внутри сервиса без записи в Jira."""
+    save_stage(db, key, data)
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["issues", "backlog", "planning", "projects"]})
+    return {"ok": True}
+
+
 @router.get("/{item_id}", response_model=BacklogItemResponse)
 def get_backlog_item(
     item_id: str,
     db: Session = Depends(get_db),
+    year: Annotated[int | None, Query(ge=2000, le=2099)] = None,
+    quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
+    team: str | None = None,
 ):
     """Получить один элемент бэклога по id."""
     item = (
@@ -1253,7 +1338,7 @@ def get_backlog_item(
     )
     if not item:
         raise HTTPException(status_code=404, detail="Backlog item not found")
-    return _item_response(db, item)
+    return _item_response(db, item, team, _backlog_period(year, quarter))
 
 
 @router.patch("/{item_id}", response_model=BacklogItemResponse)
@@ -1284,25 +1369,20 @@ def update_backlog_item(
         raise HTTPException(status_code=404, detail="Backlog item not found")
 
     patch = data.model_dump(exclude_unset=True)
+    if "priority" in patch and item.issue and (
+        _initiative(item.issue) or (item.issue.issue_type in EPICS and item.issue.parent_id)
+    ):
+        raise HTTPException(409, "Укажите приоритет в строке проекта для выбранной команды")
+    people_fields = {"assignee_employee_id", "developer_employee_id", "customer"}
+    if item.issue and _initiative(item.issue) and people_fields.intersection(patch):
+        raise HTTPException(409, "Укажите участников проекта для выбранной команды")
+    if item.issue and getattr(current_user, "role", None) == "manager" and item.issue.team != current_user.default_team:
+        raise HTTPException(403, "Изменять можно только задачи своей команды")
     if not patch:
         return _item_response(db, item)
 
-    for key in ("assignee_employee_id", "developer_employee_id"):
-        eid = patch.get(key)
-        if eid is not None and not db.get(Employee, eid):
-            raise HTTPException(status_code=404, detail="Employee not found")
-    # Один человек не может быть и аналитиком, и разработчиком строки.
-    # Проверяем, только когда правят кого-то из них: обновление из Jira могло
-    # сделать исполнителя разработчиком — правка приоритета или часов не должна
-    # на этом падать.
-    if {"assignee_employee_id", "developer_employee_id"} & patch.keys():
-        assignee = patch.get("assignee_employee_id", item.assignee_employee_id)
-        developer = patch.get("developer_employee_id", item.developer_employee_id)
-        if assignee and assignee == developer:
-            raise HTTPException(
-                status_code=422,
-                detail="Один сотрудник не может быть и аналитиком, и разработчиком",
-            )
+    if people_fields.intersection(patch):
+        validate_people(db, item, patch)
 
     role_hours = {
         role: patch.pop(f"estimate_{role}_hours")
@@ -1322,15 +1402,17 @@ def update_backlog_item(
         entities = ["issues", "backlog"]
     else:
         entities = ["backlog"]
-    if "assignee_employee_id" in patch:
-        # Выбор на бэклоге — ручной, как и в сценарии (см. choose_assignee).
-        eid = patch.pop("assignee_employee_id")
-        choose_assignee(item, db.get(Employee, eid) if eid else None)
+    if people_fields.intersection(data.model_fields_set):
+        apply_people(db, item, {name: patch.pop(name) for name in people_fields if name in patch})
+        entities.extend(["planning", "resource_planning"])
     for key, value in patch.items():
         setattr(item, key, value)
     for role, value in role_hours.items():
         setattr(item, f"estimate_{role}_hours", value)
-    _recompute_total(item)
+    if "priority" in patch:
+        entities.append("projects")
+    if any(key.startswith("estimate_") for key in patch) or role_hours:
+        _recompute_total(item)
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": entities})
     db.refresh(item)
@@ -1490,6 +1572,8 @@ def unlink_jira(
     if item is None:
         raise HTTPException(status_code=404, detail="Backlog item not found")
 
+    if item.issue is not None:
+        item.team = item.issue.team
     item.issue_id = None
     db.commit()
     db.refresh(item)
@@ -1504,8 +1588,7 @@ def archive_backlog_item(
 ):
     """Архивировать инициативу — скрыть из активного бэклога.
 
-    422, если элемент в ≥1 утверждённом сценарии. Идемпотентно: повторный
-    вызов не меняет ``archived_at``.
+    Прошлые утверждения сохраняем. Участие в актуальном плане защищаем.
     """
     item = (
         db.query(BacklogItem)
@@ -1520,7 +1603,25 @@ def archive_backlog_item(
     if item is None:
         raise HTTPException(status_code=404, detail="Backlog item not found")
 
-    if item.archived_at is None:
+    if item.archived_at is None and item.issue and _initiative(item.issue):
+        # Утверждение прошлого квартала не блокирует архив. Защищаем также старые этапы.
+        from app.services.project_stages import project_period
+        begin_plan_change(db)
+        db.query(Issue).filter_by(id=item.issue_id).with_for_update().one()
+        plans = (db.query(PlanningScenario)
+                 .join(ScenarioAllocation, ScenarioAllocation.scenario_id == PlanningScenario.id)
+                 .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
+                 .join(Issue, Issue.id == BacklogItem.issue_id)
+                 .filter(ScenarioAllocation.included_flag.is_(True),
+                         or_(Issue.id == item.issue_id, and_(Issue.parent_id == item.issue_id,
+                                                            Issue.issue_type.in_(EPICS)))))
+        if any(s.status == "draft" or (project_period(s) or current_quarter()) >= current_quarter()
+               for s in plans):
+            raise HTTPException(409, "Проект выбран в черновике или включён в текущий либо будущий план")
+        item.archived_at = datetime.utcnow()
+        db.commit()
+        event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning", "projects"]})
+    elif item.archived_at is None:
         blocking = (
             db.query(PlanningScenario)
             .join(ScenarioAllocation, ScenarioAllocation.scenario_id == PlanningScenario.id)
@@ -1573,6 +1674,104 @@ class IncludedRequest(BaseModel):
     included: bool
 
 
+class ProjectPeriodRequest(BaseModel):
+    team: str = Field(min_length=1, max_length=200)
+    year: int = Field(ge=2000, le=2099, strict=True)
+    quarter: int = Field(ge=1, le=4, strict=True)
+
+
+class ProjectPersonRequest(ProjectPeriodRequest):
+    field: Literal["assignee_employee_id", "developer_employee_id", "customer"]
+    value: str | None = Field(max_length=500)
+    previous: str | None
+
+
+@router.patch("/projects/{key}/people")
+def update_project_person(
+    key: str, payload: ProjectPersonRequest, db: Session = Depends(get_db),
+    event_bus: EventBroadcaster = Depends(get_event_bus), current_user=Depends(get_current_user),
+):
+    """Назначение в проекте выбранной команды, в том числе до появления этапов."""
+    if current_user.role == "manager" and current_user.default_team != payload.team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
+    begin_plan_change(db)
+    project = db.query(Issue).filter_by(key=key).populate_existing().with_for_update().one_or_none()
+    if not project or not db.query(BacklogItem.id).filter_by(issue_id=project.id, archived_at=None).first():
+        raise HTTPException(409, "Проект недоступен в бэклоге")
+    set_project_person(db, project, payload.team, (payload.year, payload.quarter),
+                       payload.field, payload.value, payload.previous)
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning", "resource_planning"]})
+    return {"ok": True}
+
+
+class ProjectPriorityRequest(ProjectPeriodRequest):
+    priority: int | None = Field(ge=1, le=10, strict=True)
+    previous: int | None
+
+
+@router.patch("/projects/{key}/priority")
+def set_project_priority(
+    key: str, payload: ProjectPriorityRequest, db: Session = Depends(get_db),
+    event_bus: EventBroadcaster = Depends(get_event_bus), current_user=Depends(get_current_user),
+):
+    """Приоритет проекта команды на квартал. Участие в плане и очередь черновика не меняем."""
+    team = payload.team
+    if current_user.role == "manager" and current_user.default_team != team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
+    begin_plan_change(db)
+    project = db.query(Issue).filter_by(key=key).populate_existing().with_for_update().one_or_none()
+    setting = project_for_edit(db, project, team, (payload.year, payload.quarter))
+    if setting.priority != payload.previous:
+        raise HTTPException(409, "Приоритет уже изменён. Проверьте новое значение")
+    setting.priority = payload.priority
+    db.add(setting)
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": [
+        "backlog", "planning", "projects", "resource_planning",
+    ]})
+    return {"priority": payload.priority}
+
+
+class ProjectIncludedRequest(IncludedRequest):
+    team: str = Field(min_length=1, max_length=200)
+
+
+@router.patch("/projects/{key}/included")
+def set_project_included(
+    key: str, payload: ProjectIncludedRequest, db: Session = Depends(get_db),
+    event_bus: EventBroadcaster = Depends(get_event_bus), current_user=Depends(get_current_user),
+):
+    """Вернуть в подбор или снять отметки только в черновиках этой команды."""
+    team = payload.team
+    if current_user.role.value == "manager" and current_user.default_team != team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
+    begin_plan_change(db)
+    drafts = db.query(PlanningScenario).filter_by(
+        status="draft", team=team).order_by(PlanningScenario.id).with_for_update().all()
+    project = db.query(Issue).filter_by(key=key).with_for_update().one_or_none()
+    if not project or not _initiative(project) or not _participates(project, team):
+        raise HTTPException(409, "Команда не участвует в проекте")
+    item = db.query(BacklogItem).filter_by(issue_id=project.id, archived_at=None).one_or_none()
+    if not item:
+        raise HTTPException(409, "Проект недоступен в бэклоге")
+    choice = db.get(TeamProjectPlanning, (team, project.id))
+    if choice is None:
+        choice = TeamProjectPlanning(team=team, project_id=project.id)
+        db.add(choice)
+    choice.included = payload.included
+    try:
+        if not payload.included:
+            for draft in drafts:
+                uncheck_projects(db, draft, {project.id})
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Другой сотрудник изменил участие команды. Обновите список")
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning", "resource_planning"]})
+    return {"included": payload.included}
+
+
 def _reconcile_mode(db: Session, item_id: str) -> None:
     """Синхронизировать draft-allocations элемента с режимом и галочкой «В план».
 
@@ -1609,6 +1808,8 @@ def set_planning_mode(
         bi = db.query(BacklogItem).filter_by(id=item_id).one_or_none()
         if bi is None:
             raise HTTPException(404, "BacklogItem not found")
+        if bi.issue and _initiative(bi.issue):
+            raise HTTPException(409, "Планирование проекта настраивается отдельно для каждой команды")
         if (
             payload.mode == "whole"
             and multi_team_lock_enabled(db)
@@ -1652,6 +1853,8 @@ def set_included(
         bi = db.query(BacklogItem).filter_by(id=item_id).one_or_none()
         if bi is None:
             raise HTTPException(404, "BacklogItem not found")
+        if bi.issue and _initiative(bi.issue):
+            raise HTTPException(409, "Выберите команду и измените участие проекта в её бэклоге")
         if payload.included and bi.id in _include_locked_ids([bi], multi_team_lock_enabled(db)):
             raise HTTPException(
                 409,
@@ -1696,7 +1899,7 @@ def restore_backlog_item(
         raise HTTPException(status_code=404, detail="Backlog item not found")
 
     if item.archived_at is not None:
-        if item.issue is not None and item.issue.category not in TRACKED_CATEGORIES:
+        if item.issue is not None and item.issue.category not in TRACKED_CATEGORIES and not stage_parent(item.issue):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -1704,11 +1907,11 @@ def restore_backlog_item(
                     "в Jira на вкладке «Категории задач»."
                 ),
             )
-        if item.issue is not None and is_cancel_like(item.issue):
+        if item.issue is not None and (is_cancel_like(item.issue) or item.issue.status_category == "done"):
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "В Jira задача в статусе отмены/отклонения — сначала "
+                    "В Jira задача завершена или отменена — сначала "
                     "переведите её в активный статус."
                 ),
             )
@@ -1717,3 +1920,23 @@ def restore_backlog_item(
         event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog"]})
         db.refresh(item)
     return _item_response(db, item)
+
+@router.get("/preview/facts")
+def preview_facts(team: str, year: int = Query(ge=2000, le=2098), quarter: int = Query(ge=1,le=4), db: Session = Depends(get_db)):
+    from datetime import date,timedelta
+    from app.services.plan_common import subtree_ids,chunked
+    from app.services.team_membership import member_intervals,day_in_intervals
+    from app.models import Worklog,Issue
+    start=date(year,3*quarter-2,1)
+    end=date(year+quarter//4,quarter%4*3+1,1)
+    periods=member_intervals(db,[team],start,end-timedelta(days=1))
+    keys=dict(db.query(Issue.id,Issue.key).filter(Issue.team==team,Issue.issue_type.in_(EPICS)).all())
+    from app.services.stage_rules import project_only
+    trees=project_only(db,subtree_ids(db,list(keys)))
+    owners={child:keys[root] for root,children in trees.items() for child in children}
+    result={}
+    for ids in chunked(list(owners)):
+        for iid,emp,when,hours in db.query(Worklog.issue_id,Worklog.employee_id,Worklog.started_at,Worklog.hours).filter(Worklog.issue_id.in_(ids),Worklog.started_at>=start,Worklog.started_at<end):
+            amounts=result.setdefault(owners[iid],[0,0])
+            amounts[0 if day_in_intervals(when.date(),periods.get(emp,[])) else 1]+=hours or 0
+    return result

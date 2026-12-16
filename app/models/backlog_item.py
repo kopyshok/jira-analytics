@@ -109,6 +109,7 @@ class BacklogItem(Base, TimestampMixin):
         index=True,
     )
     customer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    customer_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     cost_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
     # Команда для ручных идей (issue_id IS NULL). У привязанных к Jira элементов

@@ -12,6 +12,9 @@ import {
   archiveBacklogItem,
   restoreBacklogItem,
   setBacklogIncluded,
+  setProjectIncluded,
+  setProjectPriority,
+  setProjectPerson,
   getMinorChangesSummary,
 } from '../api/backlog';
 import { getProjects } from '../api/projects';
@@ -29,13 +32,15 @@ export const useProjects = () =>
   useQuery({ queryKey: ['projects'], queryFn: getProjects });
 
 export const useBacklogItems = (
-  view: BacklogView = 'active',
+  view: BacklogView,
+  year: number,
+  quarter: number,
   teams?: string,
   subgroups?: string,
 ) =>
   useQuery({
-    queryKey: ['backlog', view, teams, subgroups],
-    queryFn: () => getBacklogItems(view, undefined, teams, subgroups),
+    queryKey: ['backlog', view, teams, subgroups, year, quarter],
+    queryFn: () => getBacklogItems(view, year, quarter, undefined, teams, subgroups),
   });
 
 function invalidateAllBacklog(qc: ReturnType<typeof useQueryClient>) {
@@ -55,7 +60,16 @@ export const useUpdateBacklogItem = () => {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: Parameters<typeof updateBacklogItem>[1] }) =>
       updateBacklogItem(id, data),
-    onSuccess: () => invalidateAllBacklog(qc),
+    onSuccess: (_, {data}) => {
+      invalidateAllBacklog(qc);
+      if ('priority' in data || 'customer' in data || 'assignee_employee_id' in data || 'developer_employee_id' in data) {
+        void qc.invalidateQueries({queryKey:['planning','allocations']});
+        void qc.invalidateQueries({queryKey:['resource-plans']});
+      }
+      if ('priority' in data) {
+        void qc.invalidateQueries({queryKey:['projects-portfolio']});
+      }
+    },
   });
 };
 
@@ -124,6 +138,48 @@ export const useRestoreBacklogItem = () => {
 };
 
 const SET_INCLUDED_KEY = ['backlog', 'set-included'];
+
+export const useSetProjectPerson = (onError: (e: Error) => void) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: setProjectPerson,
+    onError,
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['backlog'] }),
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] }),
+      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
+      qc.invalidateQueries({ queryKey: ['gantt'] }),
+    ]),
+  });
+};
+
+export const useSetProjectPriority = (onError: (e: Error) => void) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: setProjectPriority,
+    onError,
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['backlog'] }),
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] }),
+      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
+      qc.invalidateQueries({ queryKey: ['projects-portfolio'] }),
+      qc.invalidateQueries({ queryKey: ['gantt'] }),
+    ]),
+  });
+};
+
+export const useSetProjectIncluded = (onError?: (e: Error) => void) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: setProjectIncluded,
+    onError,
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['backlog'] }),
+      qc.invalidateQueries({ queryKey: ['planning'] }),
+      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
+    ]),
+  });
+};
 
 /** Галочка «В план»: выключенная задача не попадает в сценарии.
  *  `onError` — на весь хук: колбэк из `mutate` при нескольких строках

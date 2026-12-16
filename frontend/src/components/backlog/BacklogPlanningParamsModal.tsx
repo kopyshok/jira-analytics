@@ -1,190 +1,60 @@
-import { useEffect, useMemo, useState } from 'react';
-import { App, Button, Col, Divider, InputNumber, Modal, Radio, Row, Space, Tag, Typography } from 'antd';
+import { useMemo, useState } from 'react';
+import { Alert, App, Button, Col, Divider, InputNumber, Modal, Row, Space, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSetBacklogIncluded, useUpdateBacklogItem } from '../../hooks/useBacklog';
+import { useQuery } from '@tanstack/react-query';
+import { useUpdateBacklogItem } from '../../hooks/useBacklog';
 import { useHoursBreakdown } from '../../hooks/useHoursBreakdown';
 import { useGlobalPeriod } from '../../hooks/useGlobalPeriod';
 import { api } from '../../api/client';
 import HoursBreakdownTable from '../hours/HoursBreakdownTable';
-import InPlanSwitch from './InPlanSwitch';
-import { inPlanHint, inPlanRole } from '../../utils/inPlan';
 import PlanConflictBanner from '../hours/PlanConflictBanner';
 import PlanEditDrawer from '../hours/PlanEditDrawer';
 import type { BacklogItemResponse } from '../../types/api';
-import { useOpoCutoff } from '../../hooks/useOpoCutoff';
 
 interface Props {
-  open: boolean;
-  item: BacklogItemResponse | null;
+  item: BacklogItemResponse;
+  isProject: boolean;
+  isStage: boolean;
+  readOnly: boolean;
   onClose: () => void;
 }
 
-type PhaseKey = 'analyst' | 'dev' | 'qa' | 'launch';
+// В расчёте календаря тестирование и ОПЭ используют часы и вовлечённость.
+const phases = { analyst: 'Анализ', dev: 'Разработка' };
+type Phase = keyof typeof phases;
+type Parameter = `duration_${Phase}_days` | `parallel_count_${Phase}`;
 
-const PHASE_LABELS: Record<PhaseKey, string> = {
-  analyst: 'Анализ',
-  dev: 'Разработка',
-  qa: 'Тестирование (QA)',
-  launch: 'ОПЭ',
-};
-
-interface FieldValue {
-  effective: number | null;
-  jira: number | null;
-}
-
-interface FormState {
-  duration: Record<PhaseKey, FieldValue>;
-  parallel: Record<Exclude<PhaseKey, 'launch'>, FieldValue>;
-}
-
-function buildState(item: BacklogItemResponse | null): FormState {
-  const i = item;
-  return {
-    duration: {
-      analyst: { effective: i?.duration_analyst_days ?? null, jira: i?.duration_analyst_days_jira ?? null },
-      dev: { effective: i?.duration_dev_days ?? null, jira: i?.duration_dev_days_jira ?? null },
-      qa: { effective: i?.duration_qa_days ?? null, jira: i?.duration_qa_days_jira ?? null },
-      launch: { effective: i?.duration_launch_days ?? null, jira: i?.duration_launch_days_jira ?? null },
-    },
-    parallel: {
-      analyst: { effective: i?.parallel_count_analyst ?? null, jira: null },
-      dev: { effective: i?.parallel_count_dev ?? null, jira: null },
-      qa: { effective: i?.parallel_count_qa ?? null, jira: null },
-    },
-  };
-}
-
-function SourceBadge({ effective, jira }: FieldValue) {
-  if (effective === null && jira === null) return null;
-  if (effective === jira) return <Tag color="cyan" style={{ marginLeft: 6 }}>Jira</Tag>;
-  return <Tag color="gold" style={{ marginLeft: 6 }}>вручную</Tag>;
-}
-
-function PhaseRow({
-  phase, state, onChange,
-}: {
-  phase: PhaseKey;
-  state: FormState;
-  onChange: (next: FormState) => void;
-}) {
-  const dur = state.duration[phase];
-  const par = phase === 'launch' ? null : state.parallel[phase];
-
-  const setDur = (v: number | null) => onChange({
-    ...state,
-    duration: { ...state.duration, [phase]: { ...dur, effective: v } },
-  });
-  const setPar = (v: number | null) => {
-    if (phase === 'launch') return;
-    onChange({
-      ...state,
-      parallel: { ...state.parallel, [phase]: { ...par!, effective: v } },
-    });
-  };
-
-  const resetDur = () => setDur(dur.jira);
-
-  const labelStyle: React.CSSProperties = { width: 160, display: 'inline-block' };
-  return (
-    <div style={{ marginBottom: 16 }}>
-      <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 8 }}>
-        {PHASE_LABELS[phase]}
-      </Typography.Title>
-      <Space orientation="vertical" size={6} style={{ width: '100%' }}>
-        <Space style={{ width: '100%' }}>
-          <span style={labelStyle}>Длительность (дней)</span>
-          <InputNumber
-            value={dur.effective}
-            onChange={setDur}
-            min={0}
-            step={1}
-            style={{ width: 100 }}
-            placeholder={dur.jira != null ? String(dur.jira) : '—'}
-          />
-          <SourceBadge {...dur} />
-          {dur.jira !== null && dur.effective !== dur.jira && (
-            <Button size="small" icon={<ReloadOutlined />} onClick={resetDur}>
-              К Jira
-            </Button>
-          )}
-        </Space>
-        {par && (
-          <Space style={{ width: '100%' }}>
-            <span style={labelStyle}>Параллельность</span>
-            <InputNumber
-              value={par.effective}
-              onChange={setPar}
-              min={1}
-              max={5}
-              step={1}
-              style={{ width: 100 }}
-              placeholder="1"
-            />
-          </Space>
-        )}
-      </Space>
-    </div>
-  );
-}
-
-export default function BacklogPlanningParamsModal({ open, item, onClose }: Props) {
-  const { opoOffNow } = useOpoCutoff();
+export default function BacklogPlanningParamsModal({ item, isProject, isStage, readOnly, onClose }: Props) {
   const { notification } = App.useApp();
   const update = useUpdateBacklogItem();
-  const initial = useMemo(() => buildState(item), [item]);
-  const [state, setState] = useState<FormState>(initial);
+  const [changes, setChanges] = useState<Partial<Record<Parameter, number | null>>>({});
   const [editPlanOpen, setEditPlanOpen] = useState(false);
-  // Локальное (оптимистичное) состояние переключателя — Radio.Group контролируемый,
-  // а item-проп приходит снимком и не обновляется пока модалка открыта. Без этого
-  // выбор визуально «не нажимается» до перезагрузки списка.
-  const [mode, setMode] = useState<'whole' | 'by_epics'>('whole');
-  const [included, setIncluded] = useState(true);
-  const [seededItemId, setSeededItemId] = useState<string | undefined>(undefined);
-
-  const qc = useQueryClient();
   const { period } = useGlobalPeriod();
+  const issueId = item.issue_id;
+  const teams = Object.keys(item.project_priorities ?? {});
+  const team = teams.length === 1 ? teams[0] : undefined;
 
-  useEffect(() => {
-    setState(buildState(item));
-  }, [item]);
-
-  // Пересеять оптимистичное состояние переключателя при смене задачи
-  // (adjust-during-render — рекомендация React вместо setState внутри effect).
-  if (item?.id !== seededItemId) {
-    setSeededItemId(item?.id);
-    setMode((item?.planning_mode as 'whole' | 'by_epics') ?? 'whole');
-    setIncluded(item?.included_in_planning ?? true);
-  }
-
-  const issueId = item?.issue_id ?? null;
-  const hasChildren = !!item?.has_children_in_backlog;
-  const modeLocked = !!item?.planning_mode_locked;
-  const backlogItemId = item?.id ?? '';
-
-  // Проп item — снимок строки на момент открытия. Часы для правки плана берём
-  // из свежего запроса: после сохранения драуэр инвалидирует ['backlog'], и
-  // повторное открытие показывает уже новые значения, а не снимок.
-  const { data: freshItem } = useQuery({
-    queryKey: ['backlog', 'item', backlogItemId],
-    queryFn: () => api.get<BacklogItemResponse>(`/backlog/${backlogItemId}`),
-    enabled: open && !!backlogItemId,
+  // Вложенные строки не содержат параметров фаз, а в проекте могут быть часы команды.
+  const { data: freshItem, isLoading, isError } = useQuery({
+    queryKey: ['backlog', 'item', item.id, team, period.year, period.quarter],
+    queryFn: () => api.get<BacklogItemResponse>(`/backlog/${item.id}`, {
+      team, year: String(period.year), quarter: String(period.quarter),
+    }),
   });
   const planSrc = freshItem ?? item;
   // Стабильные объекты: драуэр переписывает форму при смене значений, и новый
   // литерал на каждой перерисовке стирал бы несохранённый ввод.
   const planJira = useMemo(() => ({
-    analyst: planSrc?.estimate_analyst_hours_jira ?? null,
-    dev: planSrc?.estimate_dev_hours_jira ?? null,
-    qa: planSrc?.estimate_qa_hours_jira ?? null,
-    opo: planSrc?.estimate_opo_hours_jira ?? null,
+    analyst: planSrc.estimate_analyst_hours_jira ?? null,
+    dev: planSrc.estimate_dev_hours_jira ?? null,
+    qa: planSrc.estimate_qa_hours_jira ?? null,
+    opo: planSrc.estimate_opo_hours_jira ?? null,
   }), [planSrc]);
   const planEffective = useMemo(() => ({
-    analyst: planSrc?.estimate_analyst_hours ?? null,
-    dev: planSrc?.estimate_dev_hours ?? null,
-    qa: planSrc?.estimate_qa_hours ?? null,
-    opo: planSrc?.estimate_opo_hours ?? null,
+    analyst: planSrc.estimate_analyst_hours ?? null,
+    dev: planSrc.estimate_dev_hours ?? null,
+    qa: planSrc.estimate_qa_hours ?? null,
+    opo: planSrc.estimate_opo_hours ?? null,
   }), [planSrc]);
 
   const { data: hoursData, isLoading: hoursLoading } = useHoursBreakdown(
@@ -193,63 +63,15 @@ export default function BacklogPlanningParamsModal({ open, item, onClose }: Prop
     period.quarter,
   );
 
-  // При ошибке возвращаем то, что было на экране до клика, а не снимок
-  // на момент открытия — он устаревает после первой удачной правки.
-  const modeMut = useMutation({
-    mutationFn: ({ next }: { next: 'whole' | 'by_epics'; prevMode: 'whole' | 'by_epics'; prevIncluded: boolean }) =>
-      api.patch(`/backlog/${backlogItemId}/planning-mode`, { mode: next }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['backlog'] });
-      void qc.invalidateQueries({ queryKey: ['planning'] });
-    },
-    onError: (e, { prevMode, prevIncluded }) => {
-      setMode(prevMode);
-      setIncluded(prevIncluded);
-      notification.error({ title: 'Не удалось сохранить', description: (e as Error).message || undefined });
-    },
-  });
-
-  const incMut = useSetBacklogIncluded();
-
-  const changeMode = (next: 'whole' | 'by_epics') => {
-    modeMut.mutate({ next, prevMode: mode, prevIncluded: included });
-    setMode(next);
-    setIncluded(next !== 'by_epics'); // совпадает с дефолтом на бэке
-  };
-
-  // Пока идёт сохранение, переключатель занят — второй клик невозможен,
-  // поэтому колбэк из mutate не потеряется.
-  const changeIncluded = (val: boolean) => {
-    const prev = included;
-    setIncluded(val);
-    incMut.mutate({ id: backlogItemId, included: val }, {
-      onError: (e) => {
-        setIncluded(prev);
-        notification.error({ title: 'Не удалось сохранить', description: e.message || undefined });
-      },
-    });
-  };
-
-  // Роль берём из свежего ответа сервера, а не из снимка строки. Режим меняют
-  // только у родителя с дочками в списке — до ответа сервера роль следует выбору.
-  const role = inPlanRole(planSrc ?? {}, hasChildren ? mode : undefined);
+  const setField = (key: Parameter, value: number | null) =>
+    setChanges(previous => ({ ...previous, [key]: value }));
 
   const handleSave = () => {
-    if (!item) return;
-    const patch: Record<string, number | null> = {};
-    const phases: PhaseKey[] = opoOffNow
-      ? ['analyst', 'dev', 'qa']
-      : ['analyst', 'dev', 'qa', 'launch'];
-    for (const ph of phases) {
-      if (state.duration[ph].effective !== initial.duration[ph].effective) {
-        patch[`duration_${ph}_days`] = state.duration[ph].effective;
-      }
-    }
-    for (const ph of ['analyst', 'dev', 'qa'] as const) {
-      if (state.parallel[ph].effective !== initial.parallel[ph].effective) {
-        patch[`parallel_count_${ph}`] = state.parallel[ph].effective;
-      }
-    }
+    if (!freshItem || readOnly || isStage) return;
+    const patch = Object.fromEntries(
+      (Object.keys(changes) as Parameter[]).filter(key => changes[key] !== freshItem[key])
+        .map(key => [key, changes[key]]),
+    );
     if (Object.keys(patch).length === 0) {
       onClose();
       return;
@@ -266,100 +88,107 @@ export default function BacklogPlanningParamsModal({ open, item, onClose }: Prop
     );
   };
 
+  const phaseFields = (phase: Phase) => {
+    const durationKey = `duration_${phase}_days` as const;
+    const parallelKey = `parallel_count_${phase}` as const;
+    const duration = durationKey in changes ? changes[durationKey] : freshItem?.[durationKey];
+    const parallel = parallelKey in changes ? changes[parallelKey] : freshItem?.[parallelKey];
+    const jira = freshItem?.[`duration_${phase}_days_jira`];
+    return (
+      <Col key={phase} xs={24} md={12}>
+        <Typography.Title level={5} style={{ marginTop: 0 }}>{phases[phase]}</Typography.Title>
+        <Space orientation="vertical" size={8}>
+          <Space wrap>
+            <span style={{ width: 150 }}>Длительность, дней</span>
+            <InputNumber aria-label={phases[phase] + ', дней'} disabled={readOnly}
+              value={duration} onChange={v => setField(durationKey, v)}
+              min={0} step={1} placeholder="Авто" style={{ width: 120 }} />
+            {duration != null && <Tag color={duration === jira ? 'cyan' : 'gold'}>
+              {duration === jira ? 'Jira' : 'Вручную'}
+            </Tag>}
+            {!readOnly && jira != null && duration !== jira && (
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => setField(durationKey, jira)}>
+                К Jira
+              </Button>
+            )}
+          </Space>
+          <Space wrap>
+            <span style={{ width: 150 }}>Параллельность</span>
+            <InputNumber aria-label={phases[phase] + ', параллельность'} disabled={readOnly}
+              value={parallel} onChange={v => setField(parallelKey, v)}
+              precision={0} min={1} max={5} placeholder="Из проекта" style={{ width: 120 }} />
+          </Space>
+        </Space>
+      </Col>
+    );
+  };
+
   return (
     <>
       <Modal
-        open={open}
+        open
         onCancel={onClose}
         onOk={handleSave}
         okText="Сохранить"
         cancelText="Отмена"
+        footer={readOnly || isStage ? <Button onClick={onClose}>Закрыть</Button> : undefined}
+        okButtonProps={{ disabled: !freshItem }}
         confirmLoading={update.isPending}
-        title={item ? `Параметры планирования — ${item.jira_key ?? ''} ${item.title}`.trim() : 'Параметры планирования'}
+        title={`Параметры планирования — ${item.jira_key ?? ''} ${item.title}`}
         width={900}
-        destroyOnHidden
+        loading={isLoading}
       >
-        <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-          Если поле в Jira пустое — заполни вручную. Ручная правка перетирает Jira-значение
-          только пока оно пустое; если Jira потом получит значение, оно его перезапишет.
-        </Typography.Paragraph>
-        <Space style={{ marginBottom: 8 }}>
-          <InPlanSwitch
-            role={role}
-            checked={included}
-            loading={incMut.isPending}
-            ariaLabel="В план"
-            onChange={changeIncluded}
-          />
-          <Typography.Text strong>В план</Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {inPlanHint(role, included)}
-          </Typography.Text>
-        </Space>
-        <Divider style={{ margin: '8px 0 16px' }} />
-        <Row gutter={24}>
-          <Col xs={24} md={12}>
-            <PhaseRow phase="analyst" state={state} onChange={setState} />
-            <PhaseRow phase="dev" state={state} onChange={setState} />
-          </Col>
-          <Col xs={24} md={12}>
-            <PhaseRow phase="qa" state={state} onChange={setState} />
-            {!opoOffNow && <PhaseRow phase="launch" state={state} onChange={setState} />}
-          </Col>
-        </Row>
+        {isError && <Alert type="error" title="Не удалось загрузить параметры задачи" />}
+        {isProject && (
+          <Typography.Paragraph>
+            Параметры проекта общие для всех команд. {readOnly
+              ? `Менять их может команда-владелец${item.team ? ' «' + item.team + '»' : ''}.`
+              : 'На подбор команды влияет переключатель «В план» в бэклоге.'}
+          </Typography.Paragraph>
+        )}
+        {isStage ? (
+          <Typography.Paragraph>
+            В сценарий входит весь проект. Длительность и параллельность задаются в его строке в бэклоге.
+          </Typography.Paragraph>
+        ) : freshItem && (
+          <>
+            <Typography.Paragraph type="secondary">
+              При расчёте ресурсного плана пустая длительность или ноль означают автоматический расчёт.
+              Пустая параллельность берётся из настроек проекта, по умолчанию 1.
+              {issueId && ' Если длительность заполнена в Jira, синхронизация заменит ручное значение.'}
+            </Typography.Paragraph>
+            <Row gutter={[24, 16]}>{phaseFields('analyst')}{phaseFields('dev')}</Row>
+          </>
+        )}
 
         {issueId && (
           <>
             <Divider style={{ margin: '20px 0 12px' }} />
             <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 12 }}>
-              Часы и иерархия
+              {isStage ? 'Часы этапа' : isProject ? 'Часы проекта по всем командам' : 'Часы задачи'}
             </Typography.Title>
-
-            <PlanConflictBanner issueId={issueId} />
-
-            {hasChildren && (
-              <Space orientation="vertical" style={{ width: '100%', marginBottom: 12 }}>
-                <Radio.Group
-                  value={modeLocked ? 'by_epics' : mode}
-                  onChange={(e) => changeMode(e.target.value as 'whole' | 'by_epics')}
-                  optionType="button"
-                  disabled={modeLocked}
-                >
-                  <Radio.Button value="whole">Инициатива целиком</Radio.Button>
-                  <Radio.Button value="by_epics">По эпикам</Radio.Button>
-                </Radio.Group>
-                {modeLocked && (
-                  <Typography.Text type="warning" style={{ fontSize: 12 }}>
-                    Над задачей работают несколько команд
-                    {item?.participating_teams?.length
-                      ? `: ${item.participating_teams.join(', ')}`
-                      : ''}
-                    . Такую инициативу планируют только по эпикам — каждая команда берёт свою часть.
-                  </Typography.Text>
-                )}
-              </Space>
+            {(isProject || isStage) && (
+              <Typography.Paragraph type="secondary">
+                Здесь показаны исходные часы. Для оценки работы своей команды на квартал откройте «Оценить» у проекта в сценарии.
+              </Typography.Paragraph>
             )}
-
+            {!readOnly && <PlanConflictBanner issueId={issueId} />}
             {hoursData && <HoursBreakdownTable data={hoursData} loading={hoursLoading} />}
-
-            {/* До прихода свежей строки не открываем: иначе её приход перепишет форму правки. */}
-            <Button
-              style={{ marginTop: 12 }}
-              disabled={!freshItem}
-              onClick={() => setEditPlanOpen(true)}
-            >
-              ✎ Редактировать план
-            </Button>
+            {!readOnly && (
+              <Button style={{ marginTop: 12 }} disabled={!freshItem} onClick={() => setEditPlanOpen(true)}>
+                Редактировать исходные часы
+              </Button>
+            )}
           </>
         )}
       </Modal>
 
-      {issueId && (
+      {issueId && !readOnly && (
         <PlanEditDrawer
           open={editPlanOpen}
           onClose={() => setEditPlanOpen(false)}
           issueId={issueId}
-          issueKey={item?.jira_key ?? item?.title ?? ''}
+          issueKey={item.jira_key ?? item.title}
           jiraValues={planJira}
           effectiveValues={planEffective}
         />

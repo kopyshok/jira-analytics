@@ -112,6 +112,7 @@ class ProjectDetailSchema(BaseModel):
     categories: List[CategoryBreakdownSchema]
     employees: List[EmployeeBreakdownSchema]
     top_issues: List[TopIssueSchema]
+    stages: List[dict] = []
     issue_hours_by_key: List[IssueHoursSchema] = []
     rating_quality: Optional[int] = None
     rating_speed: Optional[int] = None
@@ -157,6 +158,14 @@ class PlanChildSchema(BaseModel):
     hours: float
 
 
+class TeamHoursSchema(BaseModel):
+    team: str
+    status: str
+    scenario: Optional[str] = None
+    stages: List[str]
+    hours: float
+
+
 class ProjectPlanSchema(BaseModel):
     key: str
     work_types: List[WorkTypeSchema]
@@ -166,6 +175,7 @@ class ProjectPlanSchema(BaseModel):
     total_pct: Optional[int] = None
     timeline: TimelineSchema
     children: List[PlanChildSchema]
+    team_hours: List[TeamHoursSchema] = []
 
 
 class PortfolioSignalSchema(BaseModel):
@@ -207,7 +217,7 @@ class PortfolioSchema(BaseModel):
 @router.get("", response_model=List[ProjectListItemSchema])
 def list_quarterly_projects(
     teams: Optional[str] = Query(None, description="comma-separated team names"),
-    category: Optional[str] = Query(None, description="quarterly_tasks | archive_target"),
+    category: Optional[str] = Query(None, description="initiatives_rfa | quarterly_tasks | archive_target"),
     status_category: Optional[str] = Query(None, description="new | indeterminate | done"),
     search: Optional[str] = Query(None, description="search by key/summary"),
     year: Optional[int] = Query(None, description="filter by approved scenario year"),
@@ -217,8 +227,8 @@ def list_quarterly_projects(
 ):
     """Список проектов.
 
-    Без year+quarter — все эпики с категорией quarterly_tasks/archive_target.
-    С year+quarter — только эпики из approved scenario для данного квартала.
+    Без периода — каталог проектов и прежних квартальных задач.
+    С периодом — утверждённые работы выбранных команд за квартал.
     """
     team_filter = [t.strip() for t in teams.split(",") if t.strip()] if teams else None
     items = ProjectsService(db).list_projects(
@@ -279,7 +289,7 @@ def get_portfolio(
         quarter=quarter,
         subgroups=parse_subgroups_csv(subgroups),
     )
-    return ProjectPlanService(db).get_portfolio(keys, year=year, quarter=quarter)
+    return ProjectPlanService(db).get_portfolio(keys, year=year, quarter=quarter, teams=team_filter)
 
 
 class WorkBreakdownGroupSchema(BaseModel):
@@ -440,6 +450,7 @@ def get_project(key: str, db: Session = Depends(get_db)):
         employees=employees,
         top_issues=top_issues,
         issue_hours_by_key=issue_hours_by_key,
+        stages=detail.stages,
         rating_quality=detail.rating_quality,
         rating_speed=detail.rating_speed,
         rating_result=detail.rating_result,

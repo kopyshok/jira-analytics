@@ -170,6 +170,17 @@ def _quarter_variants(quarter) -> List[str]:
     return [q, f"Q{q}", f"q{q}"]
 
 
+def approved_period(db: Session, year: int, quarter: int, teams=None):
+    """Только утверждённые сценарии выбранных команд за один квартал."""
+    from app.models import PlanningScenario
+    query = db.query(PlanningScenario).filter(
+        PlanningScenario.status == "approved",
+        PlanningScenario.year == year,
+        PlanningScenario.quarter.in_(_quarter_variants(quarter)),
+    )
+    return query.filter(PlanningScenario.team.in_(teams)) if teams else query
+
+
 def _plan_bucket(p) -> tuple:
     return (p.team, p.year, str(p.quarter or "").lower().lstrip("q"))
 

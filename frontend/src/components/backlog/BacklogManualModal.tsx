@@ -26,7 +26,6 @@ interface FormValues {
   risk?: BacklogImpactRisk;
   parallel_count_analyst?: number;
   parallel_count_dev?: number;
-  parallel_count_qa?: number;
 }
 
 const IMPACT_RISK_OPTIONS = [
@@ -67,7 +66,6 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
         risk: item.risk ?? undefined,
         parallel_count_analyst: item.parallel_count_analyst ?? undefined,
         parallel_count_dev: item.parallel_count_dev ?? undefined,
-        parallel_count_qa: item.parallel_count_qa ?? undefined,
       });
     } else {
       form.resetFields();
@@ -83,6 +81,7 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
   const handleSubmit = (values: FormValues) => {
     const payload = {
       ...values,
+      priority: item?.project_priorities ? undefined : values.priority,
       // empty-string → undefined for optional fields
       project_id: values.project_id || undefined,
       impact: values.impact || undefined,
@@ -143,7 +142,7 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
           <Form.Item
             name="team"
             label="Команда"
-            tooltip="Идея появится в списке у тех, у кого выбрана эта команда. Без команды — видна всем."
+            tooltip="Идея появится в списке у тех, у кого выбрана эта команда. Без команды — только в общем списке «Все команды»."
           >
             <Select
               allowClear
@@ -155,6 +154,7 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
           </Form.Item>
         )}
 
+        {item?.project_priorities ? <p>Оценка команды редактируется в строке проекта в бэклоге.</p> :
         <Form.Item label="Оценка по ролям (часы)" style={{ marginBottom: 0 }}>
           <div style={{ display: 'grid', gridTemplateColumns: opoOffNow ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr', gap: 12 }}>
             <Form.Item name="estimate_analyst_hours" label="АН ч">
@@ -172,7 +172,7 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
               </Form.Item>
             )}
           </div>
-        </Form.Item>
+        </Form.Item>}
 
         {!opoOffNow && (
           <Form.Item
@@ -189,14 +189,11 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
           tooltip="Сколько человек работают на фазе одновременно — сокращает календарный срок. Пусто = брать из настроек проекта (по умолчанию 1)."
           style={{ marginBottom: 0 }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Form.Item name="parallel_count_analyst" label="АН">
               <InputNumber min={1} max={5} precision={0} placeholder="из проекта" style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="parallel_count_dev" label="ПР">
-              <InputNumber min={1} max={5} precision={0} placeholder="из проекта" style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item name="parallel_count_qa" label="ТС">
               <InputNumber min={1} max={5} precision={0} placeholder="из проекта" style={{ width: '100%' }} />
             </Form.Item>
           </div>
@@ -204,9 +201,10 @@ export default function BacklogManualModal({ open, item, onClose }: Props) {
 
         <Form.Item label="Приоритизация" style={{ marginBottom: 0 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+            {item?.project_priorities ? <Form.Item label="Приоритет проекта">{item.priority ?? '—'}</Form.Item> :
             <Form.Item name="priority" label="Приоритет">
               <InputNumber min={1} style={{ width: '100%' }} />
-            </Form.Item>
+            </Form.Item>}
             <Form.Item name="impact" label="Impact">
               <Select allowClear options={IMPACT_RISK_OPTIONS} />
             </Form.Item>

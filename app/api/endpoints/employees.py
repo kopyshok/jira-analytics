@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, noload, selectinload
 
+from app.core.auth_deps import require_admin
 from app.database import get_db
 from app.models import Employee, EmployeeAccountAlias, EmployeeTeam, Role, TeamSubgroup
 from app.services import subgroup_shares as ss
@@ -220,7 +221,7 @@ class AutoDetectResponse(BaseModel):
     details: List[dict]
 
 
-@router.post("/auto-detect-teams", response_model=AutoDetectResponse)
+@router.post("/auto-detect-teams", response_model=AutoDetectResponse, dependencies=[Depends(require_admin)])
 def auto_detect_teams(db: Session = Depends(get_db)):
     """Массово проставить Employee.team по ворклогам (для сотрудников с team=NULL)."""
     summary = EmployeeTeamService(db).auto_detect_all_missing()

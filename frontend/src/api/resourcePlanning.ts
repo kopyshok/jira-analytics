@@ -71,6 +71,9 @@ export interface AssignmentOut {
   backlog_item_id: string;
   backlog_item_key: string | null;
   backlog_item_title: string;
+  /** Этап проекта: ключ и название родительской инициативы. */
+  project_key?: string | null;
+  project_title?: string | null;
   phase: 'analyst' | 'dev' | 'qa' | 'opo';
   employee_id: string | null;
   employee_name: string | null;
@@ -92,8 +95,9 @@ export interface AssignmentOut {
   unavailable_days?: Array<{ date: string; type: 'weekend' | 'holiday' | 'absence' | 'block' }>;
   scenario_assignee_employee_id?: string | null;
   scenario_assignee_name?: string | null;
-  /** Приоритет инициативы. Чем выше число — тем выше приоритет. */
+  /** Номер приоритета для показа и место в очереди расчёта. */
   priority?: number | null;
+  queue_position?: number | null;
   /** Авто-сплит выключен; поля оставлены для обратной совместимости. */
   chunk_index?: number | null;
   chunks_total?: number | null;

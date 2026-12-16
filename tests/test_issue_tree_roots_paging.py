@@ -168,6 +168,26 @@ def test_sort_by_status_change_and_goals_across_pages(client, db, make_project):
     assert bad.status_code == 422
 
 
+@pytest.mark.parametrize(("category", "verified", "tab"), [
+    ("quarterly_tasks", True, "active"),
+    ("initiatives_rfa", True, "initiatives"),
+    ("archive_target", True, "archive_target"),
+    ("archive", True, "archive"),
+    ("archive", False, "stack"),
+])
+def test_locate_uses_child_queue_even_when_parent_spans_tabs(client, db, make_project, category, verified, tab):
+    project = make_project("LOC")
+    root = _issue(db, project, "LOC-1", category_verified=True, assigned_category=category)
+    _issue(db, project, "LOC-2", parent_id=root.id, category_verified=verified)
+    _issue(db, project, "LOC-3", parent_id=root.id)
+    db.commit()
+    found = client.get("/api/v1/issues/locate", params={"key": " loc-2 "}).json()
+    assert found["tab"] == tab
+    assert found["ancestor_ids"] == [root.id]
+    page = client.get(ROOTS, params={"tab": tab, "focus_id": found["id"]}).json()
+    assert page["focus_found"]
+
+
 def test_focus_returns_page_with_branch_of_found_issue(client, db, make_project):
     p = make_project("FCS")
     for n in range(250):

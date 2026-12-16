@@ -14,6 +14,8 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.auth_deps import get_current_user
+from app.api.endpoints.issue_config import _check_initiative_owner
 from app.models import Issue, Project
 from app.services.backlog_service import BacklogService
 from app.services.category_resolver import CategoryResolver, reset_parent_context
@@ -149,6 +151,7 @@ def bulk_archive(
     body: BulkArchiveRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Массовая архивация по фильтру.
 
@@ -168,6 +171,7 @@ def bulk_archive(
     backlog = BacklogService(db)
     archived_ids: list[str] = []
     for issue in rows:
+        _check_initiative_owner(issue, user)
         issue.assigned_category = body.category_code
         if issue.include_in_analysis:
             issue.include_in_analysis = False
@@ -195,6 +199,7 @@ def bulk_accept_suggestions(
     body: BulkAcceptSuggestionsRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Перенести derived category (Issue.category) в assigned_category
     для задач без своей категории. Подтверждает (category_verified=True).
@@ -212,6 +217,7 @@ def bulk_accept_suggestions(
         if not issue.category:
             skipped += 1
             continue
+        _check_initiative_owner(issue, user)
         issue.assigned_category = issue.category
         issue.category_verified = True
         if issue.category in ARCHIVE_CATEGORY_CODES and issue.include_in_analysis:
@@ -263,6 +269,7 @@ def bulk_cascade_inherit(
     body: BulkCascadeRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Протолкнуть assigned_category эпика/контейнера на всех потомков
     без своей категории. Останавливается на ручных решениях PM.
@@ -278,6 +285,7 @@ def bulk_cascade_inherit(
             continue
         descendants = _walk_subtree_no_assigned(db, anc.id)
         for d in descendants:
+            _check_initiative_owner(d, user)
             d.assigned_category = anc.assigned_category
             d.category = anc.assigned_category
             d.category_verified = True

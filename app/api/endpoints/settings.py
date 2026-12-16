@@ -26,6 +26,9 @@ from app.core.ai_deps import require_ai_enabled
 from app.services.llm.base import ConfigurationError
 from app.services.llm.litellm import LiteLLMProvider, load_litellm_settings
 
+from app.services.stage_rules import Rules, read_rules, team_row, apply_rules
+from app.services.event_bus import get_event_bus
+
 router = APIRouter()
 
 FIELDS_LOCKED_MESSAGE = "Поля Jira настраиваются на странице переезда, пока переезд не завершён"
@@ -462,3 +465,23 @@ def test_sso_settings(db: Session = Depends(get_db)):
             error=f"Keycloak называет себя иначе: {conf.get('issuer')}. Проверьте адрес",
         )
     return SsoTestResponse(connected=True)
+
+
+@router.get("/stage-rules")
+def stage_rules(team: Optional[str] = None, db: Session = Depends(get_db)):
+    """Правила одной команды или всего реестра для таблицы администратора."""
+    if team is not None:
+        return read_rules(team_row(db, team))
+    from app.models.team import Team
+    from app.services.team_registry_service import TeamRegistryService
+    TeamRegistryService(db).sync_names()
+    return [
+        {"team": row.name, **read_rules(row).model_dump()}
+        for row in db.query(Team).order_by(Team.name)
+    ]
+
+@router.put("/stage-rules")
+def update_stage_rules(team: str, body: Rules, db: Session = Depends(get_db)):
+    result=apply_rules(db,team,body)
+    get_event_bus().publish_nowait({"type":"entity_changed","entities":["issues","backlog","projects","planning"]})
+    return result

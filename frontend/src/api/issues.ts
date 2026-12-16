@@ -1,3 +1,4 @@
+import type { TriageTab } from '../utils/categoryTriage';
 import { api } from './client';
 import type {
   IssueChildNode,
@@ -130,7 +131,7 @@ export const getIssueChildrenByTab = (
   });
 
 export const locateIssue = (key: string) =>
-  api.get<{ found: boolean; id?: string; key?: string; ancestor_ids: string[] }>(
+  api.get<{ found: boolean; id?: string; key?: string; tab?: TriageTab; ancestor_ids: string[] }>(
     '/issues/locate', { key },
   );
 

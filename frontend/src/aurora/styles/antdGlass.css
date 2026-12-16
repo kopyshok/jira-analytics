@@ -7,6 +7,15 @@
   font-size: 13px;
 }
 
+/* Отметки утверждённого плана должны оставаться различимыми в тёмной теме. */
+:is([data-project-row], [data-alloc-id]) .ant-checkbox-disabled.ant-checkbox-checked {
+  border-color: var(--accent-1, #3fb9eb);
+  background: transparent;
+}
+:is([data-project-row], [data-alloc-id]) .ant-checkbox-disabled.ant-checkbox-checked::after {
+  border-color: var(--accent-1, #3fb9eb);
+}
+
 :where([data-theme="aurora"]) .ant-input,
 :where([data-theme="aurora"]) .ant-input-password,
 :where([data-theme="aurora"]) .ant-input-number,

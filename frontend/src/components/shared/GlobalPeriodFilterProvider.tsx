@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { App } from 'antd';
 import { GlobalPeriodContext, type GlobalPeriod } from '../../hooks/useGlobalPeriod';
 import { api } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
@@ -13,26 +15,42 @@ const CURRENT = (() => {
 })();
 
 export function GlobalPeriodFilterProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const userId = useAuth().user?.id;
+  const { message } = App.useApp();
   const [period, setPeriodState] = useState<GlobalPeriod>(CURRENT);
-  const [saving, setSaving] = useState(false);
+  const latest = useRef<GlobalPeriod | null>(null);
+
+  // Быстрые переходы показываем сразу, но записываем в профиль строго по порядку.
+  const { mutateAsync: save, isPending: saving } = useMutation({
+    scope: { id: `period-${userId}` },
+    mutationFn: async (p: GlobalPeriod) => {
+      if (latest.current === p) await api.put('/users/me/period', p);
+    },
+  });
 
   useEffect(() => {
-    if (!user) return;
-    api.get<GlobalPeriod>('/users/me/period').then((p) => {
-      if (p && p.year && p.quarter) setPeriodState({ year: p.year, quarter: p.quarter, month: p.month });
+    if (!userId) return;
+    const controller = new AbortController();
+    api.get<GlobalPeriod>('/users/me/period', undefined, controller.signal).then((p) => {
+      if (!controller.signal.aborted && !latest.current && p?.year && p.quarter) {
+        setPeriodState({ year: p.year, quarter: p.quarter, month: p.month });
+      }
     }).catch(() => { /* ignore */ });
-  }, [user]);
+    return () => {
+      controller.abort();
+      latest.current = null;
+    };
+  }, [userId]);
 
   const setPeriod = useCallback(async (p: GlobalPeriod) => {
+    latest.current = p;
     setPeriodState(p);
-    setSaving(true);
     try {
-      await api.put('/users/me/period', p);
-    } finally {
-      setSaving(false);
+      await save(p);
+    } catch {
+      if (latest.current === p) message.error('Не удалось сохранить выбранный период');
     }
-  }, []);
+  }, [save, message]);
 
   return (
     <GlobalPeriodContext.Provider value={{

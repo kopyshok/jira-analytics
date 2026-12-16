@@ -1,3 +1,4 @@
+import { StageChecks } from '../../../components/ProjectStages';
 import { Alert, Button, Empty, Popconfirm, Select, Spin, Switch, Tooltip, Typography } from 'antd';
 import { CaretDownOutlined, CaretUpOutlined, DeleteOutlined } from '@ant-design/icons';
 import BacklogSections from '../../../components/planning/BacklogSections';
@@ -20,6 +21,7 @@ import EmployeeDrawer from '../../../components/capacity/EmployeeDrawer';
 import { downloadScenarioXlsx } from '../../../api/exports';
 import { trackAction } from '../../../lib/usage/track';
 import { effectiveEstimate } from '../../../utils/allocationEstimates';
+import { foldOpo } from '../../../utils/opo';
 import { nextPersonSort, type PersonSortKey } from '../../../utils/allocationSort';
 import { plural } from '../../../utils/plural';
 import type { PlanningPageState } from '../../../pages/PlanningPage';
@@ -39,7 +41,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
     celebrate, diffOpen, setDiffOpen, compareOpen, setCompareOpen, historyOpen, setHistoryOpen,
     involvementOpen, setInvolvementOpen, ungroupedDrawerId, setUngroupedDrawerId,
     pulsedRoles, period, breakdown, setBreakdown, scenario, opoOff, allocations, allocLoading,
-    updateAppearance, liftIncluded, approve, revert, includedIds,
+    updateAppearance, liftIncluded, approve, revert, rowCount, includedCount,
     personSort, setPersonSort, quarterInt, resourceBase, resourceSummary, isDraft, isApproved, deficit,
     hasSubgroups, ungrouped, neighborsTakenIds, onlyNeighborsTaken, setOnlyNeighborsFor,
     handleApprove, handleRevert, handleDelete, handleTeamChange, handleRename, scenarioOptions, gridTemplate, gridGap,
@@ -71,7 +73,8 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
   // Итоги включённых — по ролям, как в подписи модуля на макете.
   const totals = (allocations ?? []).filter((a) => a.included).reduce(
     (acc, a) => {
-      const e = effectiveEstimate(a);
+      const raw = effectiveEstimate(a);
+      const e = opoOff ? foldOpo(raw, a.opo_analyst_ratio) : raw;
       acc.an += e.analyst; acc.dev += e.dev; acc.qa += e.qa; acc.opo += e.opo;
       return acc;
     },
@@ -200,7 +203,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
             <span className={`sc-status${isApproved ? ' is-ok' : ''}`}>{isApproved ? 'УТВЕРЖДЁН' : 'ЧЕРНОВИК'}</span>
             <ScenarioDeficitBadge deficit={deficit} />
             {allocations && (
-              <span className="num sc-incl">включено <b>{includedIds.length}</b> из <b>{allocations.length}</b></span>
+              <span className="num sc-incl">включено <b>{includedCount}</b> из <b>{rowCount}</b></span>
             )}
             <span className="pm-push sc-actions">
               {isDraft ? (
@@ -261,6 +264,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
         {isApproved && <CapacityDriftIndicator scenarioId={scenarioId} />}
       </PModule>
 
+          {isDraft && <StageChecks key={scenario.id} team={scenario.team} year={scenario.year} quarter={scenario.quarter} allocations={allocations ?? []} />}
       {/* Сводка ресурса — та же таблица, что в Aurora (сворачивается) */}
       <section className="pm sc-resource" aria-label="Сводка ресурса">
         <span className="pm-cap sc-resource-cap">Сводка ресурса</span>
@@ -328,7 +332,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
             extra={
               <>
                 {allocations && (
-                  <span className="pc-count sc-ideas">{allocations.length} {plural(allocations.length, 'идея', 'идеи', 'идей')} · включено {includedIds.length}</span>
+                  <span className="pc-count sc-ideas">{rowCount} {plural(rowCount, 'идея', 'идеи', 'идей')} · включено {includedCount}</span>
                 )}
                 <span className="num sc-roles-sum">
                   АН <b>{nf(totals.an)}</b> · ПР <b>{nf(totals.dev)}</b> · ТС <b>{nf(totals.qa)}</b>
@@ -384,6 +388,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
         <div className="sc-side">
           <PlanningCapacityPanel
             resourceBase={resourceBase}
+            includedCount={includedCount}
             allocations={allocations ?? []}
             quarter={String(quarterInt)}
             scenarioId={scenarioId}

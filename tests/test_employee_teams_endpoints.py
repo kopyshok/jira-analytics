@@ -8,7 +8,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.auth_deps import get_current_user
 from app.database import Base, get_db
+from app.models.user import User, UserRole
 from app.main import app
 from app.models import Employee
 
@@ -40,6 +42,15 @@ def client(db_session):
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.no_auth_bypass
+def test_auto_detect_requires_admin(client):
+    url = "/api/v1/employees/auto-detect-teams"
+    app.dependency_overrides[get_current_user] = lambda: User(role=UserRole.manager)
+    assert client.post(url).status_code == 403
+    app.dependency_overrides[get_current_user] = lambda: User(role=UserRole.admin)
+    assert client.post(url).status_code == 200
 
 
 @pytest.fixture

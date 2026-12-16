@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { App } from 'antd';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api } from '../api/client';
+import BacklogPage from './BacklogPage';
+
+vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }) }));
+vi.mock('../contexts/HelpContext', () => ({ useRegisterHelp: vi.fn() }));
+vi.mock('../hooks/useGlobalTeamFilter', () => ({
+  useGlobalTeamFilter: () => ({ selectedTeams: ['А'], queryParams: { teams: 'А' } }),
+}));
+vi.mock('../hooks/useGlobalPeriod', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useGlobalPeriod')>(),
+  useGlobalPeriod: () => ({ period: { year: 2027, quarter: 1 } }),
+}));
+vi.mock('../api/client', () => ({ api: { get: vi.fn(), patch: vi.fn() }, BASE_URL: '' }));
+
+const people = { assignee_display_name: 'Первый', developer_display_name: 'Второй', customer: 'Заказчик этапа' };
+const project = {
+  id: 'foreign', jira_key: 'P-2', issue_id: 'p2', title: 'Альфа', team: 'Б', is_multi_team: true,
+  priority: 8, project_priorities: { А: 8 }, project_included: true, included_in_planning: false,
+  in_plan_role: 'by_epics_locked', has_children_in_backlog: true, ...people,
+  children: [{ id: 'stage', issue_id: 's1', key: 'S-1', title: 'Этап', team: 'А', ...people,
+    priority: 8, included_in_planning: false, in_plan_role: 'regular' }],
+};
+const excluded = {
+  id: 'other', jira_key: 'P-1', issue_id: 'p1', title: 'Бета', team: 'А',
+  priority: 1, project_priorities: { А: 1 }, project_included: false, included_in_planning: true,
+};
+const approved = {
+  id: 'delivery', jira_key: 'D-1', issue_id: 'd1', title: 'Внедрение', team: 'А', ...people,
+  approved_scenarios: [{ id: 'one', name: 'Утверждённый квартальный план группы разработки' }],
+  parent_context: { key: 'P-2', title: 'Альфа', project_priorities: { А: 8 }, ...people },
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.mocked(api.get).mockImplementation(async (path, params) => {
+    if (path === '/backlog' && params?.view === 'quarterly') return [approved];
+    if (path === '/backlog') return params?.view === 'active' ? [project, excluded] : [];
+    if (path === '/backlog/stages') return { items: [], missing: [{ key: 'P-1', title: 'Бета' }] };
+    if (path === '/backlog/foreign') return { ...project, duration_dev_days: 4 };
+    if (path === '/backlog/other') return { ...excluded, duration_analyst_days: 5, parallel_count_dev: 2 };
+    if (path === '/backlog/stage') return project.children[0];
+    if (path.endsWith('/hours-breakdown')) return null;
+    return [];
+  });
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/backlog?view=active']}>
+    <App><BacklogPage /></App>
+  </MemoryRouter></QueryClientProvider>);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('сохраняет порядок выдачи, исключает проект только у команды и не предлагает отдельный этап', async () => {
+  await screen.findByText('P-2');
+  expect([...document.querySelectorAll('tr.backlog-project')].map(r => r.getAttribute('data-row-key')))
+    .toEqual(['foreign', 'other']);
+  expect(screen.queryByText('Проект Jira')).toBeNull();
+  expect(document.querySelector('.anticon-disconnect')).toBeNull();
+  expect(screen.queryByLabelText('В план: S-1')).toBeNull();
+  const toggle = screen.getByLabelText('В план: P-2');
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(toggle);
+  expect(api.patch).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText('Исключить'));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/included', { team: 'А', included: false }));
+  fireEvent.click(screen.getByText('Не в плане · 1'));
+  expect(screen.queryByText('P-2')).toBeNull();
+  const restore = screen.getByLabelText('В план: P-1');
+  expect(restore.getAttribute('aria-checked')).toBe('false');
+  await waitFor(() => expect(restore.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(restore);
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-1/included', { team: 'А', included: true }));
+});
+
+it('приоритет вводится на проекте своей команды, у этапа поля нет', async () => {
+  await screen.findByText('S-1');
+  expect(api.get).toHaveBeenCalledWith('/backlog',
+    expect.objectContaining({ view: 'active', teams: 'А', year: '2027', quarter: '1' }));
+  expect(screen.queryByLabelText('Приоритет S-1')).toBeNull();
+  expect(screen.getByText('Без этапов').className).toContain('backlog-missing');
+  expect(screen.getByLabelText('Приоритет P-1')).toBeTruthy();
+  const input = screen.getByLabelText('Приоритет P-2');
+  fireEvent.change(input, { target: { value: '2' } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/priority',
+    { team: 'А', year: 2027, quarter: 1, priority: 2, previous: 8 }));
+});
+
+it('не отправляет приоритет за пределами шкалы', async () => {
+  const input = await screen.findByLabelText('Приоритет P-2');
+  fireEvent.change(input, { target: { value: '11' } });
+  fireEvent.blur(input);
+  expect(await screen.findByText('Укажите приоритет от 1 до 10 или очистите поле')).toBeTruthy();
+  expect(api.patch).not.toHaveBeenCalled();
+});
+
+it('участники редактируются у проекта своей команды с этапом и без него', async () => {
+  await screen.findByText('P-2');
+  for (const key of ['P-1', 'P-2']) {
+    expect(screen.getByLabelText('Аналитик ' + key)).toBeTruthy();
+    expect(screen.getByLabelText('Разработчик ' + key)).toBeTruthy();
+    const customer = screen.getByLabelText('Заказчик ' + key);
+    fireEvent.change(customer, { target: { value: ' Проект ' } });
+    fireEvent.blur(customer);
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/' + key + '/people',
+      { team: 'А', year: 2027, quarter: 1, field: 'customer', value: 'Проект', previous: key === 'P-2' ? 'Заказчик этапа' : null }));
+  }
+  const customer = screen.getByLabelText('Заказчик S-1');
+  fireEvent.change(customer, { target: { value: 'Другой' } });
+  fireEvent.blur(customer);
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/stage', { customer: 'Другой' }));
+});
+
+it('параметры открывают актуальные значения без старого выбора режима и общей галочки', async () => {
+  await screen.findByText('P-2');
+  fireEvent.click(document.querySelector('tr[data-row-key="foreign"] [data-tour="backlog-gear"]')!);
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.querySelector('[role=switch]')).toBeNull();
+  expect(dialog.textContent).not.toContain('По эпикам');
+  await waitFor(() => expect(dialog.querySelector('input[value="4"]:disabled')).toBeTruthy());
+  expect(dialog.querySelector('input:not(:disabled)')).toBeNull();
+  expect(dialog.textContent).not.toContain('Редактировать исходные часы');
+});
+
+it('параметры владельца сохраняют только изменённое поле расчёта', async () => {
+  await screen.findByText('P-1');
+  fireEvent.click(document.querySelector('tr[data-row-key="other"] [data-tour="backlog-gear"]')!);
+  const input = await screen.findByDisplayValue('5');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.querySelectorAll('input')).toHaveLength(4);
+  fireEvent.change(input, { target: { value: '7' } });
+  fireEvent.blur(input);
+  fireEvent.click(screen.getByText('Сохранить'));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/other', { duration_analyst_days: 7 }));
+});
+
+it('на этапе можно исправить исходные часы, нельзя менять общие параметры и участие команды', async () => {
+  await screen.findByText('S-1');
+  fireEvent.click(document.querySelector('tr[data-row-key="stage"] [data-tour="backlog-gear"]')!);
+  await screen.findByText('Редактировать исходные часы');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.querySelector('input,[role=switch]')).toBeNull();
+  expect(dialog.textContent).toContain('В сценарий входит весь проект');
+});
+
+it('показывает ответственных на утверждённом Delivery, разрешает править только исходные данные этапа', async () => {
+  fireEvent.click(await screen.findByText(/Утверждённые \(1\)/));
+  await screen.findByText('D-1');
+  const row = document.querySelector('tr[data-row-key="delivery"]')!;
+  expect(row.querySelector('[aria-label="Аналитик D-1"]')).toBeTruthy();
+  expect(row.querySelector('[aria-label="Разработчик D-1"]')).toBeTruthy();
+  expect(row.querySelector('[role=switch]')).toBeNull();
+  expect(row.querySelector('.backlog-scenarios .ant-tag')?.textContent).toBe(approved.approved_scenarios[0].name);
+  const customer = screen.getByLabelText('Заказчик D-1');
+  fireEvent.change(customer, { target: { value: 'Новый заказчик' } });
+  fireEvent.blur(customer);
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/delivery', { customer: 'Новый заказчик' }));
+  expect(api.patch).toHaveBeenCalledTimes(1);
+});

@@ -12,7 +12,7 @@ from app.models.worklog import Worklog
 from app.services.llm.base import is_ai_enabled
 from app.services.llm.prompt import current_prompt_version
 from app.services.project_summary_service import ProjectSummaryService
-from app.services.projects_service import PROJECT_CATEGORY_CODES
+from app.services.projects_service import project_catalog
 
 
 logger = logging.getLogger("jira_analytics.jobs")
@@ -32,7 +32,7 @@ async def regenerate_outdated_summaries() -> dict:
             return {"processed": 0, "regenerated": 0, "skipped": 0, "errors": 0, "ai_disabled": True}
 
         epics = db.execute(
-            select(Issue).where(Issue.category.in_(PROJECT_CATEGORY_CODES))
+            select(Issue).where(project_catalog(), Issue.parent_id.is_(None))
         ).scalars().all()
 
         stats = {"processed": 0, "regenerated": 0, "skipped": 0, "errors": 0}

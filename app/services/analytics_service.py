@@ -17,7 +17,7 @@ from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import Worklog, Issue, Employee
-from app.models import BacklogItem, PlanningScenario, ScenarioAllocation
+from app.models import BacklogItem, ScenarioAllocation
 from app.models import MandatoryWorkType, RoleCapacityRule, Category, Role
 from app.models import TeamSubgroup
 from app.models.absence import Absence
@@ -236,17 +236,8 @@ class AnalyticsService:
         today_dt = datetime.combine(today, datetime.min.time())
 
         # 1. Утверждённый сценарий
-        approved_q = (
-            self.db.query(PlanningScenario.id)
-            .filter(
-                PlanningScenario.year == year,
-                PlanningScenario.quarter == f"Q{quarter}",
-                PlanningScenario.status == "approved",
-            )
-        )
-        if teams:
-            approved_q = approved_q.filter(PlanningScenario.team.in_(teams))
-        scenario_ids = [row[0] for row in approved_q.all()]
+        from app.services.plan_common import approved_period
+        scenario_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
 
         empty_response = DashboardProjectsResponse(
             total=0, done=0, in_progress=0, overdue=0, not_started=0,
@@ -828,17 +819,8 @@ class AnalyticsService:
         # 1. Rules: approved scenario → template
         rules_by_role: dict[str | None, dict[str, float]] = {}
 
-        approved_q = (
-            self.db.query(PlanningScenario.id)
-            .filter(
-                PlanningScenario.year == year,
-                PlanningScenario.quarter == f"Q{quarter}",
-                PlanningScenario.status == "approved",
-            )
-        )
-        if teams:
-            approved_q = approved_q.filter(PlanningScenario.team.in_(teams))
-        approved_ids = [r[0] for r in approved_q.all()]
+        from app.services.plan_common import approved_period
+        approved_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
 
         if approved_ids:
             for sr in self.db.query(ScenarioRule).filter(
@@ -1040,19 +1022,8 @@ class AnalyticsService:
         project_wt = next((wt for wt in work_types if wt.code == "project"), None)
 
         # approved_scenario_ids needed for project fact below — re-query after plan helper
-        approved_scenario_q = (
-            self.db.query(PlanningScenario.id)
-            .filter(
-                PlanningScenario.year == year,
-                PlanningScenario.quarter == f"Q{quarter}",
-                PlanningScenario.status == "approved",
-            )
-        )
-        if teams:
-            approved_scenario_q = approved_scenario_q.filter(
-                PlanningScenario.team.in_(teams)
-            )
-        approved_scenario_ids = [r[0] for r in approved_scenario_q.all()]
+        from app.services.plan_common import approved_period
+        approved_scenario_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
 
         # 6. Факт per emp × work_type из ворклогов (worklog → issue.category → category.work_type_id).
         # Используем denormalized Issue.category (учитывает наследование от родителя

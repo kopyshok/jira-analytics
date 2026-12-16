@@ -183,6 +183,9 @@ class GeminiProvider:
             },
             "required": ["clusters"],
         }
+        return await self.structured_json(prompt, schema)
+
+    async def structured_json(self, prompt: str, schema: dict) -> tuple[dict, dict]:
         body: dict[str, Any] = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {

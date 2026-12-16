@@ -9,9 +9,11 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.services.project_stages import linked_peers, project_roots, project_priorities, EPICS
+from app.services.stage_rules import project_only
 from app.services.plan_common import (
     DISPLAY_ROLES,
     PHASE_LABEL,
@@ -28,6 +30,16 @@ from app.services.plan_common import (
 
 if TYPE_CHECKING:
     from app.models.issue import Issue
+
+
+def _combine_stages(per_stage: dict, peers: dict[str, str]) -> None:
+    """Сначала распределяем ОПЭ по правилам каждого этапа, затем складываем."""
+    for root, peer in peers.items():
+        target, other = per_stage[root], per_stage[peer]
+        for field in ("plan", "fact"):
+            for role, hours in other[field].items():
+                target[field][role] += hours
+        target["info"] += other["info"]
 
 
 class ProjectPlanService:
@@ -49,16 +61,20 @@ class ProjectPlanService:
             return None
 
         q_start, q_end = quarter_bounds(year, quarter)
-        subtree = subtree_ids(self._db, [root.id])
-        plan_ids = plan_ids_for_issues(self._db, [root.id])
+        peers = linked_peers(self._db, [root.id])
+        ids = [root.id, *peers.values()]
+        subtree = project_only(self._db, subtree_ids(self._db, ids))
+        plan_ids = plan_ids_for_issues(self._db, ids)
         project_teams = self._project_teams(root, plan_ids)
         team_ids = self._team_ids_for_project(project_teams, q_start, q_end)
         # Часы своих засчитываются только за дни участия в команде проекта.
-        windows = {root.id: member_windows(self._db, project_teams, q_end)}
+        windows = dict.fromkeys(ids, member_windows(self._db, project_teams, q_end))
         bd = role_breakdown(
-            self._db, plan_ids, [root.id], subtree, q_end, team_ids,
+            self._db, plan_ids, ids, subtree, q_end, team_ids,
             member_windows=windows,
-        )[root.id]
+        )
+        _combine_stages(bd, peers)
+        bd = bd[root.id]
 
         work_types, total_plan, total_fact = _project_work_types(bd)
         return {
@@ -68,9 +84,48 @@ class ProjectPlanService:
             "total_plan": total_plan,
             "total_fact": total_fact,
             "total_pct": _pct(total_fact, total_plan),
-            "timeline": self._timeline(plan_ids, [root.id], q_start, q_end),
-            "children": self._children(root.id, q_end),
+            "timeline": self._timeline(plan_ids, ids, q_start, q_end),
+            "children": [child for iid in ids for child in self._children(iid, q_end)],
+            "team_hours": self._team_hours(root.id, year, quarter),
         }
+
+    def _team_hours(self, root_id: str, year: int, quarter: int) -> List[dict]:
+        """Часы проекта по командам за квартал по опорному сценарию команды."""
+        from app.models import BacklogItem, Issue, PlanningScenario, ScenarioAllocation
+        from app.services.allocation_estimates import effective_estimate_hours
+        from app.services.normed_reserve import reference_scenario
+        from app.services.plan_common import _quarter_variants
+
+        rows = (
+            self._db.query(ScenarioAllocation, PlanningScenario.team, Issue.key)
+            .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
+            .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
+            .join(Issue, Issue.id == BacklogItem.issue_id)
+            # Проект отмечается целиком; этапы — строки утверждённых раньше версий.
+            .filter(or_(Issue.id == root_id, and_(Issue.parent_id == root_id, Issue.issue_type.in_(EPICS))),
+                    ScenarioAllocation.included_flag.is_(True),
+                    PlanningScenario.year == year,
+                    PlanningScenario.quarter.in_(_quarter_variants(quarter)))
+            .all()
+        )
+        out = []
+        for team in sorted({t for _, t, _ in rows if t}):
+            ref = reference_scenario(self._db, team, year, quarter)
+            mine = [(a, k) for a, t, k in rows if ref and a.scenario_id == ref.id]
+            if not mine:
+                continue
+            from app.services.project_quarters import approved_items
+            frozen = approved_items(self._db, ref.id) if ref.status == "approved" else {}
+            hours = [frozen[a.backlog_item_id][2] if a.backlog_item_id in frozen else effective_estimate_hours(a)
+                     for a, _ in mine]
+            out.append({
+                "team": team,
+                "status": ref.status,
+                "scenario": ref.name,
+                "stages": sorted(k for _, k in mine),
+                "hours": round(sum(sum(h.values()) for h in hours), 2),
+            })
+        return out
 
     # ------------------------------------------------------------------
     # Портфель
@@ -79,7 +134,7 @@ class ProjectPlanService:
     SILENT_DAYS = 14
     LAGGING_GAP_PP = 15
 
-    def get_portfolio(self, keys: Sequence[str], *, year: int, quarter: int) -> dict:
+    def get_portfolio(self, keys: Sequence[str], *, year: int, quarter: int, teams=None) -> dict:
         """Сводка по набору проектов — тому же, что видно в списке слева."""
         from app.models import Issue
 
@@ -111,9 +166,11 @@ class ProjectPlanService:
             return empty
 
         q_start, q_end = quarter_bounds(year, quarter)
+        roots, peers = project_roots(self._db, roots)
         root_ids = [r.id for r in roots]
-        subtree = subtree_ids(self._db, root_ids)
-        plan_ids = plan_ids_for_issues(self._db, root_ids)
+        stage_ids = root_ids + list(peers.values())
+        subtree = project_only(self._db, subtree_ids(self._db, stage_ids))
+        plan_ids = plan_ids_for_issues(self._db, stage_ids)
 
         # Состав команды считаем по каждому проекту отдельно: аналитик чужой
         # команды на одном проекте не должен портить цифры остальным (спека
@@ -125,11 +182,15 @@ class ProjectPlanService:
         team_ids_by_root, windows_by_root = self._team_ids_by_root(
             roots, plan_ids, q_start, q_end
         )
+        for rid, peer in peers.items():
+            team_ids_by_root[peer] = team_ids_by_root[rid]
+            windows_by_root[peer] = windows_by_root[rid]
         per_project = role_breakdown(
-            self._db, plan_ids, root_ids, subtree, q_end, team_ids_by_root,
+            self._db, plan_ids, stage_ids, subtree, q_end, team_ids_by_root,
             member_windows=windows_by_root,
         )
 
+        _combine_stages(per_project, peers)
         totals: Dict[str, Dict[str, float]] = {
             "plan": {r: 0.0 for r in DISPLAY_ROLES},
             "fact": {r: 0.0 for r in DISPLAY_ROLES},
@@ -137,7 +198,17 @@ class ProjectPlanService:
         info_hours = 0.0
         project_pcts: Dict[str, Optional[int]] = {}
         priorities = self._priority_by_issue(root_ids)
-        children_by_root = self._children_by_root(root_ids, q_end)
+        parents = {r.id: r.parent_id if r.issue_type in EPICS and r.parent_id else r.id for r in roots}
+        ranks = project_priorities(self._db, set(parents.values()), teams, (year, quarter))
+        for root in roots:
+            values = ranks.get(parents[root.id])
+            if values is not None:
+                team = root.team if root.issue_type in EPICS else (teams[0] if teams and len(teams)==1 else root.team)
+                priorities[root.id] = values.get(team)
+        children_by_root = self._children_by_root(stage_ids, q_end)
+        for rid, peer in peers.items():
+            subtree[rid].update(subtree[peer])
+            children_by_root.setdefault(rid, []).extend(children_by_root.get(peer, []))
         projects: List[dict] = []
         for root in roots:
             bd = per_project[root.id]
@@ -160,8 +231,8 @@ class ProjectPlanService:
                 "total_pct": project_pcts[root.key],
                 "children": children_by_root.get(root.id, []),
             })
-        # По убыванию приоритета, как в списке проектов; дальше сортирует сам стол.
-        projects.sort(key=lambda p: (p["priority"] is None, -(p["priority"] or 0), p["key"] or ""))
+        # 1 — высший приоритет.
+        projects.sort(key=lambda p: (p["priority"] is None, (p["priority"] or 0), p["key"] or ""))
 
         work_types: List[dict] = [
             {
@@ -186,7 +257,7 @@ class ProjectPlanService:
             "total_plan": total_plan,
             "total_fact": total_fact,
             "total_pct": total_pct,
-            "timeline": self._timeline(plan_ids, root_ids, q_start, q_end),
+            "timeline": self._timeline(plan_ids, stage_ids, q_start, q_end),
             "signals": self._signals(roots, subtree, project_pcts, work_types, total_pct, q_end),
         }
 
@@ -405,7 +476,7 @@ class ProjectPlanService:
         for issue_id, priority in rows:
             # Одна задача может лежать в бэклоге нескольких кварталов — берём высший.
             cur = out.get(issue_id)
-            if priority is not None and (cur is None or priority > cur):
+            if priority is not None and (cur is None or priority < cur):
                 out[issue_id] = priority
         return out
 
@@ -433,7 +504,7 @@ class ProjectPlanService:
         if not rows:
             return {}
         child_ids = [r.id for r in rows]
-        sub = subtree_ids(self._db, child_ids)
+        sub = project_only(self._db, subtree_ids(self._db, child_ids))
         all_ids = {i for ids in sub.values() for i in ids}
         end_dt = datetime.combine(fact_until, time.max)
         hours_rows = (

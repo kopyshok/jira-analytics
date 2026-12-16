@@ -201,8 +201,8 @@ export function useResourcePlanningPage() {
     try {
       await compute.mutateAsync(planId);
       message.success('Расписание рассчитано');
-    } catch {
-      message.error('Ошибка расчёта');
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : 'Ошибка расчёта');
     }
   };
 

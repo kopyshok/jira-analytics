@@ -9,15 +9,12 @@
 from datetime import date, datetime
 from typing import Callable
 
-from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.endpoints.issue_config import get_tree_counts
 from app.models import (
-    BacklogItem,
     Employee,
-    Issue,
     PlanningScenario,
     ResourcePlan,
     ScopeProject,
@@ -25,7 +22,7 @@ from app.models import (
     User,
 )
 from app.services import team_membership
-from app.services.backlog_service import CANCEL_STATUSES, QUARTERLY_TASKS_CATEGORY
+from app.services.planning_candidates import active_items
 
 CATEGORIZATION_MAX_STACK_SHARE = 0.10
 
@@ -67,45 +64,12 @@ def _team_roles(db: Session, team: str) -> bool:
 
 
 def _backlog(db: Session, team: str) -> bool:
-    """Есть ли в бэклоге команды хоть одна не архивная инициатива с оценкой.
-
-    «Не архивная» — как во вкладке «Архив» бэклога (app/api/endpoints/backlog.py):
-    не отправлена в архив вручную, не отменена/отклонена в Jira, не выполнена
-    (квартальные задачи в архив по статусу done не уходят).
-    """
-    estimates = (
-        BacklogItem.estimate_hours,
-        BacklogItem.estimate_analyst_hours,
-        BacklogItem.estimate_dev_hours,
-        BacklogItem.estimate_qa_hours,
-        BacklogItem.estimate_opo_hours,
+    """Учитываем работы из того же бэклога, который видит команда."""
+    return any(
+        any((value or 0) > 0 for value in (item.estimate_hours, item.estimate_analyst_hours,
+            item.estimate_dev_hours, item.estimate_qa_hours, item.estimate_opo_hours))
+        for item in active_items(db, [team])
     )
-    jira_archived = and_(
-        BacklogItem.issue_id.isnot(None),
-        or_(
-            Issue.status.in_(list(CANCEL_STATUSES)),
-            and_(
-                func.coalesce(Issue.status_category, "") == "done",
-                func.coalesce(Issue.category, "") != QUARTERLY_TASKS_CATEGORY,
-                func.coalesce(Issue.assigned_category, "") != QUARTERLY_TASKS_CATEGORY,
-            ),
-        ),
-    )
-    row = (
-        db.query(BacklogItem.id)
-        .outerjoin(Issue, BacklogItem.issue_id == Issue.id)
-        .filter(
-            BacklogItem.archived_at.is_(None),
-            ~jira_archived,
-            or_(
-                Issue.team == team,
-                and_(BacklogItem.issue_id.is_(None), BacklogItem.team == team),
-            ),
-            or_(*[col > 0 for col in estimates]),
-        )
-        .first()
-    )
-    return row is not None
 
 
 def _scenario_created(db: Session, team: str) -> bool:

@@ -80,15 +80,15 @@ async function request<T>(
     });
   }
 
-  const logBody = body && !path.startsWith('/settings/litellm');
+  const logBody = body && !path.includes('/absences/import') && !path.startsWith('/settings/litellm');
   let res: Response;
   try {
     res = await fetch(url.toString(), {
       method,
       headers: {
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(body && !(body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined,
       signal,
       credentials: 'include',
     });

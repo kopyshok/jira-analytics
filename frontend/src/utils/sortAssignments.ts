@@ -3,7 +3,7 @@ import type { AssignmentOut } from '../api/resourcePlanning';
 /**
  * Сортирует строки Gantt по главному исполнителю инициативы из утверждённого
  * сценария (`scenario_assignee_employee_id`). Внутри одного исполнителя —
- * по приоритету (чем выше число, тем выше задача), затем по самой ранней
+ * по очереди расчёта, затем по самой ранней
  * дате начала. Задачи без assignee — в конец списка.
  *
  * Сортировка стабильная: сохраняет порядок строк одной phase внутри одной
@@ -79,7 +79,10 @@ export function sortAssignmentsByScenarioAssignee(
       const cmp = a.assigneeName.localeCompare(b.assigneeName, 'ru');
       if (cmp !== 0) return cmp;
     }
-    // Приоритет: больше число = выше; null в конец
+    const aq = a.rows[0]?.queue_position;
+    const bq = b.rows[0]?.queue_position;
+    if (aq != null && bq != null && aq !== bq) return aq - bq;
+    // У старых планов без очереди больший номер означал более высокий приоритет.
     const ap = a.priority;
     const bp = b.priority;
     if (ap == null && bp != null) return 1;
@@ -88,5 +91,14 @@ export function sortAssignmentsByScenarioAssignee(
     return a.earliest.localeCompare(b.earliest);
   });
 
-  return buckets.flatMap(b => b.rows);
+  // Этапы одного проекта — подряд, на месте первого из них.
+  const firstOf = new Map<string, number>();
+  buckets.forEach((b, i) => {
+    const p = b.rows[0]?.project_key;
+    if (p && !firstOf.has(p)) firstOf.set(p, i);
+  });
+  const rank = (b: Bucket, i: number) => firstOf.get(b.rows[0]?.project_key ?? '') ?? i;
+  const ordered = buckets.map((b, i) => [rank(b, i), i, b] as const)
+    .sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  return ordered.flatMap(([, , b]) => b.rows);
 }

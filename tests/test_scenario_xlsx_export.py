@@ -287,6 +287,27 @@ EXCLUDED_HEADERS_EXPECTED = [
 
 
 class TestExcludedSheet:
+    def test_done_only_hidden_when_excluded(self, db_session, minimal_scenario):
+        from app.models import Issue, Project
+
+        project = Project(jira_project_id="px", key="ALPHA", name="Alpha")
+        db_session.add(project)
+        db_session.flush()
+        for n, item in enumerate(db_session.query(BacklogItem).order_by(BacklogItem.title), 1):
+            item.issue = Issue(
+                jira_issue_id=str(n), key=f"ALPHA-{n}", summary=item.title,
+                issue_type="Task", status="Готово", status_category="done",
+                project_id=project.id,
+            )
+        db_session.flush()
+
+        data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
+        wb = load_workbook(BytesIO(data))
+        assert wb["Включено"]["A3"].value == "ALPHA-1"
+        assert "ALPHA-2" not in [cell.value for cell in wb["Не вошло"]["A"]]
+        assert "Не вошло (0 " in wb["Не вошло"]["A1"].value
+        assert wb["Сводка"]["D6"].value == 0
+
     def test_title_strip(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))

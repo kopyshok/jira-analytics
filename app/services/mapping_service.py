@@ -162,7 +162,7 @@ class MappingService:
             #    реестра инициатив при каждом синке, а не только при первом
             #    попадании в категорию.
             if category_changed or resolution.category_code in TRACKED_CATEGORIES:
-                backlog.sync_from_issue(issue)
+                backlog.sync_from_issue(issue, restore_project=category_changed)
 
             # Детект значимого переезда к другому родителю (смена категории
             # от родителя относительно зафиксированной точки отсчёта).
@@ -261,7 +261,7 @@ class MappingService:
             # recalculate_issues: при смене категории И для уже включённых
             # в реестр TRACKED-задач — чтобы Jira-поля доезжали до реестра.
             if category_changed or resolution.category_code in TRACKED_CATEGORIES:
-                backlog.sync_from_issue(issue)
+                backlog.sync_from_issue(issue, restore_project=category_changed)
             self._upsert_mapping(
                 entity_type="issue",
                 entity_id=issue.id,

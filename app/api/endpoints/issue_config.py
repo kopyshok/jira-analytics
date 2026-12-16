@@ -11,13 +11,19 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Issue, Project, PlanAudit, TeamSubgroup
+from app.models import Issue, Project, PlanAudit, TeamSubgroup, ProjectStage
+from app.services.stage_rules import Choice, choose, resolved, project_epics
 from app.schemas.issue_context import (
     IssueContextAncestor,
     IssueContextChild,
     IssueContextResponse,
 )
-from app.services.backlog_service import BacklogService
+from app.services.backlog_service import (
+    BACKLOG_CATEGORY, BacklogService, initiative_filter, is_initiative_type, stage_parent,
+)
+from app.services.categories import UNFILLED_WORKLOG_CODE
+from app.services.planning_candidates import begin_plan_change
+from app.services.project_stages import _participates
 from app.services.category_resolver import CategoryResolver, reset_parent_context
 from app.services.event_bus import EventBroadcaster, get_event_bus
 from app.services.hierarchy_rules import EvaluationInput, classify, load_rules
@@ -40,6 +46,7 @@ class IssueTreeNode(BaseModel):
     key: str
     summary: str
     issue_type: str
+    stage_info: Optional[dict] = None
     status: str
     status_category: Optional[str] = None
     project_key: str
@@ -110,6 +117,7 @@ class IssueTreeRootNode(BaseModel):
     key: str
     summary: str
     issue_type: str
+    stage_info: Optional[dict] = None
     status: str
     status_category: Optional[str] = None
     project_key: str
@@ -158,7 +166,7 @@ class TreeRootsPage(BaseModel):
     focus_found: Optional[bool] = None
 
 
-INITIATIVES_CODE = "initiatives_rfa"
+INITIATIVES_CODE = BACKLOG_CATEGORY
 
 
 def _filter_query_by_tree_params(query, project_keys, teams, db: Session, primary_only: bool = False):
@@ -201,9 +209,9 @@ def _node_matches_tab(effective_code: Optional[str], verified: bool, tab: str) -
     if tab == "active":
         return (effective_code is not None
                 and effective_code not in ARCHIVE_CATEGORY_CODES
-                and effective_code != INITIATIVES_CODE)
+                and effective_code not in (INITIATIVES_CODE,"quarterly_tasks"))
     if tab == "initiatives":
-        return effective_code == INITIATIVES_CODE
+        return effective_code in (INITIATIVES_CODE,"quarterly_tasks")
     if tab == "archive_target":
         return effective_code == "archive_target"
     if tab == "archive":
@@ -223,10 +231,20 @@ def _apply_subgroups(db: Session, nodes: list, issues: list) -> list:
     resolver = SubgroupResolver(db)
     names = {g.id: g.name for g in db.query(TeamSubgroup).all()}
     issue_by_id = {i.id: i for i in issues}
+    ids=project_epics(db,issues)
+    stages={s.issue_id:s for s in db.query(ProjectStage).filter(ProjectStage.issue_id.in_(ids))} if ids else {}
+    peers=[s.peer_id for s in stages.values() if s.peer_id]
+    keys=dict(db.query(Issue.id,Issue.key).filter(Issue.id.in_(peers)).all()) if peers else {}
     for node in nodes:
         issue = issue_by_id.get(node.id)
         if issue is None:
             continue
+        if issue.id in ids:
+            stage=stages.get(issue.id)
+            if stage and (stage.team!=issue.team or stage.parent_id!=issue.parent_id):
+                stage=None
+            node.stage_info=dict(team=issue.team,kind=resolved(issue,stage),auto=issue.auto_stage,
+                                 manual=bool(stage or issue.manual_stage),linked=keys.get(stage.peer_id) if stage else None)
         node.assigned_subgroup_id = issue.assigned_subgroup_id
         node.subgroup_verified = (
             issue.subgroup_verified if issue.subgroup_verified is not None else True
@@ -470,7 +488,7 @@ def get_tree_counts(
         eff = effective(r)
         if eff is None:
             counts["stack"] += 1
-        elif eff == INITIATIVES_CODE:
+        elif eff in (INITIATIVES_CODE,"quarterly_tasks"):
             counts["initiatives"] += 1
         elif eff == "archive_target":
             counts["archive_target"] += 1
@@ -729,6 +747,7 @@ class LocateResponse(BaseModel):
     id: Optional[str] = None
     key: Optional[str] = None
     ancestor_ids: List[str] = []
+    tab: Optional[str] = None
 
 
 @router.get("/locate", response_model=LocateResponse)
@@ -745,6 +764,7 @@ def locate_issue(key: str, db: Session = Depends(get_db)):
     if not issue:
         return LocateResponse(found=False)
     ancestors: list[str] = []
+    category = issue.assigned_category
     cur = issue
     seen: set[str] = {issue.id}
     for _ in range(30):
@@ -753,10 +773,16 @@ def locate_issue(key: str, db: Session = Depends(get_db)):
         parent = db.get(Issue, cur.parent_id)
         if not parent:
             break
+        if not category and len(ancestors) < 20:
+            category = parent.assigned_category
         ancestors.insert(0, parent.id)
         seen.add(parent.id)
         cur = parent
-    return LocateResponse(found=True, id=issue.id, key=issue.key, ancestor_ids=ancestors)
+    tab = next(
+        name for name in ("stack", "active", "initiatives", "archive_target", "archive")
+        if _node_matches_tab(category, issue.category_verified, name)
+    )
+    return LocateResponse(found=True, id=issue.id, key=issue.key, ancestor_ids=ancestors, tab=tab)
 
 
 def _issue_is_container(db: Session, issue: Issue) -> bool:
@@ -776,12 +802,78 @@ def _issue_is_container(db: Session, issue: Issue) -> bool:
     ))
 
 
+class ProjectClassification(BaseModel):
+    team: str = Field(min_length=1, max_length=200)
+
+
+def _check_team(user, team: str) -> None:
+    if user.role == "manager" and user.default_team != team:
+        raise HTTPException(403, "Выберите свою команду")
+
+
+def _may_classify(issue: Issue, team: str, resolver: CategoryResolver) -> bool:
+    return (stage_parent(issue) and not issue.out_of_scope and not issue.parent_changed
+            and _participates(issue, team)
+            and resolver.resolve_for_issue(issue).category_code == UNFILLED_WORKLOG_CODE)
+
+
+@router.get("/project-offers")
+def project_offers(team: str = Query(min_length=1, max_length=200), db: Session = Depends(get_db),
+                   user=Depends(get_current_user)):
+    """Открытые инициативы участников, в том числе без дочерних задач."""
+    from app.models import BacklogItem
+    _check_team(user, team)
+    resolver = CategoryResolver(db)
+    rows = (db.query(Issue).outerjoin(BacklogItem, BacklogItem.issue_id == Issue.id)
+            .filter(initiative_filter(), Issue.assigned_category.is_(None),
+                    BacklogItem.archived_at.is_(None),
+                    or_(Issue.team == team, Issue.participating_teams.contains(team, autoescape=True)))
+            .order_by(Issue.key))
+    return [dict(id=i.id, key=i.key, title=i.summary, owner=i.team)
+            for i in rows if _may_classify(i, team, resolver)]
+
+
+@router.put("/{issue_id}/project")
+def classify_project(issue_id: str, body: ProjectClassification, db: Session = Depends(get_db),
+                     event_bus: EventBroadcaster = Depends(get_event_bus), user=Depends(get_current_user)):
+    """Одно общее решение. Этапы, оценки и выбор в сценариях команда не меняет."""
+    from app.models import BacklogItem
+    _check_team(user, body.team)
+    begin_plan_change(db)
+    issue = db.query(Issue).filter_by(id=issue_id).populate_existing().with_for_update().one_or_none()
+    if not issue or not is_initiative_type(issue.issue_type) or not _participates(issue, body.team):
+        raise HTTPException(409, "Проверьте тип инициативы и участие команды в Jira")
+    card = db.query(BacklogItem).filter_by(issue_id=issue_id).with_for_update().one_or_none()
+    if card and card.archived_at:
+        raise HTTPException(409, "Проект в архиве")
+    if issue.assigned_category == BACKLOG_CATEGORY:
+        return {"ok": True}
+    resolver = CategoryResolver(db)
+    if not _may_classify(issue, body.team, resolver):
+        raise HTTPException(409, "Инициатива уже разобрана или закрыта. Обновите список.")
+    issue.assigned_category = issue.category = BACKLOG_CATEGORY
+    issue.category_verified = True
+    reset_parent_context(db, issue, resolver)
+    BacklogService(db).sync_from_issue(issue)
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": [
+        "issues", "backlog", "planning", "projects", "analytics",
+    ]})
+    return {"ok": True}
+
+
+def _check_initiative_owner(issue: Issue, user) -> None:
+    if is_initiative_type(issue.issue_type) and issue.team:
+        _check_team(user, issue.team)
+
+
 @router.put("/{issue_id}/category")
 def set_issue_category(
     issue_id: str,
     body: SetCategoryRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Назначить категорию на задачу.
 
@@ -798,6 +890,7 @@ def set_issue_category(
     issue = db.get(Issue, issue_id)
     if not issue:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    _check_initiative_owner(issue, user)
     issue.assigned_category = body.category_code
     auto_excluded = False
     if body.category_code in ARCHIVE_CATEGORY_CODES and issue.include_in_analysis:
@@ -813,7 +906,7 @@ def set_issue_category(
 
     # Auto-sync BacklogItem (create/update/delete) по эффективной
     # категории. Flush внутри сервиса, commit здесь.
-    BacklogService(db).sync_from_issue(issue)
+    BacklogService(db).sync_from_issue(issue, restore_project=True)
 
     # Snapshot attributes before commit — commit() expires them and a
     # subsequent access would trigger a reload on a potentially rotated
@@ -948,6 +1041,7 @@ def batch_set_category(
     body: BatchCategoryRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Пакетное назначение категории на несколько задач.
 
@@ -979,6 +1073,7 @@ def batch_set_category(
         issue = db.get(Issue, issue_id)
         if not issue:
             continue
+        _check_initiative_owner(issue, user)
         issue.assigned_category = body.category_code
         if is_archive and issue.include_in_analysis:
             issue.include_in_analysis = False
@@ -991,7 +1086,7 @@ def batch_set_category(
         # Пересчитать denormalized category и синкнуть BacklogItem.
         issue.category = resolver.resolve_for_issue(issue).category_code
         reset_parent_context(db, issue, resolver)
-        backlog.sync_from_issue(issue)
+        backlog.sync_from_issue(issue, restore_project=True)
         updated += 1
         seen_targets.add(issue.id)
 
@@ -1001,6 +1096,7 @@ def batch_set_category(
         for d in walk(db, issue.id):
             if d.id in seen_targets:
                 continue
+            _check_initiative_owner(d, user)
             d.assigned_category = body.category_code
             if is_archive and d.include_in_analysis:
                 d.include_in_analysis = False
@@ -1046,6 +1142,7 @@ def verify_issue(
     body: VerifyRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    user=Depends(get_current_user),
 ):
     """Подтвердить категорию задачи (переводит из «Стека к разбору» в нужную вкладку).
 
@@ -1067,11 +1164,12 @@ def verify_issue(
     is_archive = apply_code and body.category_code in ARCHIVE_CATEGORY_CODES
 
     if apply_code:
+        _check_initiative_owner(issue, user)
         issue.assigned_category = body.category_code
         if is_archive and issue.include_in_analysis:
             issue.include_in_analysis = False
         issue.category = resolver.resolve_for_issue(issue).category_code
-        backlog.sync_from_issue(issue)
+        backlog.sync_from_issue(issue, restore_project=True)
 
     verified_count = 0
     if not issue.category_verified:
@@ -1086,6 +1184,7 @@ def verify_issue(
             # независимо от verified — иначе ранее верифицированные пустые потомки
             # остаются мёртвой зоной. Граница каскада — потомок с ручной категорией.
             for descendant in _walk_subtree_no_assigned(db, issue_id):
+                _check_initiative_owner(descendant, user)
                 descendant.assigned_category = body.category_code
                 if is_archive and descendant.include_in_analysis:
                     descendant.include_in_analysis = False
@@ -1694,3 +1793,11 @@ def get_issue_children(
         )
         for ch in matched
     ], matched)
+
+
+
+@router.put("/{iid}/stage-type")
+def set_stage_type(iid: str, body: Choice, db: Session=Depends(get_db), user=Depends(get_current_user)):
+    result=choose(db,iid,body,user)
+    get_event_bus().publish_nowait({"type":"entity_changed","entities":["issues","backlog","projects","planning"]})
+    return result

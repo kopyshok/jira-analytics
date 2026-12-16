@@ -222,6 +222,7 @@ export default function PlaneGantt({
     title: string;
     projectKey: string;
     priority: number | null;
+    queuePosition: number | null;
     phases: PhaseGroup[];
     totalHours: number;
     overload: boolean;
@@ -266,13 +267,15 @@ export default function PlaneGantt({
           title: sample.backlog_item_title,
           projectKey: projKey,
           priority: sample.priority ?? null,
+          queuePosition: sample.queue_position ?? null,
           phases: phaseGroups,
           totalHours: totalHrs,
           overload: hasOverload,
         };
       });
       initiatives.sort((a, b) =>
-        (b.priority ?? 0) - (a.priority ?? 0) || a.title.localeCompare(b.title, 'ru')
+        (a.queuePosition ?? Infinity) - (b.queuePosition ?? Infinity)
+        || (b.priority ?? 0) - (a.priority ?? 0) || a.title.localeCompare(b.title, 'ru')
       );
       const projTotal = initiatives.reduce((s, i) => s + i.totalHours, 0);
       return { key: projKey, initiatives, totalHours: projTotal };

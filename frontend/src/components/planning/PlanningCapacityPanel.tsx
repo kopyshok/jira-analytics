@@ -8,11 +8,10 @@ import { getRoleColor, roleChipPair } from '../../utils/roles';
 import type { AllocationResponse, ResourceBase, ResourceEmployee, ResourceSummaryOut } from '../../types/api';
 import RoleCapacityBar from './RoleCapacityBar';
 import { patchEmployee } from '../../api/employees';
-import { demandByAssigneeRole, demandByEmployee as demandByEmployeeOf } from '../../utils/planning';
+import { demandByAssigneeRole, demandByEmployee as demandByEmployeeOf, rolesWithDemand } from '../../utils/planning';
 import { plural } from '../../utils/plural';
 
-const CORE_ROLE_KEYS = ['analyst', 'dev', 'qa'] as const;
-type CoreRoleKey = (typeof CORE_ROLE_KEYS)[number];
+const CORE_ROLE_KEYS = ['analyst', 'dev', 'qa'];
 
 const ROLE_SORT_ORDER: string[] = ['RP', 'analyst', 'dev', 'qa', 'consultant', 'other'];
 const roleSortKey = (role: string | null | undefined): number => {
@@ -33,6 +32,7 @@ const ROLE_SHORT_LOCAL: Record<string, string> = {
 interface Props {
   resourceBase: ResourceBase | undefined;
   allocations: AllocationResponse[];
+  includedCount: number;
   quarter: string;
   scenarioId: string;
   summary?: ResourceSummaryOut;
@@ -43,14 +43,15 @@ function getRoleShort(role: string): string {
 }
 
 
-function PlanningCapacityPanelBase({ resourceBase, summary, allocations, quarter, scenarioId }: Props) {
+function PlanningCapacityPanelBase({ resourceBase, summary, allocations, includedCount, quarter, scenarioId }: Props) {
   const { data: roles = [] } = useRoles();
   const qc = useQueryClient();
   const setRoleMutation = useMutation({
     mutationFn: ({ employeeId, role }: { employeeId: string; role: string }) =>
       patchEmployee(employeeId, { role }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['planning', 'scenario', scenarioId, 'resource'] });
+      qc.invalidateQueries({ queryKey: ['planning', 'scenario', scenarioId] });
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations', scenarioId] });
       qc.invalidateQueries({ queryKey: ['employees'] });
     },
   });
@@ -128,25 +129,16 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, quarter
     ? { ...summary.available_for_backlog_by_role }
     : { ...resourceBase.role_totals };
 
-  // Для qa берём то же значение, что и верхняя таблица в строке «На бэклог»
-  // (норма минус обязательные работы). Раньше здесь подставлялись валовые
-  // часы внешнего тестировщика без вычета обяз. работ — правый блок
-  // показывал 680, а верхняя таблица 340.
-  const capacityByRole: Record<CoreRoleKey, number> = {
-    analyst: availableByRole['analyst'] ?? 0,
-    dev:     availableByRole['dev']     ?? 0,
-    qa:      availableByRole['qa']      ?? 0,
-  };
-
-  const infoRoles = roles.filter(
-    (r) => r.counts_in_planning && !(CORE_ROLE_KEYS as readonly string[]).includes(r.code),
+  const roleKeys = rolesWithDemand(
+    [...(summary?.roles ?? []), ...CORE_ROLE_KEYS, ...roles.filter(r => r.counts_in_planning).map(r => r.code)],
+    demandByEmployeeRole,
   );
 
-  const totalCapacity = Object.values(capacityByRole).reduce((s, v) => s + v, 0)
-    + infoRoles.reduce((s, r) => s + (availableByRole[r.code] ?? 0), 0);
+  const totalCapacity = summary?.available_for_backlog_total ??
+    roleKeys.reduce((s, role) => s + (availableByRole[role] ?? 0), 0);
   const totalDemand = Object.values(demandByEmployeeRole).reduce((s, v) => s + v, 0);
   const overallOver = Object.entries(demandByEmployeeRole).some(
-    ([role, d]) => d > (availableByRole[role] ?? 0) && (availableByRole[role] ?? 0) > 0,
+    ([role, d]) => d > (availableByRole[role] ?? 0),
   );
   const freeHours = Math.max(0, Math.round(totalCapacity - totalDemand));
   const freePct = totalCapacity > 0
@@ -154,9 +146,7 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, quarter
     : 0;
   const plannedPct = totalCapacity > 0
     ? Math.min(100, (totalDemand / totalCapacity) * 100)
-    : 0;
-
-  const includedCount = allocations.filter((a) => a.included).length;
+    : totalDemand > 0 ? 100 : 0;
 
   // Секции групп: сотрудники группы + её ёмкость по ролям. «Без группы» —
   // последней и только если в ней кто-то есть часами или спросом (иначе
@@ -219,22 +209,13 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, quarter
     employees: ResourceEmployee[],
   ) => (
     <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {CORE_ROLE_KEYS.map((r) => (
+      {roleKeys.map((r) => (
         <RoleCapacityBar
           key={r}
           role={r}
           demand={demand[r] ?? 0}
           capacity={capacity[r] ?? 0}
           employeeCount={employees.filter((e) => e.role === r).length}
-        />
-      ))}
-      {infoRoles.map((r) => (
-        <RoleCapacityBar
-          key={r.code}
-          role={r.code}
-          demand={demand[r.code] ?? 0}
-          capacity={capacity[r.code] ?? 0}
-          employeeCount={employees.filter((e) => e.role === r.code).length}
         />
       ))}
     </div>
@@ -340,8 +321,8 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, quarter
                     ? (demandByEmployeeGroup[sectionId]?.[e.employee_id] ?? 0)
                     : (demandByEmployee[e.employee_id] ?? 0);
                   const empCapacity = hours;
-                  const pct = empCapacity > 0 ? Math.min((empDemand / empCapacity) * 100, 100) : 0;
-                  const over = empDemand > empCapacity && empCapacity > 0;
+                  const pct = empCapacity > 0 ? Math.min((empDemand / empCapacity) * 100, 100) : empDemand > 0 ? 100 : 0;
+                  const over = empDemand > empCapacity;
                   return (
                     <>
                       <div style={{ position: 'relative', height: 5, background: DARK_THEME.darkAccent, borderRadius: 2, overflow: 'hidden', marginTop: 4 }}>

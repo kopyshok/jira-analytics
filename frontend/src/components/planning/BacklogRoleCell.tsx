@@ -60,8 +60,9 @@ export default function BacklogRoleCell({
   ) : undefined;
 
   const cell = (
-    <div
+    <div className={empty ? "brc-cell brc-empty" : "brc-cell"}
       style={{
+        ...{ '--brc-color': color },
         flex: 1,
         minWidth: 52,
         borderRadius: 6,

@@ -215,6 +215,7 @@ export interface IssueTreeNode {
 }
 
 export interface IssueTreeRootNode {
+  stage_info?: {kind:string|null;team:string;manual:boolean;auto:string|null;linked:string|null}|null;
   id: string;
   key: string;
   summary: string;
@@ -552,7 +553,18 @@ export interface MultiTeamProgress {
   teams: MultiTeamTeamTake[];
 }
 
-export interface BacklogChild {
+interface StagePeople {
+  people_source_key?: string | null;
+  assignee_employee_id?: string | null;
+  assignee_display_name?: string | null;
+  developer_employee_id?: string | null;
+  developer_display_name?: string | null;
+  customer?: string | null;
+}
+
+export interface BacklogChild extends StagePeople {
+  priority?: number | null;
+  team?: string | null;
   id: string;            // backlog_item.id (нужен для PATCH /included)
   issue_id: string;
   key: string;
@@ -580,6 +592,9 @@ export interface BacklogChild {
 }
 
 export interface BacklogItemResponse {
+  project_included?: boolean | null;
+  people_source_key?: string | null;
+  project_priorities?: Record<string, number | null> | null;
   id: string;
   title: string;
   project_id: string | null;
@@ -610,7 +625,10 @@ export interface BacklogItemResponse {
   participating_teams?: string[];
   is_multi_team?: boolean;
   planning_mode_locked?: boolean;
-  parent_context?: {
+  parent_context?: StagePeople & {
+    project_included?: boolean | null;
+    subgroup_id?: string | null;
+    project_priorities?: Record<string, number | null> | null;
     key: string;
     title: string;
     team: string | null;
@@ -781,6 +799,8 @@ export interface SubgroupFlowItem {
 }
 
 export interface AllocationResponse {
+  people_source_key?: string | null;
+  project_priority?: boolean;
   id: string;
   scenario_id: string;
   backlog_item_id: string;
@@ -817,6 +837,8 @@ export interface AllocationResponse {
   subgroup_id?: string | null;
   /** Эпик мультикомандной RFA: сколько команд RFA уже взяли работу. */
   multi_team_progress?: MultiTeamProgress | null;
+  /** Часы проекта заданы оценкой команды на квартал. */
+  project_estimate?: 'project' | null;
 }
 
 // === Scenario rules ===

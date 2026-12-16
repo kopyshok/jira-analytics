@@ -1107,13 +1107,14 @@ html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
   /* ---------- строка состояния ---------- */
   & .pult-status {
     flex: none;
-    height: 32px;
+    min-height: 32px;
     box-sizing: border-box;
-    padding: 0 12px;
+    padding: 4px 12px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 4px 16px;
     background: var(--p-key);
     color: #E7E5E0;
     font-family: var(--font-mono);
@@ -1129,6 +1130,7 @@ html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
   }
   & .pult-status::-webkit-scrollbar { display: none; }
   & .pult-sb-group { display: flex; align-items: center; gap: 14px; flex: none; }
+  & .pult-sb-right { margin-left: auto; }
   & .pult-sb-field { display: inline-flex; align-items: center; gap: 6px; }
   & .pult-sb-cap {
     font-family: var(--font-mono);
@@ -1324,7 +1326,7 @@ html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
 /* Ноутбук (1366–1500): подписи органов и имя пользователя прячутся (имя — в подсказке у инициалов) */
 @media (max-width: 1500px) {
   html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
-    & .pult-status { gap: 10px; }
+    & .pult-status { column-gap: 10px; }
     & .pult-sb-group { gap: 10px; }
     & .pult-sb-cap,
     & .pult-sb-name { display: none; }
@@ -1334,7 +1336,7 @@ html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
 /* Узкий экран: строка состояния переносится, переключатель режимов прокручивается */
 @media (max-width: 1100px) {
   html[data-theme="aurora"][data-mode="light"][data-skin="pult"] {
-    & .pult-status { height: auto; min-height: 32px; flex-wrap: wrap; padding: 4px 10px; row-gap: 4px; overflow: visible; white-space: normal; }
+    & .pult-status { padding: 4px 10px; overflow: visible; white-space: normal; }
     & .pult-sb-group { flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; row-gap: 4px; }
     & .pult-sb-cap { display: none; }
   }

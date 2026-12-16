@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Spin } from 'antd';
+import { Card, Spin, Table, Tag } from 'antd';
 import { useProjectPlan } from '../../hooks/useProjects';
 import { WorkTypeRings } from './plan/WorkTypeRings';
 import { PhaseTimeline } from './plan/PhaseTimeline';
@@ -41,6 +41,30 @@ export const ProjectPlanView: React.FC<Props> = ({ projectKey, year, quarter }) 
         totalFact={data.total_fact}
         totalPct={data.total_pct}
       />
+
+      {!!data.team_hours?.length && (
+        <Card
+          size="small"
+          title={cardTitle(`Команды квартала · утверждено ${data.team_hours.filter(t => t.status === 'approved').reduce((s, t) => s + t.hours, 0).toLocaleString('ru')} ч`)}
+          style={cardStyle}
+          styles={{ header: { borderColor: 'var(--hairline, rgba(255,255,255,0.06))' }, body: { padding: 12 } }}
+        >
+          <Table
+            size="small"
+            pagination={false}
+            rowKey="team"
+            dataSource={data.team_hours}
+            columns={[
+              { title: 'Команда', dataIndex: 'team' },
+              { title: 'Сценарий', render: (_, t) => (
+                <>{t.scenario} <Tag color={t.status === 'approved' ? 'green' : 'default'}>{t.status === 'approved' ? 'утверждён' : 'черновик'}</Tag></>
+              ) },
+              { title: 'В сценарии', render: (_, t) => t.stages.map(k => k === data.key ? 'проект целиком' : k).join(', ') },
+              { title: 'Часы', dataIndex: 'hours', align: 'right', render: (h: number) => h.toLocaleString('ru') },
+            ]}
+          />
+        </Card>
+      )}
 
       <Card
         size="small"

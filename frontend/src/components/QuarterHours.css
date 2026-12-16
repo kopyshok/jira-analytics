@@ -1,0 +1,21 @@
+.qh { display: grid; min-width: 0; gap: 7px; }
+.qh-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.qh-scroll { overflow: auto; }
+.qh table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.qh th, .qh td { text-align: right; white-space: nowrap; padding: 6px 10px; border-bottom: 1px solid var(--hairline, rgba(135,148,165,.23)); }
+.qh th:first-child { text-align: left; }
+.qh thead th { color: var(--text-muted, inherit); font-size: 12px; }
+.qh tbody th { font-weight: 500; }
+.qh small { display: block; opacity: .8; white-space: normal; max-width: 300px; font-size: 12px; }
+.qh td.qh-plan, .qh tr.qh-total > * { font-weight: 700; }
+.qh-total { background: var(--row-included-bg, rgba(15,162,165,.12)); }
+.qh-stages { padding: 8px 0; border-block: 1px solid var(--hairline, rgba(135,148,165,.23)); }
+.qh-stages summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.qh-stage { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 8px 0; font-size: 13px; }
+.qh-stage > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qh-stage .ant-checkbox-wrapper { font-size: 13px; }
+.qh-stage .ant-checkbox-wrapper span:last-child { white-space: normal; }
+.qh-fields { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.qh-fields label { display: grid; flex: 1 1 100px; gap: 5px; font-size: 13px; }
+.qh-fields .ant-input-number { width: 100%; }
+.qh-fields strong { padding: 6px 0; white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -1,9 +1,9 @@
 """Кто из команд уже взял мультикомандную RFA в работу (только чтение).
 
-Мультикомандную RFA каждая команда планирует своим эпиком в своём сценарии.
+Каждая команда планирует проект в своём сценарии. В старых версиях включали эпик.
 По каждой команде-участнице считаем:
 
-- ``taken`` — хотя бы один эпик команды под RFA включён в утверждённый
+- ``taken`` — проект или хотя бы один эпик команды включён в утверждённый
   сценарий своей команды текущего или будущего квартала (черновики, прошлые
   кварталы и сценарии другой команды не в счёт);
 - ``done`` — иначе, если хотя бы один эпик команды выполнен (закрыт в Jira, не
@@ -19,7 +19,7 @@
 по правилам иерархии (задачи и подзадачи OS/PMD и т.п.).
 
 Четыре запроса на любой набор RFA: сами RFA, правила иерархии, их эпики,
-включения эпиков в утверждённые сценарии.
+включения проектов и эпиков в утверждённые сценарии.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from app.models import BacklogItem, Issue, PlanningScenario, Project, ScenarioAllocation
 from app.services.backlog_service import (
     CANCEL_STATUSES,
+    is_initiative_type,
     parse_participating_teams,
     teams_make_multi_team,
 )
@@ -50,7 +51,7 @@ _CHUNK = 500
 
 @dataclass(frozen=True)
 class ScenarioMark:
-    """Утверждённый сценарий, в который команда включила свой эпик."""
+    """Утверждённый сценарий, в который команда включила проект или свой эпик."""
 
     id: str
     name: str
@@ -146,14 +147,17 @@ def multi_team_progress(
     current = (today.year, (today.month - 1) // 3 + 1)
 
     rfas: dict[str, tuple[Optional[str], list[str]]] = {}
+    projects: set[str] = set()
     for chunk in _chunks(ids):
-        for rfa_id, team, raw in (
-            db.query(Issue.id, Issue.team, Issue.participating_teams)
+        for rfa_id, team, raw, issue_type in (
+            db.query(Issue.id, Issue.team, Issue.participating_teams, Issue.issue_type)
             .filter(Issue.id.in_(chunk))
             .all()
         ):
             if teams_make_multi_team(team, raw):
                 rfas[rfa_id] = (team, parse_participating_teams(raw))
+                if is_initiative_type(issue_type):
+                    projects.add(rfa_id)
     if not rfas:
         return {}
 
@@ -183,12 +187,19 @@ def multi_team_progress(
                 continue
             epics[epic_id] = _Epic(rfa_id, team, status_category == "done")
 
-    # Включения эпиков в утверждённые сценарии своей команды: текущий и будущие
+    epic_teams: dict[str, set[str]] = {}
+    done_teams: dict[str, set[str]] = {}
+    for epic in epics.values():
+        epic_teams.setdefault(epic.rfa_id, set()).add(epic.team)
+        if epic.done:
+            done_teams.setdefault(epic.rfa_id, set()).add(epic.team)
+
+    # Включения проектов и этапов: текущий и будущие
     # кварталы — «взят»; у выполненных эпиков — и прошлые, для подписи.
     planned: dict[tuple[str, str], set[ScenarioMark]] = {}  # (rfa_id, team) → сценарии
     done_marks: dict[tuple[str, str], set[ScenarioMark]] = {}
-    for chunk in _chunks(list(epics)):
-        for epic_id, sid, name, year, quarter, scenario_team in (
+    for chunk in _chunks(list(projects.union(epics))):
+        for issue_id, sid, name, year, quarter, scenario_team in (
             db.query(
                 BacklogItem.issue_id,
                 PlanningScenario.id,
@@ -206,27 +217,26 @@ def multi_team_progress(
             )
             .all()
         ):
-            epic = epics[epic_id]
-            # Эпик переехал к другой команде — её прежний план не в счёт.
-            # Сценарий без команды (на всех) считается.
-            if scenario_team is not None and scenario_team != epic.team:
-                continue
             q = _quarter_number(quarter)
             if year is None or q is None:
                 continue
             mark = ScenarioMark(sid, name, year, q)
-            key = (epic.rfa_id, epic.team)
-            if (year, q) >= current:
-                planned.setdefault(key, set()).add(mark)
-            if epic.done:
-                done_marks.setdefault(key, set()).add(mark)
-
-    epic_teams: dict[str, set[str]] = {}
-    done_teams: dict[str, set[str]] = {}
-    for epic in epics.values():
-        epic_teams.setdefault(epic.rfa_id, set()).add(epic.team)
-        if epic.done:
-            done_teams.setdefault(epic.rfa_id, set()).add(epic.team)
+            targets = []
+            epic = epics.get(issue_id)
+            # В старом общем сценарии команда однозначно задана самим этапом.
+            if epic and scenario_team in (None, epic.team):
+                targets.append(epic)
+            # Для общего проекта команду определяет сценарий, а не владелец Jira.
+            if issue_id in projects and scenario_team and (
+                scenario_team == rfas[issue_id][0] or scenario_team in rfas[issue_id][1]
+            ):
+                targets.append(_Epic(issue_id, scenario_team, scenario_team in done_teams.get(issue_id, ())))
+            for target in targets:
+                key = (target.rfa_id, target.team)
+                if (year, q) >= current:
+                    planned.setdefault(key, set()).add(mark)
+                if target.done:
+                    done_marks.setdefault(key, set()).add(mark)
 
     result: dict[str, RfaProgress] = {}
     for rfa_id, (rfa_team, participating) in rfas.items():

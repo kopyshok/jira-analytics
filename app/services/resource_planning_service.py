@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar as cal_module
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import groupby
 from typing import Dict, List, Optional, Set, Tuple
@@ -12,7 +13,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from dateutil.relativedelta import relativedelta
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models import (
     Absence,
@@ -32,6 +33,8 @@ from app.services.jira_developer import jira_developers_for_items
 from app.services.involvement_default_service import effective_for_phase, team_defaults
 from app.services.personal_settings import personal_for
 from app.services.plan_common import PHASE_LABEL
+from app.services.project_people import People, approved_projects, jira_source, people_for, team_sources
+from app.services.project_stages import EPICS, _initiative, project_period, team_priorities
 from app.services.rcpsp_leveler import RcpspLeveler
 
 PHASE_ORDER = ["analyst", "dev", "qa", "opo"]
@@ -60,6 +63,60 @@ ANALYST_ROLES = {
 }
 # Роли пула разработки.
 DEV_ROLES = {"разработчик", "developer", "dev", "программист"}
+
+
+class ProjectPinConflict(ValueError):
+    """Перенос ручной раскладки требует решения руководителя."""
+
+
+@dataclass(frozen=True)
+class ResourceItem:
+    """Данные команды отдельно от общей инициативы и её часов в сценарии."""
+
+    people: People
+    priority: Optional[int]
+    jira_item: Optional[BacklogItem]
+
+
+def resource_items(db: Session, plan: ResourcePlan, items: List[BacklogItem]) -> Dict[str, ResourceItem]:
+    """Расчёт и диаграмма используют квартал плана и зафиксированные решения утверждённой версии."""
+    period = project_period(plan)
+    sources = team_sources(db, plan.team, items, period=period)
+    frozen = approved_projects(db, plan.scenario_id, plan.team)
+    ranks = team_priorities(db, [it.issue_id for it in items if it.issue_id], plan.team, period)
+    return {
+        it.id: ResourceItem(
+            frozen[it.id].people if it.id in frozen else people_for(it, sources),
+            frozen[it.id].priority if it.id in frozen else ranks.get(it.issue_id, it.priority),
+            jira_source(it, sources),
+        )
+        for it in items
+    }
+
+
+def queue_positions(
+    db: Session, plan: ResourcePlan, items: List[BacklogItem], context: Dict[str, ResourceItem],
+) -> Dict[str, int]:
+    """Сначала порядок сценария. Для старых строк без порядка — приоритет."""
+    positions = dict(db.execute(
+        select(ScenarioAllocation.backlog_item_id, ScenarioAllocation.sort_order).where(
+            ScenarioAllocation.scenario_id == plan.scenario_id,
+            ScenarioAllocation.included_flag.is_(True),
+        )
+    ).all()) if plan.scenario_id else {}
+
+    def key(item: BacklogItem):
+        order = positions.get(item.id)
+        priority = context[item.id].priority
+        # Шкала 1..10. У проектов первый номер высший, у старых идей — десятый.
+        project = item.issue and (
+            _initiative(item.issue) or (item.issue.issue_type in EPICS and item.issue.parent_id)
+        )
+        if priority is not None and not project:
+            priority = 11 - priority
+        return (order is None, order, priority is None, priority, item.title, item.id)
+
+    return {item.id: i for i, item in enumerate(sorted(items, key=key), 1)}
 
 
 def opo_part(role: Optional[str]) -> str:
@@ -494,6 +551,11 @@ class ResourcePlanningService:
         self._load_plan_context(plan)
 
         items = self._load_items(plan)
+        context = resource_items(self.db, plan, items)
+        queue = queue_positions(self.db, plan, items, context)
+        items.sort(key=lambda it: queue[it.id])
+        alloc_by_item = self._load_alloc_by_item(plan)
+        self._retain_project_pins(plan, items, alloc_by_item)
         # Задача ушла из сценария (сняли «В план», выключили в сценарии) —
         # её строки, даже закреплённые, больше не план и никого не занимают.
         # Убираем до снимков ниже: закреп исполнителя ушедшей задачи не
@@ -639,10 +701,6 @@ class ResourcePlanningService:
             self.db.commit()
             return
 
-        # {item_id: allocation} — чтобы пер-роль часы читались через
-        # effective_estimate_hours (override приоритетнее BacklogItem).
-        alloc_by_item = self._load_alloc_by_item(plan)
-
         q_start, q_end, q_end_extended = self._quarter_bounds_extended(plan)
         # q_end_extended = q_end + 1 месяц — буфер spillover. Assignments
         # с seg_end > q_end (строгий конец квартала) получают out_of_quarter=True.
@@ -651,14 +709,20 @@ class ResourcePlanningService:
         # Привлечённые: закреплены вручную, стоят «Разработчиком» в Jira,
         # выбраны исполнителем строки в сценарии вручную или стоят в колонке
         # «Разработчик» сценария, но в команде плана не состояли ни дня квартала.
-        jira_dev = jira_developers_for_items(self.db, items, q_start, q_end)
+        # У общего проекта поиск по всей ветке забирал разработчика другой команды.
+        source_devs = jira_developers_for_items(
+            self.db, [r.jira_item for r in context.values() if r.jira_item], q_start, q_end
+        )
+        jira_dev = {
+            iid: source_devs[r.jira_item.id]
+            for iid, r in context.items() if r.jira_item and r.jira_item.id in source_devs
+        }
         manual_executors = {
-            it.assignee_employee_id
-            for it in items
-            if it.assignee_manual and it.assignee_employee_id
+            r.people.assignee_employee_id for r in context.values()
+            if r.people.assignee_manual and r.people.assignee_employee_id
         }
         manual_developers = {
-            it.developer_employee_id for it in items if it.developer_employee_id
+            r.people.developer_employee_id for r in context.values() if r.people.developer_employee_id
         }
         team_ids = {e.id for e in team_employees}
         # Закреплённые — по всем строкам: у двух частей ОПЭ один ключ в pinned_map.
@@ -768,7 +832,7 @@ class ResourcePlanningService:
         preempt_locked: Dict[str, set] = {eid: set() for eid in avail.keys()}
 
         emp_group, item_group = self._subgroup_context(
-            plan, employees, items, q_start, q_end
+            plan, employees, items, q_start, q_end, context=context
         )
         # Потолок «свои не влезают» — ёмкость сотрудника внутри квартала.
         quarter_capacity = {
@@ -785,6 +849,7 @@ class ResourcePlanningService:
             capacity=quarter_capacity,
             jira_dev=jira_dev,
             borrowed=borrowed,
+            context=context,
         )
 
         # Mutable remaining hours copy
@@ -1461,10 +1526,10 @@ class ResourcePlanningService:
         # времени у него — конфликт. Флаг закрепления не ставим — у него другой
         # смысл (переживает пересчёт, отметка «закреплено вручную» на диаграмме).
         locked_devs = {
-            (it.id, "dev"): it.developer_employee_id
-            for it in items
-            if it.developer_employee_id
-            and assignments_by_role["dev"].get(it.id) == it.developer_employee_id
+            (iid, "dev"): r.people.developer_employee_id
+            for iid, r in context.items()
+            if r.people.developer_employee_id
+            and assignments_by_role["dev"].get(iid) == r.people.developer_employee_id
         }
         leveling_events = leveler.level(
             new_assignments, raw_avail, q_end_extended, role_pools,
@@ -1700,7 +1765,7 @@ class ResourcePlanningService:
                 # дневной ёмкости (например 0.8 ч из 7.2), остаток оставляем
                 # доступным для следующей по приоритету инициативы — spillover
                 # на тот же день. Приоритет сохраняется: items обрабатываются
-                # в порядке убывания priority, поэтому младшие задачи увидят
+                # в порядке очереди сценария, поэтому младшие задачи увидят
                 # leftover только после того, как старшие закончили распределение.
                 emp_days[d] = 0.0
                 remaining_h = round(remaining_h - used, 2)
@@ -1748,14 +1813,66 @@ class ResourcePlanningService:
         )
         return segs
 
+    def _retain_project_pins(
+        self, plan: ResourcePlan, items: List[BacklogItem], allocations: Dict[str, ScenarioAllocation],
+    ) -> None:
+        """Перенести раскладку этапа до очистки выбывших строк. Идентификаторы и связи сохраняются."""
+        projects = {it.issue_id: it for it in items if it.issue and _initiative(it.issue)}
+        if not projects or not plan.team:
+            return
+        rows = self.db.scalars(
+            select(ResourcePlanAssignment)
+            .options(joinedload(ResourcePlanAssignment.backlog_item).joinedload(BacklogItem.issue))
+            .where(ResourcePlanAssignment.plan_id == plan.id)
+        ).all()
+        groups = defaultdict(list)
+        for row in rows:
+            issue = row.backlog_item.issue
+            if not issue:
+                continue
+            if issue.id in projects:
+                groups[issue.id].append(row)
+            elif (issue.issue_type in EPICS and issue.team == plan.team
+                  and issue.parent_id in projects and row.backlog_item_id not in allocations):
+                groups[issue.parent_id].append(row)
+
+        for pid, group in groups.items():
+            project = projects[pid]
+            old = [a for a in group if a.backlog_item_id != project.id]
+            if len({a.backlog_item_id for a in group}) > 1:
+                if any(a.is_pinned or a.predecessors_user_set for a in old):
+                    raise ProjectPinConflict(
+                        f"{project.issue.key}. В плане несколько этапов с ручными правками. "
+                        "Сверьте закрепления и связи, снимите их у этапов и повторите расчёт."
+                    )
+                group = [a for a in group if a.backlog_item_id == project.id]
+            for phase in {a.phase for a in group if a.pinned_start or a.pinned_split}:
+                parts = [a for a in group if a.phase == phase]
+                expected = self._phase_hours(project, phase, allocations)
+                total = sum(a.hours_allocated or 0 for a in parts)
+                if abs(expected - total) <= 0.01:
+                    continue
+                if len(parts) == 1 and not parts[0].pinned_split and expected > 0 and phase != "opo":
+                    parts[0].hours_allocated = expected
+                    continue
+                raise ProjectPinConflict(
+                    f"{project.issue.key}. {PHASE_LABEL.get(phase, phase)} — закреплено {total:g} ч, "
+                    f"в сценарии {expected:g} ч. Сверьте оценку или снимите закрепление "
+                    "и разбивку фазы перед пересчётом."
+                )
+            for row in group:
+                if row.backlog_item_id != project.id:
+                    row.backlog_item = project
+        self.db.flush()
+
     def _load_items(self, plan: ResourcePlan) -> List[BacklogItem]:
-        """Загрузить включённые инициативы сценария, отсортированные по приоритету."""
+        """Загрузить включённые инициативы сценария."""
         if plan.scenario_id:
-            from sqlalchemy.orm import joinedload
             rows = (
                 self.db.execute(
                     select(BacklogItem)
-                    .options(joinedload(BacklogItem.issue))
+                    .options(joinedload(BacklogItem.issue), joinedload(BacklogItem.assignee),
+                             joinedload(BacklogItem.developer))
                     .join(
                         ScenarioAllocation,
                         ScenarioAllocation.backlog_item_id == BacklogItem.id,
@@ -1764,7 +1881,6 @@ class ResourcePlanningService:
                         ScenarioAllocation.scenario_id == plan.scenario_id,
                         ScenarioAllocation.included_flag == True,  # noqa: E712
                     )
-                    .order_by(BacklogItem.priority.desc().nullslast())
                 )
                 .scalars()
                 .all()
@@ -1962,6 +2078,7 @@ class ResourcePlanningService:
         capacity: Optional[Dict[str, float]] = None,
         jira_dev: Optional[Dict[str, str]] = None,
         borrowed: Optional[set] = None,
+        context: Optional[Dict[str, ResourceItem]] = None,
     ) -> Dict[str, Dict[str, Optional[str]]]:
         """{phase: {item_id: employee_id|None}} с учётом ролей и закреплений.
 
@@ -2022,14 +2139,15 @@ class ResourcePlanningService:
         for item in items:
             an_hours = self._phase_hours(item, "analyst", alloc_by_item)
             dev_hours = self._phase_hours(item, "dev", alloc_by_item)
+            people = context[item.id].people if context else item
             executor_id, executor_phase = self._scenario_executor(
-                item, all_by_id, by_id, by_name, an_hours
+                people, all_by_id, by_id, by_name, an_hours
             )
             # Разработчик из колонки сценария (выбран вручную). Тогда
             # исполнитель строки идёт на анализ, какая бы ни была роль; один
             # человек не ведёт обе фазы — совпал с разработчиком, анализ
             # подбирается из пула.
-            dev_col = item.developer_employee_id
+            dev_col = people.developer_employee_id
             if dev_col not in all_by_id:
                 dev_col = None
             if dev_col:
@@ -2069,7 +2187,7 @@ class ResourcePlanningService:
                 and executor_id
                 and executor_phase == "dev"
                 and (
-                    item.assignee_manual
+                    people.assignee_manual
                     or load[executor_id] + dev_hours
                     <= capacity.get(executor_id, float("inf"))
                 )
@@ -2104,7 +2222,7 @@ class ResourcePlanningService:
 
     def _scenario_executor(
         self,
-        item: BacklogItem,
+        item: BacklogItem | People,
         all_by_id: Dict[str, Employee],
         team_by_id: Dict[str, Employee],
         by_name: Dict[str, str],
@@ -2124,9 +2242,9 @@ class ResourcePlanningService:
             emp = all_by_id.get(eid) if eid else None
         else:
             emp = team_by_id.get(eid) if eid else None
-            issue = item.issue
-            if emp is None and issue is not None and issue.assignee_display_name:
-                name_id = by_name.get(issue.assignee_display_name.strip().lower())
+            source = item.issue if isinstance(item, BacklogItem) else item
+            if emp is None and source is not None and source.assignee_display_name:
+                name_id = by_name.get(source.assignee_display_name.strip().lower())
                 emp = team_by_id.get(name_id) if name_id else None
         if emp is None:
             return None, None
@@ -2186,6 +2304,7 @@ class ResourcePlanningService:
         items: List[BacklogItem],
         q_start: date,
         q_end: date,
+        context: Optional[Dict[str, ResourceItem]] = None,
     ) -> Tuple[Dict[str, Set[str]], Dict[str, str]]:
         """({сотрудник: его группы в квартале}, {item_id: группа}) для команды с делением.
 
@@ -2210,9 +2329,10 @@ class ResourcePlanningService:
         }
         item_group: Dict[str, str] = {}
         for it in items:
+            people = context[it.id].people if context else None
             gid = ss.work_group(
-                getattr(it.issue, "effective_subgroup_id", None) if it.issue else None,
-                records.get(it.assignee_employee_id or "", []),
+                people.subgroup_id if people else getattr(it.issue, "effective_subgroup_id", None),
+                records.get((people.assignee_employee_id if people else it.assignee_employee_id) or "", []),
                 q_start,
                 q_end,
             )
@@ -2481,6 +2601,54 @@ class ResourcePlanningService:
                             )
                         )
                 prev_phase_rows = cur_rows
+
+        self._link_project_stages(by_item, items_user_touched, existing_pairs)
+
+    def _link_project_stages(self, by_item, items_user_touched, existing_pairs) -> None:
+        """Discovery раньше Delivery: этапы одного проекта в одном плане.
+
+        Первая фаза Delivery ждёт последнюю фазу Discovery. Правленные вручную
+        Delivery не трогаем, как и цепочку внутри этапа.
+        """
+        from app.models import BacklogItem, Issue, PhasePredecessor
+        from app.services.stage_rules import resolved
+
+        if len(by_item) < 2:
+            return
+        rows = self.db.execute(
+            select(BacklogItem.id, Issue)
+            .join(Issue, Issue.id == BacklogItem.issue_id)
+            .where(BacklogItem.id.in_(list(by_item)), Issue.parent_id.isnot(None))
+        ).all()
+        projects: Dict[str, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))
+        for item_id, issue in rows:
+            kind = resolved(issue)
+            if kind in ("discovery", "delivery"):
+                projects[issue.parent_id][kind].append(item_id)
+
+        def edge_rows(item_id: str, last: bool) -> List[ResourcePlanAssignment]:
+            phases = [ph for ph in PHASE_ORDER if by_item[item_id].get(ph)]
+            if not phases:
+                return []
+            rows_ = by_item[item_id][phases[-1] if last else phases[0]]
+            return [max(rows_, key=lambda x: x.part_number or 1)] if last else rows_
+
+        for kinds in projects.values():
+            for disc in kinds.get("discovery", []):
+                tail = edge_rows(disc, last=True)
+                for deliv in kinds.get("delivery", []):
+                    if deliv in items_user_touched or not tail:
+                        continue
+                    pred = tail[0]
+                    for succ in edge_rows(deliv, last=False):
+                        pair = (succ.id, pred.id)
+                        if not succ.id or not pred.id or pair in existing_pairs:
+                            continue
+                        existing_pairs.add(pair)
+                        self.db.add(PhasePredecessor(
+                            successor_assignment_id=succ.id,
+                            predecessor_assignment_id=pred.id,
+                        ))
 
     def _load_predecessors(self, plan_id: str) -> Dict[str, List[str]]:
         """Загрузить рёбра предшественников плана: {succ_id: [pred_id, ...]}."""
