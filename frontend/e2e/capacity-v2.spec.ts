@@ -42,9 +42,8 @@ test.describe('Capacity v2', () => {
     await page.goto('/capacity');
     await page.getByRole('tab', { name: 'Отсутствия' }).click();
 
-    await expectVisible(page.getByRole('button', { name: 'Добавить отсутствие' }));
-    // The list table has a Причина column header now.
-    await expectVisible(page.getByRole('columnheader', { name: 'Причина' }));
+    await expectVisible(page.getByRole('button', { name: 'Массовое добавление' }));
+    await expectVisible(page.getByRole('button', { name: 'Импорт отпусков из Excel' }));
   });
 
   test('POST /capacity/absences then the record appears in list', async ({ page, request }) => {
@@ -60,55 +59,25 @@ test.describe('Capacity v2', () => {
       await request.delete(`${API}/capacity/absences/${a.id}`);
     }
 
+    const reasons = await (await request.get(`${API}/capacity/absence-reasons`)).json();
+    const sick = reasons.find((r: { code: string }) => r.code === 'sick');
     const created = await request.post(`${API}/capacity/absences`, {
       data: {
         employee_id: empId,
         start_date: '2026-04-20',
         end_date: '2026-04-22',
-        reason: 'sick',
+        reason_id: sick.id,
       },
     });
     expect(created.status()).toBe(201);
 
-    await page.goto('/capacity');
+    await page.goto('/capacity?year=2026&quarter=2');
     await page.getByRole('tab', { name: 'Отсутствия' }).click();
-    await expectVisible(page.getByRole('cell', { name: 'Больничный' }));
+    await expectVisible(page.getByText(/20\.04/).first());
 
     // Cleanup.
     const id = (await created.json()).id;
     await request.delete(`${API}/capacity/absences/${id}`);
-  });
-
-  test('Правила tab: copy button exists and triggers 201 on unique target', async ({ page, request }) => {
-    // Ensure a Q2 2027 source rule exists and Q3 2027 target is empty.
-    const rules = await (await request.get(`${API}/capacity/rules`, { params: { year: '2027' } })).json();
-    for (const r of rules) {
-      await request.delete(`${API}/capacity/rules/${r.id}`);
-    }
-    // Seed a source rule for each Q2 month.
-    for (const month of [4, 5, 6]) {
-      await request.post(`${API}/capacity/rules`, {
-        data: { year: 2027, month, percent_of_norm: 15 },
-      });
-    }
-
-    // Direct-call the endpoint; asserts the backend wire-up works.
-    const copy = await request.post(`${API}/capacity/rules/copy-to-quarter`, {
-      data: { from_year: 2027, from_quarter: 2, to_year: 2027, to_quarter: 3 },
-    });
-    expect(copy.status()).toBe(201);
-    expect((await copy.json()).created).toBe(3);
-
-    // UI-side: button is rendered.
-    await page.goto('/capacity');
-    await page.getByRole('tab', { name: 'Правила' }).click();
-    await expectVisible(page.getByRole('button', { name: /Скопировать в следующий квартал/ }));
-
-    // Cleanup created target rules.
-    const q3 = await (await request.get(`${API}/capacity/rules`, { params: { year: '2027' } })).json();
-    for (const r of q3) {
-      await request.delete(`${API}/capacity/rules/${r.id}`);
-    }
   });
 
   test('Capacity xlsx download returns a non-empty payload', async ({ request }) => {

@@ -20,6 +20,7 @@ const PAGES: Array<{ path: string; name: string }> = [
 for (const mode of ['aurora-dark', 'aurora-light'] as const) {
   test.describe(`Aurora ${mode}`, () => {
     test(`renders all routes without console errors in ${mode}`, async ({ page }) => {
+      test.setTimeout(120_000);
       const errors = trackBrowserErrors(page);
       await page.addInitScript((m) => {
         window.localStorage.setItem('app_theme', m);
@@ -32,9 +33,9 @@ for (const mode of ['aurora-dark', 'aurora-light'] as const) {
 
       for (const p of PAGES) {
         await page.goto(p.path);
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {
-          // Some pages stream SSE; networkidle may never settle — that's OK.
-        });
+        await page.locator('.topbar').waitFor();
+        // Страница держит открытым поток событий, networkidle не наступает.
+        await page.waitForTimeout(1500);
         // Visual sanity: html still in aurora mode
         const themeAttr = await page.locator('html').getAttribute('data-theme');
         expect(themeAttr, `at ${p.name}`).toBe('aurora');

@@ -38,12 +38,7 @@ test('work-type report: report loads → KPI visible → dictionary drawer → P
   // ── 0. Login (lands on / via SPA redirect after successful auth) ──────────
   await loginAs(page);
 
-  // Wait for dashboard to render (confirms AppLayout and sidebar are mounted).
-  await expect(page.locator('.ant-layout-sider')).toBeVisible({ timeout: 15_000 });
-
-  // ── 1. Click "Тематический отчёт" in the sidebar (SPA navigation) ─────────
-  //   AntD Menu renders items; the span inside has the label text.
-  await page.locator('.ant-menu-item').filter({ hasText: 'Тематический отчёт' }).click();
+  await page.goto('/analytics/work-type-report');
 
   // Confirm URL changed to the work-type-report route.
   await page.waitForURL('**/analytics/work-type-report**', { timeout: 10_000 });

@@ -4,7 +4,7 @@ test.describe('/projects page', () => {
   test('open page and see master-detail layout', async ({ page }) => {
     await page.goto('/projects');
     // Sidebar item «Проекты» подсвечен
-    const sidebarItem = page.getByRole('menuitem', { name: 'Проекты' });
+    const sidebarItem = page.getByRole('button', { name: 'Проекты', exact: true });
     await expect(sidebarItem).toBeVisible();
 
     // Проект не выбран → в правой панели сводка портфеля
