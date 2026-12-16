@@ -40,7 +40,7 @@ def _seed_project(db) -> dict:
     db.add(Project(id="pp", jira_project_id="pp", key="PP", name="Project"))
     db.add(Issue(id="root", jira_issue_id="1", key="PP-1", summary="Проект",
                  issue_type="Epic", status="В работе", project_id="pp",
-                 category="quarterly_tasks", include_in_analysis=True,
+                 category="initiatives_rfa", include_in_analysis=True,
                  team="T"))
     db.add(Issue(id="kid", jira_issue_id="2", key="PP-2", summary="Подзадача",
                  issue_type="Task", status="Готово", project_id="pp",
@@ -121,7 +121,7 @@ def test_plan_absent_returns_none_plan(db_session):
     db.add(Project(id="np", jira_project_id="np", key="NP", name="No plan"))
     db.add(Issue(id="nproot", jira_issue_id="10", key="NP-1", summary="Без плана",
                  issue_type="Epic", status="Новый", project_id="np",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     db.commit()
 
     plan = ProjectPlanService(db).get_plan("NP-1", year=2026, quarter=3)
@@ -170,7 +170,7 @@ def test_timeline_empty_when_no_assignments(db_session):
     db.add(Project(id="np2", jira_project_id="np2", key="NP2", name="No plan"))
     db.add(Issue(id="np2root", jira_issue_id="20", key="NP2-1", summary="Без плана",
                  issue_type="Epic", status="Новый", project_id="np2",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     db.commit()
 
     tl = ProjectPlanService(db).get_plan("NP2-1", year=2026, quarter=3)["timeline"]
@@ -184,7 +184,7 @@ def test_project_without_team_and_plan_counts_everyone_as_internal(db_session):
     db.add(Project(id="nt", jira_project_id="nt", key="NT", name="No team"))
     db.add(Issue(id="ntroot", jira_issue_id="30", key="NT-1", summary="Без команды",
                  issue_type="Epic", status="В работе", project_id="nt",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     emp = _employee(db, "Аналитик без команды", "analyst", None)
     _worklog(db, emp, "ntroot", 10.0, datetime(2026, 8, 1))
     db.commit()
@@ -202,7 +202,7 @@ def test_rp_role_hours_count_as_analyst(db_session):
     db.add(Project(id="rp1", jira_project_id="rp1", key="RP1", name="RP project"))
     db.add(Issue(id="rproot", jira_issue_id="40", key="RP1-1", summary="РП считает в анализ",
                  issue_type="Epic", status="В работе", project_id="rp1",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     rp = _employee(db, "Руководитель проекта", "rp", "T")
     _worklog(db, rp, "rproot", 8.0, datetime(2026, 8, 1))
     db.commit()
@@ -221,7 +221,7 @@ def test_children_sorted_by_hours_desc_then_key_tiebreak(db_session):
     db.add(Project(id="srt", jira_project_id="srt", key="SRT", name="Sort test"))
     db.add(Issue(id="srtroot", jira_issue_id="50", key="SRT-1", summary="Проект сортировки",
                  issue_type="Epic", status="В работе", project_id="srt",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     db.add(Issue(id="srtA", jira_issue_id="51", key="SRT-9", summary="Больше всех",
                  issue_type="Task", status="В работе", project_id="srt",
                  parent_id="srtroot", include_in_analysis=True))
@@ -248,7 +248,7 @@ def test_team_falls_back_to_plan_team_when_issue_team_empty(db_session):
     db.add(Project(id="tpl", jira_project_id="tpl", key="TPL", name="Team from plan"))
     db.add(Issue(id="tplroot", jira_issue_id="60", key="TPL-1", summary="Без поля команда",
                  issue_type="Epic", status="В работе", project_id="tpl",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Без поля команда", issue_id="tplroot",
                        estimate_analyst_hours=10.0))
@@ -320,7 +320,7 @@ def test_portfolio_sums_across_projects_with_separate_team_per_project(db_sessio
     db.add(Project(id="pa", jira_project_id="pa", key="PA", name="Project A"))
     db.add(Issue(id="paroot", jira_issue_id="40", key="PA-1", summary="Проект A",
                  issue_type="Epic", status="В работе", project_id="pa",
-                 category="quarterly_tasks", include_in_analysis=True, team="A"))
+                 category="initiatives_rfa", include_in_analysis=True, team="A"))
     item_a = _uid()
     db.add(BacklogItem(id=item_a, title="Проект A", issue_id="paroot"))
     plan_a = _uid()
@@ -333,7 +333,7 @@ def test_portfolio_sums_across_projects_with_separate_team_per_project(db_sessio
     db.add(Project(id="pb", jira_project_id="pb", key="PB", name="Project B"))
     db.add(Issue(id="pbroot", jira_issue_id="41", key="PB-1", summary="Проект B",
                  issue_type="Epic", status="В работе", project_id="pb",
-                 category="quarterly_tasks", include_in_analysis=True, team="B"))
+                 category="initiatives_rfa", include_in_analysis=True, team="B"))
     item_b = _uid()
     db.add(BacklogItem(id=item_b, title="Проект B", issue_id="pbroot"))
     plan_b = _uid()
@@ -374,7 +374,7 @@ def test_portfolio_signal_overload(db_session):
     db.add(Project(id="ov", jira_project_id="ov", key="OV", name="Overload"))
     db.add(Issue(id="ovroot", jira_issue_id="30", key="OV-1", summary="Перегруз",
                  issue_type="Epic", status="В работе", project_id="ov",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Перегруз", issue_id="ovroot"))
     plan_id = _uid()
@@ -413,7 +413,7 @@ def test_portfolio_signal_silent(db_session):
     db.add(Project(id="sl", jira_project_id="sl", key="SL", name="Silent"))
     db.add(Issue(id="slroot", jira_issue_id="31", key="SL-1", summary="Молчит",
                  issue_type="Epic", status="В работе", project_id="sl",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Молчит", issue_id="slroot"))
     plan_id = _uid()
@@ -441,7 +441,7 @@ def test_portfolio_no_worklogs_is_not_silent(db_session):
     db.add(Project(id="nw", jira_project_id="nw", key="NW", name="No worklogs"))
     db.add(Issue(id="nwroot", jira_issue_id="32", key="NW-1", summary="Не начинали",
                  issue_type="Epic", status="Новый", project_id="nw",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Не начинали", issue_id="nwroot"))
     plan_id = _uid()
@@ -471,7 +471,7 @@ def test_portfolio_recent_worklog_in_open_quarter_is_not_silent(db_session):
     db.add(Project(id="rc", jira_project_id="rc", key="RC", name="Recent"))
     db.add(Issue(id="rcroot", jira_issue_id="34", key="RC-1", summary="Живой проект",
                  issue_type="Epic", status="В работе", project_id="rc",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Живой проект", issue_id="rcroot"))
     plan_id = _uid()
@@ -501,7 +501,7 @@ def test_portfolio_signal_lagging(db_session):
     db.add(Project(id="lg", jira_project_id="lg", key="LG", name="Lagging"))
     db.add(Issue(id="lgroot", jira_issue_id="33", key="LG-1", summary="Разработка тормозит",
                  issue_type="Epic", status="В работе", project_id="lg",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Разработка тормозит", issue_id="lgroot"))
     plan_id = _uid()
@@ -532,7 +532,7 @@ def test_portfolio_lagging_exact_threshold_does_not_trigger(db_session):
     db.add(Project(id="bd", jira_project_id="bd", key="BD", name="Boundary"))
     db.add(Issue(id="bdroot", jira_issue_id="42", key="BD-1", summary="На грани",
                  issue_type="Epic", status="В работе", project_id="bd",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="На грани", issue_id="bdroot"))
     plan_id = _uid()
@@ -565,7 +565,7 @@ def test_portfolio_lagging_shows_only_the_worst_when_two_lag(db_session):
     db.add(Project(id="tw", jira_project_id="tw", key="TW", name="Two lagging"))
     db.add(Issue(id="twroot", jira_issue_id="43", key="TW-1", summary="Всё сложно",
                  issue_type="Epic", status="В работе", project_id="tw",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Всё сложно", issue_id="twroot"))
     plan_id = _uid()
@@ -652,7 +652,7 @@ def _seed_flat_projects(db, n: int, tag: str, year: int = 2026, quarter: int = 3
         db.add(Project(id=pid, jira_project_id=pid, key=f"{tag.upper()}{i}", name=f"{tag} {i}"))
         db.add(Issue(id=root_id, jira_issue_id=f"{tag}j{i}", key=key, summary=f"{tag} {i}",
                      issue_type="Epic", status="В работе", project_id=pid,
-                     category="quarterly_tasks", include_in_analysis=True, team=team))
+                     category="initiatives_rfa", include_in_analysis=True, team=team))
         db.add(BacklogItem(id=item_id, title=f"{tag} {i}", issue_id=root_id,
                            estimate_analyst_hours=10.0))
         plan_id = _uid()
@@ -717,7 +717,7 @@ def test_portfolio_project_without_team_and_plan_counts_everyone_as_internal(db_
     db.add(Project(id="ntp", jira_project_id="ntp", key="NTP", name="No team portfolio"))
     db.add(Issue(id="ntproot", jira_issue_id="70", key="NTP-1", summary="Без команды",
                  issue_type="Epic", status="В работе", project_id="ntp",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     emp = _employee(db, "Аналитик без команды", "analyst", None)
     _worklog(db, emp, "ntproot", 10.0, datetime(2026, 8, 1))
     db.commit()

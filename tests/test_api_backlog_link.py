@@ -420,13 +420,13 @@ def test_refresh_from_jira_heals_legacy_drift(db_session):
     assert issue.category == "initiatives_rfa"  # drift healed
 
 
-def test_refresh_from_jira_picks_up_quarterly_tasks(db_session):
+def test_refresh_from_jira_picks_up_migrated_project_work(db_session):
     from app.models import BacklogItem, Category, Issue, Project
 
     cat = Category(
         id="cat-qt",
-        code="quarterly_tasks",
-        label="Квартальные задачи",
+        code="initiatives_rfa",
+        label="Проекты",
         color="#1D9E75",
         sort_order=2,
         is_system=False,
@@ -448,8 +448,8 @@ def test_refresh_from_jira_picks_up_quarterly_tasks(db_session):
             issue_type="ITL",
             status="In Progress",
             project_id=proj.id,
-            assigned_category="quarterly_tasks",
-            category="quarterly_tasks",
+            assigned_category="initiatives_rfa",
+            category="initiatives_rfa",
         )
     )
     db_session.commit()
@@ -983,7 +983,7 @@ def test_restore_linked_item_with_cancel_like_status_returns_409(db_session):
     issue = Issue(
         id="i-rst-cx", jira_issue_id="i-rst-cx-jira", key="ITL-CX", summary="x",
         issue_type="Task", status="Отменена", project_id=proj.id,
-        category="quarterly_tasks",
+        category="initiatives_rfa",
     )
     item = BacklogItem(
         id="rst-cancelled", title="cancelled", issue_id=issue.id,
@@ -1051,7 +1051,7 @@ def test_backlog_list_quarterly_view_returns_quarterly_items(db_session):
         issue_type="ITL",
         status="Open",
         project_id=proj.id,
-        category="quarterly_tasks",
+        category="initiatives_rfa",
     )
     issue_rfa = Issue(
         id="i-qv-rfa",
@@ -1066,12 +1066,14 @@ def test_backlog_list_quarterly_view_returns_quarterly_items(db_session):
     item_qt = BacklogItem(id="bi-qv-qt", title="Quarterly item", issue_id=issue_qt.id)
     item_rfa = BacklogItem(id="bi-qv-rfa", title="RFA item", issue_id=issue_rfa.id)
     db_session.add_all([proj, issue_qt, issue_rfa, item_qt, item_rfa])
+    db_session.flush()
+    _seed_scenario(db_session, "qv-approved", "Выбранный квартал", "approved", item_qt.id)
     db_session.commit()
 
     _override(db_session)
     try:
         client = TestClient(app)
-        r_q = client.get("/api/v1/backlog?view=quarterly")
+        r_q = client.get("/api/v1/backlog?view=quarterly&year=2026&quarter=1")
         assert r_q.status_code == 200, r_q.text
         ids_q = {i["id"] for i in r_q.json()}
         assert "bi-qv-qt" in ids_q

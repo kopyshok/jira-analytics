@@ -12,13 +12,9 @@ from typing import Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import Category, Employee, EmployeeTeam, Issue, Worklog
+from app.models import Employee, EmployeeTeam, Issue, Worklog
 from app.services import team_membership as tm
-
-
-# Коды категорий, исключаемые из скана: «Архив прочих задач» + «Инициативы».
-# Остальные — «Активный стек» ∪ «Архив квартальных задач».
-EXCLUDED_CATEGORY_CODES: set[str] = {"archive", "initiatives_rfa"}
+from app.services.categories import employee_work_categories
 
 
 @dataclass
@@ -32,14 +28,9 @@ class EmployeeTeamService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _target_category_codes(self) -> set[str]:
-        all_codes = {c.code for c in self.db.query(Category).all()}
-        return all_codes - EXCLUDED_CATEGORY_CODES
-
     def auto_detect_team(
         self, employee_id: str, *, lookback_days: Optional[int] = None
     ) -> Optional[str]:
-        target_codes = self._target_category_codes()
         q = (
             self.db.query(
                 Issue.team.label("team"),
@@ -50,7 +41,7 @@ class EmployeeTeamService:
                 Worklog.employee_id == employee_id,
                 Issue.team.isnot(None),
                 Issue.team != "",
-                Issue.category.in_(target_codes),
+                Issue.category.in_(employee_work_categories()),
             )
         )
         if lookback_days is not None:

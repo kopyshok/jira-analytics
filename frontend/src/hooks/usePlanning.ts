@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
 import { api } from '../api/client';
 import {
@@ -27,7 +27,7 @@ import {
 } from '../api/planning';
 import { updateBacklogItem } from '../api/backlog';
 import { setIssueSubgroup } from '../api/issues';
-import type { AllocationResponse, ScenarioResponse, ScenarioRuleOut, ScenarioRuleInput, ResourceSummaryOut } from '../types/api';
+import type { AllocationResponse, BacklogItemResponse, QuarterResult, ScenarioResponse, ScenarioRuleOut, ScenarioRuleInput, ResourceSummaryOut } from '../types/api';
 import type { AssignmentCandidateGroup } from '../api/resourcePlanning';
 
 export const useScenarios = (year?: string, quarter?: string, status?: 'draft' | 'approved', teams?: string) =>
@@ -117,11 +117,42 @@ export const useDeleteScenario = () => {
   });
 };
 
+function quarterResultsQuery(id: string | null, team: string | null | undefined, draft: boolean) {
+  return {
+    queryKey: ['planning', 'results', id, team, draft],
+    enabled: !!id && !!team,
+    queryFn: () => api.get<Record<string, QuarterResult>>(`/planning/scenarios/${id}/results`),
+  };
+}
+
+export function useQuarterResults(id: string | null, team: string | null | undefined, draft: boolean) {
+  return useQuery(quarterResultsQuery(id, team, draft));
+}
+
+export function useApprovedDeliveries(team: string, quarterly?: BacklogItemResponse[]) {
+  // В бэклоге может быть выбран другой черновик. Связи относятся к утверждению за период.
+  const scenarios = team && quarterly
+    ? [...new Set(quarterly.flatMap(item => item.approved_scenarios?.map(s => s.id) ?? []))]
+    : [];
+  const queries = useQueries({ queries: scenarios.map(id => quarterResultsQuery(id, team, false)) });
+  const byProject = new Map<string, { scenarioId: string; allocId: string; row: QuarterResult }>();
+  queries.forEach(({ data }, i) => {
+    for (const [allocId, row] of Object.entries(data ?? {})) {
+      if (row.team === team && row.mode === 'deliver') {
+        byProject.set(row.key, { scenarioId: scenarios[i], allocId, row });
+      }
+    }
+  });
+  return byProject;
+}
+
 export const useApproveScenario = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: approveScenario,
+    onError: () => qc.invalidateQueries({ queryKey: ['planning'] }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
       qc.invalidateQueries({ queryKey: ['planning'] });
       qc.invalidateQueries({ queryKey: ['capacity-diff'] });
     },
@@ -133,6 +164,7 @@ export const useRevertScenario = () => {
   return useMutation({
     mutationFn: revertScenario,
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
       qc.invalidateQueries({ queryKey: ['planning'] });
       qc.removeQueries({ queryKey: ['capacity-diff'] });
     },
@@ -206,6 +238,7 @@ export const usePatchAllocation = () => {
       // Синхронизируем кэш с сервером, чтобы получить актуальный planned_hours.
       // НЕ инвалидируем resource — ёмкость команды не меняется при переключении идеи.
       qc.invalidateQueries({ queryKey: ['planning', 'allocations', vars.scenarioId] });
+      qc.invalidateQueries({ queryKey: ['planning', 'results', vars.scenarioId] });
     },
   });
 };

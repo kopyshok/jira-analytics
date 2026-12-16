@@ -32,7 +32,7 @@ def _seed_plan(db) -> None:
     db.add(Project(id="ep", jira_project_id="ep", key="EP", name="Endpoint"))
     db.add(Issue(id="eproot", jira_issue_id="1", key="EP-1", summary="Проект",
                  issue_type="Epic", status="В работе", project_id="ep",
-                 category="quarterly_tasks", include_in_analysis=True, team="T"))
+                 category="initiatives_rfa", include_in_analysis=True, team="T"))
     db.commit()
 
     item_id = _uid()
@@ -125,10 +125,10 @@ def test_portfolio_endpoint_respects_quarter_filter(db_session):
     db.add(Project(id="pf", jira_project_id="pf", key="PF", name="Portfolio"))
     epic_in = Issue(id="pf_in", jira_issue_id="500", key="PF-1", summary="In scenario",
                     issue_type="Epic", status="В работе", project_id="pf",
-                    category="quarterly_tasks", include_in_analysis=True, team="T")
+                    category="initiatives_rfa", include_in_analysis=True, team="T")
     epic_out = Issue(id="pf_out", jira_issue_id="501", key="PF-2", summary="Not in scenario",
                      issue_type="Epic", status="В работе", project_id="pf",
-                     category="quarterly_tasks", include_in_analysis=True, team="T")
+                     category="initiatives_rfa", include_in_analysis=True, team="T")
     db.add_all([epic_in, epic_out])
     db.commit()
 

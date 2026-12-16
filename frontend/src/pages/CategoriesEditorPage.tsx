@@ -1,5 +1,6 @@
 import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
-import { CategoryPicker, rememberChoice } from '../components/CategoryPicker';
+import { CategoryPicker } from '../components/CategoryPicker';
+import { rememberChoice } from '../utils/categoryHistory';
 import { useAuth } from '../hooks/useAuth';
 import { useState, useMemo, useEffect, useCallback, useRef, memo, type HTMLAttributes, type Key, type SyntheticEvent } from 'react';
 import { useTeamRegistry } from '../hooks/useTeamRegistry';
@@ -86,7 +87,7 @@ const QUEUE_ORDER: InnerTab[] = ['stack', 'active', 'initiatives', 'archive_targ
 const QUEUE_META: Record<InnerTab, { title: string; hint: string; tone: string }> = {
   stack: { title: 'К разбору', hint: 'без решения', tone: 'attention' },
   active: { title: 'Активные', hint: 'попадают в анализ', tone: 'success' },
-  initiatives: { title: 'Проекты', hint: 'проекты, этапы и квартальные задачи', tone: 'warning' },
+  initiatives: { title: 'Проекты', hint: 'проекты, этапы и самостоятельные задачи', tone: 'warning' },
   archive_target: { title: 'Архив проектов и этапов', hint: 'квартальные цели старых периодов', tone: 'archive' },
   archive: { title: 'Архив неактуальных задач', hint: 'старые и не актуальные задачи', tone: 'muted' },
 };
@@ -137,21 +138,19 @@ const CategoryCell = memo(function CategoryCell({
   if (isGroup) return null;
   if (isContext) return projectTeam && projectRole === 'project'
     ? <ContextProject team={projectTeam} id={issueId} /> : <Text type="secondary" style={{ fontSize: 11 }}>контекст</Text>;
-  // Сохранённое значение старого плана не перезаписываем при открытии списка.
-  const display = (code?: string | null) => projectRole && code === 'quarterly_tasks' ? 'initiatives_rfa' : code;
-  const value = hasPending ? pendingValue : display(assignedValue) ?? undefined;
-  const placeholderCode = !value ? display(derivedCategory) : null;
+  const value = hasPending ? pendingValue : assignedValue;
+  const projectHint = !hasPending && !parentKey && projectRole === 'project' && recommendation;
+  const placeholderCode = !value && !projectHint ? derivedCategory : null;
   const placeholderLabel = placeholderCode
     ? (categoryLabels[placeholderCode] || placeholderCode)
     : 'Не назначена';
-  const choices = projectRole ? categoryOptions.filter(o => o.value !== 'quarterly_tasks') : categoryOptions;
   // Кнопка сохранения только когда выбранная категория отличается от сохранённой.
   const hasChange = hasPending && (pendingValue ?? null) !== (assignedValue ?? null);
   return (
-    <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+    <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
       {quick ? (
         <CategoryPicker small storageKey={historyKey} parentKey={parentKey} recommendation={recommendation}
-          options={choices} placeholder={placeholderLabel} value={value}
+          options={categoryOptions} placeholder={placeholderLabel} value={value}
           onChange={val => onChange(issueId, val || null)}
           style={{
             opacity: !value && placeholderCode ? 'var(--dim-opacity, 0.6)' : 1,
@@ -171,7 +170,7 @@ const CategoryCell = memo(function CategoryCell({
             opacity: !value && placeholderCode ? 'var(--dim-opacity, 0.6)' : 1,
             boxShadow: hasPending ? `0 0 4px ${DARK_THEME.cyanPrimary}` : undefined,
           }}
-          options={choices}
+          options={categoryOptions}
         />
       )}
       {hasChange && (
@@ -204,6 +203,12 @@ const CategoryCell = memo(function CategoryCell({
             onClick={() => onSave(issueId, false)}
           />
         )
+      )}
+      {projectHint && (
+        <Button type="link" size="small" style={{ width: '100%', justifyContent: 'start', padding: 0 }}
+          onClick={() => onChange(issueId, projectHint)}>
+          Рекомендуется · {categoryLabels[projectHint]}
+        </Button>
       )}
     </div>
   );
@@ -463,22 +468,17 @@ export default function CategoriesEditorPage() {
       __depth: depth,
     } as TreeNodeWithChildren);
     const attachChildren = (node: IssueTreeRootNode, depth: number): TreeNodeWithChildren => {
+      const row: TreeNodeWithChildren = { ...node, __depth: depth };
       const kids = loadedChildren.get(node.id);
       if (kids) {
         // Верхние строки отбирает и сортирует сервер, раскрытые подзадачи — здесь.
-        const real = sortRows(kids.filter(passesHiddenStatuses), sort).map(k => attachChildren(k, depth + 1));
-        return {
-          ...node,
-          __depth: depth,
-          children: real.length > 0 ? real : undefined,
-        };
+        const real = sortRows(kids.filter(passesHiddenStatuses), sort);
+        if (real.length) row.children = real.map(k => attachChildren(k, depth + 1));
+      } else if (node.has_children) {
+        // Пока потомки не загружены, оставляем стрелку раскрытия.
+        row.children = [makeStub(node, depth + 1)];
       }
-      // Не загружено: если backend сказал has_children, подставляем stub —
-      // AntD покажет стрелку раскрытия, onExpand подгрузит реальных детей.
-      if (node.has_children) {
-        return { ...node, __depth: depth, children: [makeStub(node, depth + 1)] };
-      }
-      return { ...node, __depth: depth };
+      return row;
     };
     return (rootItems ?? []).filter(passesHiddenStatuses).map(r => attachChildren(r, 0));
   }, [rootItems, loadedChildren, passesHiddenStatuses, sort]);
@@ -863,7 +863,7 @@ export default function CategoriesEditorPage() {
           return (
             <span>
               <Text>{s}</Text>
-              {record.stage_info && ['initiatives_rfa', 'quarterly_tasks'].includes(record.category ?? '') &&
+              {record.stage_info && record.category === 'initiatives_rfa' &&
                 <Tag style={{ marginLeft: 6 }}>Этап проекта</Tag>}
               {count > 0 && (
                 <Tag
@@ -903,8 +903,8 @@ export default function CategoriesEditorPage() {
             quick={quick}
             historyKey={historyKey}
             parentKey={record.parent_key}
-            recommendation={record.stage_info?.kind ? 'initiatives_rfa'
-              : (record.parent_key && parentCategories.get(record.parent_key)) || undefined}
+            recommendation={record.recommended_category ?? (record.stage_info?.kind ? 'initiatives_rfa'
+              : (record.parent_key && parentCategories.get(record.parent_key)) || undefined)}
             issueId={record.id}
             isGroup={record.issue_type === 'group'}
             isContext={!!record.is_context}

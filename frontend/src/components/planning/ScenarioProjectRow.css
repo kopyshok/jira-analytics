@@ -1,0 +1,47 @@
+.backlog-row .ba-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  line-height: 18px;
+}
+
+.backlog-row .ba-meta .ant-tag {
+  margin: 0;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 17px;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.backlog-row .ba-no-stages {
+  font-size: 12px;
+  color: var(--ink-warn, #ffd178);
+}
+
+.backlog-row .ba-actions {
+  grid-column: 4 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 4px;
+}
+
+.backlog-row .ba-actions > a,
+.backlog-row .ba-actions .ant-btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  min-height: 24px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--accent-text, #b9a2ff);
+}
+
+.backlog-row .ba-actions .ant-btn-link:disabled { color: var(--text-muted, #93a2bb); }
+.backlog-row .ba-actions > a:hover,
+.backlog-row .ba-actions .ant-btn-link:not(:disabled):hover { text-decoration: underline; }

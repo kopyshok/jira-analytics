@@ -46,5 +46,6 @@ class ScenarioAllocationSnapshot(Base, TimestampMixin):
     assignee_role_at_approval: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     developer_employee_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     project_people: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
+    quarter_result: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     revision: Mapped["ScenarioRevision"] = relationship(back_populates="allocation_snapshots")

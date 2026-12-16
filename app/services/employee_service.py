@@ -1,20 +1,11 @@
-"""Сервис операций над таблицей employees.
-
-Сейчас содержит только пересчёт ``is_active`` на основе categorisation активных
-задач. Набор сотрудников, имеющих worklog'и на задачи с эффективной
-категорией («Активный стек» ∪ «Архив квартальных задач»), становится активным;
-все остальные помечаются неактивными.
-"""
+"""Пересчёт активности сотрудников по списаниям, включая проектную работу."""
 
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from app.models import Category, Employee, Issue, Worklog
-
-
-# Коды категорий, исключаемые из «активного» набора.
-EXCLUDED_CODES: set[str] = {"archive", "initiatives_rfa"}
+from app.models import Employee, Issue, Worklog
+from app.services.categories import employee_work_categories
 
 
 @dataclass
@@ -32,18 +23,7 @@ class EmployeeService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def _target_category_codes(self) -> set[str]:
-        """Коды, относящиеся к «Активный стек» ∪ «Архив квартальных задач».
-
-        Совпадают с определением матчера вкладок на фронте: всё, что не
-        ``archive`` и не ``initiatives_rfa``.
-        """
-        all_codes = {c.code for c in self.db.query(Category).all()}
-        return all_codes - EXCLUDED_CODES
-
     def recalc_active_by_categories(self) -> RecalcStats:
-        target = self._target_category_codes()
-
         # Issue.category — денормализованная «эффективная» категория
         # (наследуется от родителя в scope-дереве), в отличие от
         # Issue.assigned_category (ручная метка на конкретной задаче).
@@ -53,7 +33,7 @@ class EmployeeService:
             row[0]
             for row in self.db.query(Worklog.employee_id)
             .join(Issue, Worklog.issue_id == Issue.id)
-            .filter(Issue.category.in_(target))
+            .filter(Issue.category.in_(employee_work_categories()))
             .distinct()
             .all()
         }

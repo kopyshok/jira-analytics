@@ -59,8 +59,8 @@ def test_manual_item_hidden_under_other_team(testclient_db_session):
         _teardown()
 
 
-def test_manual_item_without_team_always_visible(testclient_db_session):
-    """Teamless manual idea must never vanish behind a team filter."""
+def test_manual_item_without_team_only_visible_in_general_list(testclient_db_session):
+    """Идея без команды доступна в общем списке, но не попадает в чужой отбор."""
     from app.models import BacklogItem
 
     db = testclient_db_session
@@ -72,7 +72,9 @@ def test_manual_item_without_team_always_visible(testclient_db_session):
         resp = client.get("/api/v1/backlog?view=active&teams=T2")
         assert resp.status_code == 200, resp.text
         ids = [i["id"] for i in resp.json()]
-        assert "bi-noteam" in ids
+        assert "bi-noteam" not in ids
+        general = client.get("/api/v1/backlog?view=active")
+        assert "bi-noteam" in {i["id"] for i in general.json()}
     finally:
         _teardown()
 

@@ -149,39 +149,17 @@ export function StageManager({ team, teams, data, onTeam, onEdit }: {
   </>;
 }
 
-export function StageChecks({ team, year, quarter, allocations }: {
-  team: string; year: number | null; quarter: string | null;
+export function OrphanWarning({ team, allocations }: {
+  team: string;
   allocations: { included: boolean; jira_key: string | null }[];
 }) {
-  const data = useProjectStages(team);
-  const [row, edit] = useState<Stage | null>(null);
+  const { data } = useProjectStages(team);
+  if (!data?.orphans?.length) return null;
   const included = new Set(allocations.flatMap(a => a.included && a.jira_key ? [a.jira_key] : []));
-  const available = new Set(allocations.map(a => a.jira_key));
-  // В черновике отмечают проект. Ключи этапов нужны только для проверки их порядка.
-  for (const stage of data.data?.items ?? []) {
-    if (!stage.done && included.has(stage.parent)) included.add(stage.key);
-  }
-  const period = year && quarter ? year + '-' + quarter : currentQuarter();
-  const checks = (data.data?.items ?? []).flatMap(s => {
-    if (s.done || (!available.has(s.parent) && !available.has(s.key))) return [];
-    if (!included.has(s.key) && !(s.expected && s.expected <= period)) return [];
-    const message = stageWarning(s, data.groups.get(s.parent) ?? [], period, included);
-    return message ? [{ s, message }] : [];
-  });
-  const orphans = (data.data?.orphans ?? []).filter(o => included.has(o.key));
-  if (data.isError) return <Alert type="warning" title="Не удалось проверить этапы проекта" />;
-  const count = checks.length + (orphans.length ? 1 : 0);
-  if (!count && !row) return null;
-  return <>
-    <Alert showIcon type="warning" title={'Проверка этапов · ' + count}
-      description={<>
-        {orphans.length > 0 && <div>Эпики «Проектов» без инициативы не дадут утвердить сценарий: {orphans.map(o => o.key).join(', ')}. Укажите инициативу или смените категорию.</div>}
-        {checks.length > 0 && <details><summary style={{ cursor: 'pointer' }}>Проверить связи перед утверждением</summary>
-        {checks.map(({ s, message }) => <div key={s.key}>
-          <Button type="link" onClick={() => edit(s)}>{s.key}</Button>{message}
-        </div>)}</details>}</>} />
-    {row && <StageEditor row={row} team={team} data={data} close={() => edit(null)} />}
-  </>;
+  const keys = data.orphans.filter(o => included.has(o.key)).map(o => o.key);
+  if (!keys.length) return null;
+  return <Alert showIcon type="warning" title={`Эпики без инициативы · ${keys.join(', ')}`}
+    description="Чтобы утвердить сценарий, укажите инициативу или смените категорию этих эпиков." />;
 }
 
 export function StageEditor({ row, team, data, close }: { row: Stage; team: string; data: Manager; close: () => void }) {

@@ -3,6 +3,7 @@ import { Alert, App, Button, Card, Input, Select, Space, Table, Typography } fro
 import { SearchOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
+import { invalidateForEntity } from '../../hooks/useEventStream';
 
 type Rules = { discovery: string; delivery: string; include_research: boolean };
 type Row = Rules & { team: string };
@@ -44,7 +45,8 @@ export default function StageRules() {
       await qc.cancelQueries({ queryKey });
       qc.setQueryData<Row[]>(queryKey, old => old?.map(r => r.team === team ? {team, ...values} : r));
       setDrafts(prev => { const next = new Map(prev); next.delete(team); return next; });
-      for (const key of ['issues','backlog','projects','planning']) void qc.invalidateQueries({queryKey:[key]});
+      invalidateForEntity('issues', qc);
+      invalidateForEntity('planning', qc);
       message.success(team + ' · По маскам найдено эпиков — ' + result.matched + '. Конфликтов — ' + result.conflicts);
     } catch (e) {
       message.error(e instanceof Error ? e.message : 'Правила не сохранены');

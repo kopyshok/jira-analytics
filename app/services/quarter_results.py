@@ -1,0 +1,163 @@
+"""Результат одной команды по проекту. План фиксируется при утверждении, факт приходит из Jira."""
+from collections import defaultdict
+from datetime import date
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.models import BacklogItem, Issue, PlanningScenario, ProjectStage, ScenarioAllocation
+from app.models.base import generate_uuid
+from app.services.backlog_service import CANCEL_STATUSES, is_cancel_like
+from app.services.plan_common import quarter_bounds
+from app.services.project_stages import _initiative, _participates, project_period
+from app.services.stage_rules import EPICS, resolved
+
+
+class ResultInput(BaseModel):
+    team: str
+    approved: bool
+    version: str | None
+    mode: Literal["work", "deliver"]
+    goal: str = Field(max_length=500)
+    ids: list[str]
+
+
+def check_team(plan: PlanningScenario | None, user) -> None:
+    if not plan:
+        raise HTTPException(404, "Сценарий не найден")
+    if user.role == "manager" and (not user.default_team or user.default_team != plan.team):
+        raise HTTPException(403, "Нет доступа к результатам другой команды")
+
+
+def _rows(db: Session, plan: PlanningScenario) -> list:
+    """Только отмеченные инициативы. У старых утверждений нет обязательств."""
+    rows = (db.query(ScenarioAllocation, Issue)
+            .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
+            .join(Issue, Issue.id == BacklogItem.issue_id)
+            .filter(ScenarioAllocation.scenario_id == plan.id, ScenarioAllocation.included_flag.is_(True)))
+    return [(a, i) for a, i in rows if _initiative(i)]
+
+
+def _deliveries(db: Session, parents: set[str], teams: set[str], start: date, end: date) -> dict:
+    """Эпики команд по текущим правилам, включая закрытые в периоде и опоздавшие."""
+    by_project = defaultdict(dict)
+    if not parents:
+        return by_project
+    rows = (db.query(Issue, ProjectStage).outerjoin(ProjectStage, ProjectStage.issue_id == Issue.id)
+            .filter(Issue.parent_id.in_(parents), Issue.team.in_(teams), Issue.issue_type.in_(EPICS))
+            .order_by(Issue.key))
+    for epic, stage in rows:
+        if resolved(epic, stage) != "delivery" or is_cancel_like(epic) or epic.resolution in CANCEL_STATUSES:
+            continue
+        closed = epic.resolved_at if epic.status_category == "done" else None
+        if closed and closed.date() < start:
+            continue
+        by_project[epic.parent_id, epic.team][epic.id] = dict(
+            id=epic.id, key=epic.key, title=epic.summary, status=epic.status,
+            closed=closed.date() if closed else None, done=bool(closed and closed.date() <= end),
+        )
+    return by_project
+
+
+def _progress(result: dict, options: dict, end: date) -> dict:
+    ids = result["ids"]
+    done = sum(bool(options.get(i, {}).get("done")) for i in ids)
+    if result["mode"] == "work":
+        status = "work"
+    elif not ids or not set(ids).issubset(options):
+        status = "unconfirmed"
+    elif done == len(ids):
+        status = "done"
+    elif done:
+        status = "partial"
+    else:
+        status = "missed" if date.today() > end else "pending"
+    return dict(status=status, done=done, total=len(ids))
+
+
+def scenario_results(db: Session, plan: PlanningScenario) -> dict:
+    period = project_period(plan)
+    if not plan.team or not period:
+        return {}
+    start, end = quarter_bounds(*period)
+    rows = _rows(db, plan)
+    stages = _deliveries(db, {i.id for _, i in rows}, {plan.team}, start, end)
+    items = {}
+    for alloc, issue in rows:
+        record = alloc.quarter_result
+        if record and record["team"] != plan.team:
+            continue
+        legacy = plan.status == "approved" and not record
+        result = record or dict(team=plan.team, mode="work", goal="", ids=[], version=None)
+        options = stages[issue.id, plan.team]
+        progress = _progress(result, options, end)
+        if legacy:
+            progress["status"] = "legacy"
+        items[alloc.id] = dict(**result, **progress, key=issue.key, title=issue.summary, end=end,
+                               options=list(options.values()) if not legacy else [])
+    return items
+
+
+def _record(team: str, goal: str, ids: list[str]) -> dict:
+    return dict(team=team, goal=goal, mode="deliver" if goal else "work", ids=ids, version=generate_uuid())
+
+
+def save_result(db: Session, plan: PlanningScenario, alloc_id: str, data: ResultInput) -> None:
+    """После утверждения можно только добавить связи. Часы и снимок не меняются."""
+    approved = plan.status == "approved"
+    period = project_period(plan)
+    if not period or not plan.team or plan.team != data.team or data.approved != approved:
+        raise HTTPException(409, "Сценарий изменился. Откройте его заново")
+    alloc = db.get(ScenarioAllocation, alloc_id, with_for_update=True)
+    if not alloc or alloc.scenario_id != plan.id or not alloc.included_flag:
+        raise HTTPException(409, "Проект не включён в сценарий")
+    issue = alloc.backlog_item.issue
+    if not issue or not _initiative(issue) or not _participates(issue, plan.team):
+        raise HTTPException(409, "Проверьте проект и участие команды")
+    old = alloc.quarter_result or {}
+    if old.get("version") != data.version or old.get("team", plan.team) != plan.team:
+        raise HTTPException(409, "Результат уже изменён. Откройте его заново")
+    goal = data.goal.strip()
+    ids = set(data.ids)
+    if len(ids) != len(data.ids) or (data.mode == "work" and (goal or ids)):
+        raise HTTPException(422, "Проверьте состав Delivery и вид результата")
+    if data.mode == "deliver" and not goal:
+        raise HTTPException(422, "Опишите, что будет готово к концу квартала")
+    if approved and (old.get("mode") != "deliver" or old.get("goal") != goal or not set(old["ids"]) < ids):
+        raise HTTPException(409, "После утверждения можно только добавить Delivery к принятому результату")
+    options = _deliveries(db, {issue.id}, {plan.team}, *quarter_bounds(*period))[issue.id, plan.team]
+    if not ids.issubset(options):
+        raise HTTPException(409, "Выберите действующие Delivery этого проекта и команды")
+    alloc.quarter_result = _record(plan.team, goal, data.ids)
+
+
+def prepare_approval(db: Session, plan: PlanningScenario, versions: dict | None) -> None:
+    """Проверяем состав перед записью снимка. Не назначаем обязательства автоматически."""
+    period = project_period(plan)
+    if not plan.team or not period:
+        return
+    rows = _rows(db, plan)
+    current = {a.id: (a.quarter_result or {}).get("version") for a, _ in rows}
+    if versions is not None and current != versions:
+        raise HTTPException(409, "Состав проектов или результаты изменились. Проверьте план ещё раз")
+    stages = _deliveries(db, {i.id for a, i in rows if a.quarter_result}, {plan.team}, *quarter_bounds(*period))
+    for alloc, issue in rows:
+        result = alloc.quarter_result or _record(plan.team, "", [])
+        if result["team"] != plan.team or not set(result["ids"]).issubset(stages[issue.id, plan.team]):
+            raise HTTPException(409, f"{issue.key} — изменились этапы или команда. Проверьте результат квартала")
+        alloc.quarter_result = {**result, "version": generate_uuid()}
+
+
+def dashboard_results(db: Session, allocations: list, teams: dict, year: int, quarter: int) -> dict:
+    """Одна инициатива может иметь разные результаты команд. Текст цели в сводку не передаём."""
+    start, end = quarter_bounds(year, quarter)
+    rows = [(a.backlog_item.issue_id, a.quarter_result) for a in allocations
+            if a.quarter_result and a.backlog_item and a.quarter_result["team"] == teams[a.scenario_id]]
+    stages = _deliveries(db, {pid for pid, _ in rows}, set(teams.values()), start, end)
+    out = defaultdict(list)
+    for pid, result in rows:
+        team = result["team"]
+        out[pid].append(dict(team=team, **_progress(result, stages[pid, team], end)))
+    return out

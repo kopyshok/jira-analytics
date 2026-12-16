@@ -462,22 +462,6 @@ kbd,
   white-space: nowrap;
 }
 
-.scenario-customer {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 3px 6px;
-  font: inherit;
-  color: var(--text, #e5edfc);
-  background: var(--faint-fill, rgba(255,255,255,.04));
-  border: 1px solid var(--hairline, rgba(255,255,255,.16));
-  border-radius: 5px;
-  text-overflow: ellipsis;
-}
-.scenario-customer:hover, .scenario-customer:focus {
-  outline: none;
-  border-color: var(--accent-text, #63d9ff);
-}
 .backlog-priority-input .ant-input-number-input {
   text-align: center !important;
   padding: 0 !important;

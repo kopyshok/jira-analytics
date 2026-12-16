@@ -53,6 +53,7 @@ from app.models import (
     WorkDesk,
     Worklog,
 )
+from app.models.project_stage import TeamProjectPeople, TeamProjectQuarter
 from app.services import team_membership as tm
 from app.services.subgroup_resolver import SubgroupResolver
 
@@ -75,6 +76,10 @@ _PLAIN_COLUMNS: list[tuple[Any, str, str]] = [
     (WorkDesk, "employee_id", "Ссылки «Стол аналитика»"),
     (BacklogItem, "assignee_employee_id", "Целевые задачи — исполнитель"),
     (BacklogItem, "developer_employee_id", "Целевые задачи — разработчик"),
+    (TeamProjectPeople, "assignee_employee_id", "Проекты — исходный аналитик"),
+    (TeamProjectPeople, "developer_employee_id", "Проекты — исходный разработчик"),
+    (TeamProjectQuarter, "assignee_employee_id", "Проекты по кварталам — аналитик"),
+    (TeamProjectQuarter, "developer_employee_id", "Проекты по кварталам — разработчик"),
     (ResourcePlanAssignment, "employee_id", "Назначения в ресурсном планировании"),
     (PlanConflict, "employee_id", "Конфликты ресурсного плана"),
     (ScenarioTeamSnapshot, "employee_id", "Снимки сценариев — состав"),

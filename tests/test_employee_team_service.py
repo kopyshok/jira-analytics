@@ -11,7 +11,7 @@ from app.services.employee_team_service import EmployeeTeamService
 def seed(db_session):
     # Категории нужны, потому что auto_detect фильтрует задачи по
     # Issue.category ∈ «Активный стек» ∪ «Архив квартальных задач»
-    # (т.е. всё кроме archive/initiatives_rfa).
+    # (т.е. всё кроме archive).
     db_session.add_all([
         Category(id="cat_active", code="active_1", label="Active1", is_system=False),
         Category(id="cat_archive", code="archive", label="Archive", is_system=True),
@@ -46,6 +46,13 @@ def _log(db, emp, issue, hours, days_ago):
         hours=hours, time_spent_seconds=int(hours * 3600),
     )
     db.add(w)
+
+
+def test_project_hours_count_for_team_detection(db_session, seed):
+    seed["i_alpha"].category = "initiatives_rfa"
+    _log(db_session, seed["emp"], seed["i_alpha"], 6, 1)
+    db_session.commit()
+    assert EmployeeTeamService(db_session).auto_detect_team(seed["emp"].id) == "Alpha"
 
 
 def test_mode_picks_dominant_team(db_session, seed):

@@ -49,7 +49,7 @@ def _seed(db):
     db.add(Project(id="p1", jira_project_id="10001", key="PRJ", name="Project"))
     db.add(Issue(id="ip", jira_issue_id="100", key="PRJ-100", summary="Quarterly One",
                  issue_type="Epic", status="Done", project_id="p1",
-                 category="quarterly_tasks", include_in_analysis=True,
+                 category="initiatives_rfa", include_in_analysis=True,
                  rating_quality=5, rating_speed=4, rating_result=5))
     db.add(Issue(id="ic", jira_issue_id="101", key="PRJ-101", summary="Child",
                  issue_type="Task", status="Done", project_id="p1",

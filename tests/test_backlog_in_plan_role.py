@@ -83,7 +83,7 @@ def _seed(db) -> None:
     _add(db, "RFA-2", parent="RFA-1", team=TEAM_B, project="p-rfa", issue_type="Эпик",
          included=False)
     # Родитель — квартальная задача на вкладке «Активные», эпик — в «Бэклоге».
-    _add(db, "RFA-10", category="quarterly_tasks", **RFA)
+    _add(db, "RFA-10", **RFA)
     _add(db, "OS-10", parent="RFA-10")
     # Родитель утверждён в сценарии — из «Бэклога» уходит вместе с эпиком.
     _add(db, "RFA-20", **RFA)
@@ -217,7 +217,7 @@ def test_role_matches_candidate_selection(client, testclient_db_session, lock):
         ({"view": "active", "teams": TEAM_B}, "bi-RFA-2", "regular"),
         ({"view": "active"}, "bi-RFA-1", "regular"),
         ({"view": "active"}, "bi-OS-10", "inert"),
-        ({"view": "quarterly"}, "bi-RFA-10", "regular"),
+        ({"view": "quarterly", "year": 2026, "quarter": 3}, "bi-RFA-20", "regular"),
         ({"view": "active"}, "bi-OS-30", "inert"),
         ({"view": "active"}, "bi-OS-40", "regular"),
         ({"view": "active", "teams": TEAM_A}, "bi-RFA-50", "by_epics"),
@@ -282,6 +282,9 @@ def test_single_item_responses_carry_role(client, testclient_db_session):
         assert r.json()["in_plan_role"] == role, item_id
 
     r = client.patch("/api/v1/backlog/bi-OS-1", json={"priority": 3})
+    assert r.status_code == 409
+    assert "приоритет" in r.json()["detail"]
+    r = client.patch("/api/v1/backlog/bi-OS-1", json={"customer": "Заказчик"})
     assert r.status_code == 200, r.text
     assert r.json()["in_plan_role"] == "inert"
 

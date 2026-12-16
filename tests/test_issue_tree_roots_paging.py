@@ -169,7 +169,7 @@ def test_sort_by_status_change_and_goals_across_pages(client, db, make_project):
 
 
 @pytest.mark.parametrize(("category", "verified", "tab"), [
-    ("quarterly_tasks", True, "active"),
+    ("support_consultation", True, "active"),
     ("initiatives_rfa", True, "initiatives"),
     ("archive_target", True, "archive_target"),
     ("archive", True, "archive"),

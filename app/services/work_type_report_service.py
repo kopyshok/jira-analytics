@@ -479,14 +479,14 @@ class WorkTypeReportService:
     ) -> list[Issue]:
         """Issues with at least one worklog in period AND resolved category in this work_type's categories.
 
-        Uses Issue.category (denormalized resolved value populated by MappingService —
-        overrides → scope_roots walk-up → quality_rules), not Issue.assigned_category
-        (sparse manual override). Matches dashboard analytics scope.
+        Uses the same category as dashboard analytics, including Discovery rules.
 
         Team filter uses the same two-dimensional OR-logic as the rest of the app:
         issue.team IN teams  OR  participating_teams contains any team  OR
         worklog.employee_id IN (employees in those teams).
         """
+        from app.services.stage_rules import worklog_category
+
         cat_codes = list(
             self.db.execute(
                 select(Category.code).where(Category.work_type_id == work_type_id)
@@ -502,7 +502,7 @@ class WorkTypeReportService:
             .where(
                 Worklog.started_at >= datetime.combine(start_d, time.min),
                 Worklog.started_at <= end_dt,
-                Issue.category.in_(cat_codes),
+                worklog_category(self.db).in_(cat_codes),
             )
         )
         if teams:

@@ -2,7 +2,7 @@
 
 from typing import Optional, TYPE_CHECKING
 
-from sqlalchemy import Boolean, Float, ForeignKey, String
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import TimestampMixin, generate_uuid
@@ -33,6 +33,7 @@ class ScenarioAllocation(Base, TimestampMixin):
     )
     planned_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     included_flag: Mapped[bool] = mapped_column(Boolean, default=True)
+    quarter_result: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)
     involvement_coefficient: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     # Per-scenario override per-role estimates. NULL = inherit from BacklogItem.
     # Если ВСЕ 4 NULL → берём BacklogItem.estimate_*.

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from app.models import BacklogItem, Issue, PlanningScenario, ScenarioAllocation
 from app.models.project_stage import TeamProjectPlanning
 from app.services.backlog_service import (
-    CANCEL_STATUSES, QUARTERLY_TASKS_CATEGORY, approved_conflict_ids,
+    CANCEL_STATUSES, approved_conflict_ids,
     descendant_backlog_ids_of_included_ancestors,
     effective_planning_mode, mode_excluded_backlog_ids, multi_team_lock_enabled,
     parse_participating_teams, project_rows, project_stage_teams, stage_parent, initiative_filter,
@@ -55,14 +55,8 @@ def active_items(db: Session, teams: list[str], project_id: str | None = None) -
                  Issue.participating_teams.isnot(None)),
         ))
     cancel_like = Issue.status.in_(list(CANCEL_STATUSES))
-    # Старая категория квартала не задаёт ни утверждение, ни завершение проекта.
     stage = open_parent_stage(ParentIssue)
     project = initiative_filter()
-    standalone_quarterly = and_(
-        ~project, ~stage,
-        or_(func.coalesce(Issue.assigned_category, "") == QUARTERLY_TASKS_CATEGORY,
-            func.coalesce(Issue.category, "") == QUARTERLY_TASKS_CATEGORY),
-    )
     in_work_ids = (
         db.query(ScenarioAllocation.backlog_item_id)
         .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
@@ -75,10 +69,9 @@ def active_items(db: Session, teams: list[str], project_id: str | None = None) -
     )
     query = query.filter(
         BacklogItem.archived_at.is_(None),
+        or_(BacklogItem.id.notin_(in_work_ids), project, stage),
         or_(BacklogItem.issue_id.is_(None), and_(
             or_(func.coalesce(Issue.status_category, "") != "done", stage),
-            ~standalone_quarterly,
-            or_(BacklogItem.id.notin_(in_work_ids), project, stage),
             # Этап закрытого или архивного проекта не должен возвращать проект в бэклог.
             or_(~Issue.issue_type.in_(EPICS), ParentIssue.id.is_(None),
                 ~initiative_filter(ParentIssue), stage),
@@ -173,11 +166,6 @@ def candidates(db: Session, scenario: PlanningScenario) -> list[BacklogItem]:
     projects, stages, orphans = project_rows(db)
     blocked = approved_conflict_ids(db, scenario.year, scenario.quarter, projects, scenario.team)
     blocked |= stages | orphans | mode_excluded_backlog_ids(db)
-    if scenario.status == "approved":
-        # В прежних версиях «Не вошло» не содержало квартальных задач.
-        # Возвращаем их в новый подбор, не расширяя уже утверждённые списки.
-        blocked.update(item.id for item in items if item.issue and
-                       QUARTERLY_TASKS_CATEGORY in (item.issue.category, item.issue.assigned_category))
     rules = load_rules(db)
     lock = multi_team_lock_enabled(db)
     choices = team_choices(db, scenario.team)
@@ -206,7 +194,7 @@ def new_allocation(scenario, item, estimates, order=None):
 def export_rows(db, scenario, allocations):
     """Проекция черновика без записей в базу, даже если его ещё не открывали."""
     from sqlalchemy.orm.attributes import set_committed_value
-    from app.services.team_estimates import scenario_estimates, set_hours, stage_groups
+    from app.services.team_estimates import candidate_hours, scenario_estimates, set_hours, stage_groups
 
     available = {i.id: i for i in candidates(db, scenario)}
     rows = {a.backlog_item_id: a for a in allocations if a.included_flag or a.backlog_item_id in available}
@@ -215,14 +203,7 @@ def export_rows(db, scenario, allocations):
         frozen = approved_items(db, scenario.id)
         return [view_hours(a, frozen[bid][2]) if bid in frozen else a for bid, a in rows.items()]
 
-    from app.services.allocation_estimates import has_override
-    from app.services.backlog_service import is_initiative_type
-    from app.services.plan_common import ROLES
     estimates = scenario_estimates(db, scenario)
-    for bid, alloc in rows.items():
-        issue = alloc.backlog_item.issue
-        if not alloc.included_flag and not has_override(alloc) and issue and is_initiative_type(issue.issue_type):
-            rows[bid] = view_hours(alloc, dict.fromkeys(ROLES, 0.0))
 
     def virtual(item):
         row = new_allocation(scenario, item, estimates)
@@ -239,4 +220,7 @@ def export_rows(db, scenario, allocations):
         set_hours(row, hours)
     for bid in available.keys() - rows.keys():
         virtual(available[bid])
+    pairs = ((a, available[bid]) for bid, a in rows.items() if not a.included_flag)
+    for bid, hours in candidate_hours(db, scenario, pairs, estimates).items():
+        rows[bid] = view_hours(rows[bid], hours)
     return list(rows.values())

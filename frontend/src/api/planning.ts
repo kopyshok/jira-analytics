@@ -21,8 +21,8 @@ export const updateScenario = (
 
 export const deleteScenario = (id: string) => api.del(`/planning/scenarios/${id}`);
 
-export const approveScenario = (id: string) =>
-  api.post<ScenarioResponse>(`/planning/scenarios/${id}/approve`);
+export const approveScenario = ({ id, versions }: { id: string; versions: Record<string, string | null> }) =>
+  api.post<ScenarioResponse>(`/planning/scenarios/${id}/approve`, { result_versions: versions });
 
 export const revertScenario = (id: string) =>
   api.post<ScenarioResponse>(`/planning/scenarios/${id}/revert-to-draft`);

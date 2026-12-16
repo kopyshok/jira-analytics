@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Select, select, or_, and_
+from sqlalchemy import Select, select, or_, and_, func
 from sqlalchemy.orm import Session
 
 from app.models.issue import Issue
@@ -22,7 +22,7 @@ from app.models.backlog_item import BacklogItem
 from app.services import subgroup_filter as sgf
 from app.services import team_membership as tm
 from app.services.plan_common import approved_period, chunked, quarter_bounds
-from app.services.backlog_service import BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY, initiative_filter, is_initiative_type
+from app.services.backlog_service import BACKLOG_CATEGORY, initiative_filter, is_initiative_type
 from app.services.project_stages import linked_peers, project_roots
 from app.services.stage_rules import project_only, research, resolved, project_epics
 from app.models.project_stage import ProjectStage
@@ -35,14 +35,11 @@ def _display_category(issue: Issue) -> str:
 
 
 def project_catalog():
-    """Инициативы с карточкой и прежние самостоятельные квартальные задачи."""
+    """Корни проектов, самостоятельные задачи и инициативы с проектными этапами."""
     return or_(
-        Issue.category.in_((QUARTERLY_TASKS_CATEGORY, "archive_target")),
-        and_(initiative_filter(), or_(
-            Issue.category == BACKLOG_CATEGORY,
-            and_(or_(Issue.category.is_(None), Issue.category == "unfilled_worklog"),
-                 Issue.id.in_(select(BacklogItem.issue_id).where(BacklogItem.archived_at.is_(None)))),
-        )),
+        Issue.category.in_((BACKLOG_CATEGORY, "archive_target")),
+        and_(initiative_filter(), or_(Issue.category.is_(None), Issue.category == "unfilled_worklog"),
+             Issue.id.in_(select(BacklogItem.issue_id).where(BacklogItem.archived_at.is_(None)))),
     )
 
 
@@ -687,9 +684,10 @@ class ProjectsService:
         if status_category:
             stmt = stmt.where(Issue.status_category == status_category)
         if category == BACKLOG_CATEGORY:
-            stmt = stmt.where(initiative_filter(), ~Issue.category.in_(("archive", "archive_target")))
-        elif category == QUARTERLY_TASKS_CATEGORY:
-            stmt = stmt.where(~initiative_filter(), Issue.category == category)
+            stmt = stmt.where(or_(
+                Issue.category == BACKLOG_CATEGORY,
+                and_(initiative_filter(), ~func.coalesce(Issue.category, "").in_(("archive", "archive_target"))),
+            ))
         elif category:
             stmt = stmt.where(Issue.category == category)
         if search:

@@ -16,9 +16,11 @@ import { statusTagColor } from '../../utils/status';
 import { getRoleColor } from '../../utils/roles';
 import { OPO_COLOR, foldOpo } from '../../utils/opo';
 import MultiTeamProgressTag from '../shared/MultiTeamProgressTag';
+import CustomerSelect from '../shared/CustomerSelect';
 import { DARK_THEME, FONTS } from '../../utils/constants';
 import type { AllocationResponse, Role } from '../../types/api';
 import type { ContinuationInfoRow, PersonField } from '../../api/planning';
+import './ScenarioProjectRow.css';
 
 export type BacklogAllocRowProps = {
   alloc: AllocationResponse;
@@ -36,6 +38,7 @@ export type BacklogAllocRowProps = {
   continuationInfo: ContinuationInfoRow | undefined;
   /** Состав команды сценария — список аналитика и разработчика, если кандидаты из всех команд не загрузились. */
   teamAssigneeOptions: { label: string; value: string }[];
+  customerOptions: { value: string }[];
   /** Группы команды. undefined — у команды нет деления, колонка не рисуется. */
   subgroupOptions?: { label: string; value: string }[];
   roles: Role[];
@@ -253,13 +256,13 @@ function PersonSelect({
 }
 
 type PeopleProps = Pick<BacklogAllocRowProps, 'alloc' | 'scenarioId' | 'isDraft' | 'roles' |
-  'teamAssigneeOptions' | 'onPersonChange' | 'subgroupOptions' | 'onSubgroupChange'> & {
+  'teamAssigneeOptions' | 'customerOptions' | 'onPersonChange' | 'subgroupOptions' | 'onSubgroupChange'> & {
   legacyKey?: string;
   subgroupName?: string;
 };
 
 export function AllocationPeople({
-  alloc: a, scenarioId, isDraft, roles, teamAssigneeOptions, onPersonChange,
+  alloc: a, scenarioId, isDraft, roles, teamAssigneeOptions, customerOptions, onPersonChange,
   subgroupOptions, onSubgroupChange, legacyKey, subgroupName,
 }: PeopleProps) {
   const roleLabels = useMemo(
@@ -337,22 +340,11 @@ export function AllocationPeople({
         }}
       >
         {isDraft ? (
-          <input
-            key={a.customer ?? ''}
-            className="scenario-customer"
-            aria-label={'Заказчик ' + (legacyKey ?? a.jira_key ?? a.title)}
-            defaultValue={a.customer ?? ''}
-            maxLength={500}
-            placeholder="—"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') event.currentTarget.value = a.customer ?? '';
-              if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur();
-            }}
-            onBlur={(event) => {
-              const next = event.currentTarget.value.trim() || null;
-              event.currentTarget.value = a.customer ?? '';
-              if (next !== (a.customer ?? null)) onPersonChange(a, 'customer', next);
-            }}
+          <CustomerSelect
+            label={legacyKey ?? a.jira_key ?? a.title}
+            value={a.customer}
+            options={customerOptions}
+            onChange={next => onPersonChange(a, 'customer', next)}
           />
         ) : a.customer ?? '—'}
       </div>
@@ -374,6 +366,7 @@ function BacklogAllocRowBase({
   gridGap,
   continuationInfo,
   teamAssigneeOptions,
+  customerOptions,
   subgroupOptions,
   roles,
   opoOff,
@@ -486,7 +479,7 @@ function BacklogAllocRowBase({
           onChange={onPriorityChange}
         />}
       </div>
-      <div>
+      <div style={{ minWidth: 0 }}>
         <div
           style={{
             display: 'flex',
@@ -497,11 +490,7 @@ function BacklogAllocRowBase({
             marginBottom: 3,
           }}
         >
-          <span className="ba-title" style={{ flex: '1 1 auto', minWidth: 0 }}>{a.title}</span>
-          {a.multi_team_progress && <MultiTeamProgressTag progress={a.multi_team_progress} compact />}
-          {a.project_priority && (
-            <Tag color="blue" style={{ fontSize: 10, margin: 0, padding: '0 4px' }}>проект</Tag>
-          )}
+          <span className="ba-title" title={a.title} style={{ flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>{a.title}</span>
           {hasOverride && (
             <Tag color="gold" style={{ fontSize: 10, margin: 0, padding: '0 4px' }}>
               переоценка
@@ -527,57 +516,43 @@ function BacklogAllocRowBase({
             opoAnalystRatio={a.opo_analyst_ratio}
           />}
         </div>
-        {projectAction && (
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '1px 0 2px' }}>
-            {projectAction}
-          </div>
-        )}
-        {noStages && <span className="backlog-missing" style={{ marginRight: 6 }}
-          title="У команды пока нет эпика. Проект можно планировать и утверждать.">Без этапов</span>}
-        {a.status && (
-          <Tag
-            color={statusTagColor(a.status, a.status_category)}
-            style={{ fontSize: 10, margin: '2px 4px 0 0', padding: '0 4px' }}
-          >
-            {a.status}
-          </Tag>
-        )}
-        {a.jira_key &&
-          (jiraBaseUrl ? (
-            <a
-              href={`${jiraBaseUrl}/browse/${a.jira_key}`}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              style={{ fontFamily: FONTS.mono, fontSize: 11, color: DARK_THEME.cyanSecondary }}
-            >
-              {a.jira_key}
-            </a>
-          ) : (
-            <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: DARK_THEME.cyanSecondary }}>
-              {a.jira_key}
-            </span>
-          ))}
-        {a.has_children_in_backlog && a.issue_id && (
-          <InfoCircleOutlined
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenBreakdown(a.issue_id!, a.jira_key ?? '');
-            }}
-            style={{ marginLeft: 6, cursor: 'pointer', color: 'var(--ink-info, #38bdf8)', fontSize: 13 }}
-          />
-        )}
-        {a.cost_type && (
-          <Tag
-            color={a.cost_type.toLowerCase().includes('change') ? 'blue' : 'green'}
-            style={{ fontSize: 10, padding: '0 4px', marginLeft: 4 }}
-          >
-            {a.cost_type}
-          </Tag>
-        )}
+        <div className="ba-meta">
+          {a.jira_key &&
+            (jiraBaseUrl ? (
+              <a
+                href={`${jiraBaseUrl}/browse/${a.jira_key}`}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                style={{ fontFamily: FONTS.mono, fontSize: 11, color: DARK_THEME.cyanSecondary }}
+              >
+                {a.jira_key}
+              </a>
+            ) : (
+              <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: DARK_THEME.cyanSecondary }}>
+                {a.jira_key}
+              </span>
+            ))}
+          {a.has_children_in_backlog && a.issue_id && (
+            <InfoCircleOutlined
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenBreakdown(a.issue_id!, a.jira_key ?? '');
+              }}
+              style={{ marginLeft: 6, cursor: 'pointer', color: 'var(--ink-info, #38bdf8)', fontSize: 13 }}
+            />
+          )}
+          {a.status && <Tag color={statusTagColor(a.status, a.status_category)}>{a.status}</Tag>}
+          {noStages && <span className="ba-no-stages"
+            title="У команды пока нет эпика. Проект можно планировать и утверждать.">Без этапов</span>}
+          {a.multi_team_progress && <MultiTeamProgressTag progress={a.multi_team_progress} compact />}
+          {a.cost_type && !(byProject && a.cost_type.trim().toLowerCase() === 'change') && (
+            <Tag color={a.cost_type.toLowerCase().includes('change') ? 'blue' : 'green'}>{a.cost_type}</Tag>
+          )}
+        </div>
       </div>
       <AllocationPeople alloc={a} scenarioId={scenarioId} isDraft={isDraft} roles={roles}
-        teamAssigneeOptions={teamAssigneeOptions} onPersonChange={onPersonChange}
+        teamAssigneeOptions={teamAssigneeOptions} customerOptions={customerOptions} onPersonChange={onPersonChange}
         subgroupOptions={subgroupOptions} onSubgroupChange={onSubgroupChange} />
       {missingEstimate ? (
         <div style={{ textAlign: 'center', color: a.included ? 'var(--warn, #c17e10)' : DARK_THEME.textMuted }}>
@@ -601,6 +576,11 @@ function BacklogAllocRowBase({
           </div>
         )}
       </div>
+      {projectAction && (
+        <div className="ba-actions" role="group" aria-label={`Действия по проекту ${a.jira_key ?? a.title}`}>
+          {projectAction}
+        </div>
+      )}
     </div>
     </div>
   );

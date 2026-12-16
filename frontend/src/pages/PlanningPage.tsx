@@ -1,4 +1,4 @@
-import { StageChecks } from '../components/ProjectStages';
+import { OrphanWarning } from '../components/ProjectStages';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import type { DragEndEvent } from '@dnd-kit/core';
@@ -36,6 +36,7 @@ import {
   usePatchAllocation,
   useDeleteScenario,
   useApproveScenario,
+  useQuarterResults,
   useRevertScenario,
   useScenarioResource,
   useScenarioResourceSummary,
@@ -52,9 +53,11 @@ import { useAppearance, usePatchAppearance } from '../api/appearance';
 import { DEFAULT_APPEARANCE } from '../contexts/appearanceDefaults';
 import { useGlobalPeriod } from '../hooks/useGlobalPeriod';
 import { usePersistedSearchParam } from '../hooks/usePersistedSearchParam';
+import { defaultScenario, scenarioLabel, scenarioStorageKey } from '../utils/scenarioChoice';
 import { useStickyViewportHeight } from '../hooks/useStickyViewportHeight';
 import { useSkin } from '../contexts/ThemeContext';
 import BacklogSections from '../components/planning/BacklogSections';
+import { ResultList, ScenarioResults } from '../components/planning/QuarterResults';
 import CapacityDriftIndicator from '../components/planning/CapacityDriftIndicator';
 import PultPlanningLayout from '../skins/pult/pages/PlanningLayout';
 import { downloadScenarioXlsx } from '../api/exports';
@@ -139,9 +142,9 @@ function rolesAffectedByAllocation(
  * и раскладок обложек. Раскладка только рисует.
  */
 function usePlanningPage() {
-  const { notification } = App.useApp();
+  const { notification, modal } = App.useApp();
   const navigate = useNavigate();
-  const [scenarioId, setScenarioId] = usePersistedSearchParam('scenario', 'planning_scenario_id');
+  const [scenarioId, setScenarioId] = usePersistedSearchParam('scenario', scenarioStorageKey);
   const [createOpen, setCreateOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'distribution' | 'rules'>('distribution');
   const [celebrate, setCelebrate] = useState(false);
@@ -227,19 +230,18 @@ function usePlanningPage() {
   const deletingIdRef = useRef<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Авто-выбор: если сценарий из URL исчез (удалили) либо не выбран — взять
-  // первый доступный, кроме того, что сейчас в процессе удаления.
+  // Явный выбор сохраняем и для бэклога. Иначе выбираем вариант текущего квартала.
   useEffect(() => {
     if (!scenarios) return;
     const available = scenarios.filter((s) => s.id !== deletingIdRef.current);
-    if (scenarioId && !available.some((s) => s.id === scenarioId)) {
-      setScenarioId(available[0]?.id ?? null);
+    if (scenarioId && available.some(s => s.id === scenarioId)) {
+      localStorage.setItem(scenarioStorageKey, scenarioId);
       return;
     }
-    if (!scenarioId && available.length > 0) {
-      setScenarioId(available[0].id);
-    }
-  }, [scenarioId, scenarios]); // eslint-disable-line react-hooks/exhaustive-deps
+    const current = available.filter(s => s.year === period.year && s.quarter === 'Q' + period.quarter);
+    const next = defaultScenario(current) ?? available[0];
+    if (scenarioId || next) setScenarioId(next?.id ?? null);
+  }, [scenarioId, scenarios, period.year, period.quarter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Порядок строк — целиком с бэка (sort_order). Чек поднимает строку
   // наверх, снятие — оставляет на месте, drag&drop переписывает порядок.
@@ -365,6 +367,7 @@ function usePlanningPage() {
   );
 
   const isDraft = scenario?.status === 'draft';
+  const quarterResults = useQuarterResults(scenarioId, scenario?.team, isDraft);
   const isApproved = scenario?.status === 'approved';
 
   const deficit = useMemo(() => {
@@ -534,7 +537,13 @@ function usePlanningPage() {
 
   const handleApprove = () => {
     if (!scenarioId) return;
-    approve.mutate(scenarioId, {
+    const rows = quarterResults.data;
+    if (!rows || quarterResults.isError || quarterResults.isFetching) {
+      notification.warning({ title: quarterResults.error?.message ?? 'Дождитесь загрузки результатов квартала' });
+      return;
+    }
+    const versions = Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, r.version]));
+    const submit = () => approve.mutate({ id: scenarioId, versions }, {
       onSuccess: () => {
         trackAction('scenario_approved', scenarioId);
         setCelebrate(true);
@@ -542,6 +551,14 @@ function usePlanningPage() {
         notification.success({ title: 'Сценарий утверждён' });
       },
       onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }),
+    });
+    if (!Object.keys(rows).length) return submit();
+    modal.confirm({
+      title: 'Утвердить результаты квартала?',
+      width: 580, okText: 'Утвердить', cancelText: 'Вернуться к плану',
+      content: <><div>«Только работы» сохраняет часы без обязательства по сдаче. Delivery можно привязать позже.</div>
+        <ResultList rows={rows} draft /></>,
+      onOk: submit,
     });
   };
 
@@ -594,13 +611,14 @@ function usePlanningPage() {
   const scenarioOptions = useMemo(
     () => (scenarios ?? []).map((s) => ({
       value: s.id,
-      label: `${s.name} · ${s.quarter ?? ''} ${s.year ?? ''}${s.status === 'approved' ? ' ✓' : ''}`,
+      label: `${scenarioLabel(s, scenarios!)} · ${s.quarter ?? ''} ${s.year ?? ''}${s.status === 'approved' ? ' ✓' : ''}`,
     })),
     [scenarios],
   );
 
   return {
     navigate,
+    quarterResults,
     scenarioId,
     setScenarioId,
     createOpen,
@@ -957,7 +975,8 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
             )}
           </Card>
 
-          {isDraft && <StageChecks key={scenario.id} team={scenario.team} year={scenario.year} quarter={scenario.quarter} allocations={allocations ?? []} />}
+          <ScenarioResults rows={p.quarterResults.data} draft={isDraft} error={p.quarterResults.error} />
+          {isDraft && <OrphanWarning team={scenario.team} allocations={allocations ?? []} />}
           <ScenarioResourceSummary
             scenarioId={scenarioId}
             enabled={!!scenario.team}

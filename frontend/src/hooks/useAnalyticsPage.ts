@@ -42,7 +42,9 @@ export function useAnalyticsPage() {
   // URL-driven filters
   const employeeId = params.get('employee') || undefined;
   const workType = params.get('work_type') || undefined;
-  const category = params.get('category') || undefined;
+  const savedCategory = params.get('category');
+  // Закладки и ссылки на расшифровку, созданные до объединения категорий.
+  const category = savedCategory === 'quarterly_tasks' ? 'initiatives_rfa' : savedCategory || undefined;
   const taskQ = params.get('task') || undefined;
 
   const [localRange, setLocalRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);

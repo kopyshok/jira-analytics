@@ -380,10 +380,10 @@ def test_sync_no_draft_scenarios_is_noop(db_session, proj):
     assert db_session.query(ScenarioAllocation).filter_by(backlog_item_id=item.id).count() == 0
 
 
-def test_sync_creates_backlog_item_for_quarterly_tasks(db_session, proj):
+def test_sync_creates_backlog_item_for_project_work(db_session, proj):
     from app.services.backlog_service import BacklogService
 
-    issue = _make_issue(db_session, proj, "ITL-1", "quarterly_tasks",
+    issue = _make_issue(db_session, proj, "ITL-1", "initiatives_rfa",
                         planned_analyst_hours_jira=40)
     svc = BacklogService(db_session)
     item = svc.sync_from_issue(issue)
@@ -400,7 +400,7 @@ def test_sync_creates_backlog_item_for_quarterly_tasks(db_session, proj):
 def test_sync_archives_when_category_leaves_tracked_set(db_session, proj):
     from app.services.backlog_service import BacklogService
 
-    issue = _make_issue(db_session, proj, "ITL-2", "quarterly_tasks")
+    issue = _make_issue(db_session, proj, "ITL-2", "initiatives_rfa")
     svc = BacklogService(db_session)
     item = svc.sync_from_issue(issue)
     db_session.commit()
@@ -424,7 +424,7 @@ def test_sync_archives_item_on_cancel_like_status(db_session, proj):
     )
     db_session.commit()
 
-    issue = _make_issue(db_session, proj, "ITL-274", "quarterly_tasks")
+    issue = _make_issue(db_session, proj, "ITL-274", "initiatives_rfa")
     svc = BacklogService(db_session)
     item = svc.sync_from_issue(issue)
     db_session.commit()
@@ -452,7 +452,7 @@ def test_sync_unarchives_when_cancel_status_cleared(db_session, proj):
     )
     db_session.commit()
 
-    issue = _make_issue(db_session, proj, "ITL-275", "quarterly_tasks")
+    issue = _make_issue(db_session, proj, "ITL-275", "initiatives_rfa")
     issue.status = "Отменена"
     db_session.commit()
 
@@ -484,7 +484,7 @@ def test_sync_cleans_allocations_for_already_archived_item(db_session, proj):
     )
     db_session.commit()
 
-    issue = _make_issue(db_session, proj, "ITL-LEG", "quarterly_tasks")
+    issue = _make_issue(db_session, proj, "ITL-LEG", "initiatives_rfa")
     svc = BacklogService(db_session)
     item = svc.sync_from_issue(issue)
     db_session.commit()

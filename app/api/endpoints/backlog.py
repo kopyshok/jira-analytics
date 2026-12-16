@@ -29,7 +29,6 @@ from app.services.subgroup_filter import parse_subgroups_csv
 from app.services.backlog_service import (
     BACKLOG_CATEGORY,
     CANCEL_STATUSES,
-    QUARTERLY_TASKS_CATEGORY,
     TRACKED_CATEGORIES,
     BacklogService,
     apply_jira_assignee,
@@ -1024,8 +1023,6 @@ def _backlog_candidate_filter():
     return or_(
         Issue.assigned_category == BACKLOG_CATEGORY,
         Issue.category == BACKLOG_CATEGORY,
-        Issue.assigned_category == QUARTERLY_TASKS_CATEGORY,
-        Issue.category == QUARTERLY_TASKS_CATEGORY,
     )
 
 
@@ -1164,7 +1161,7 @@ async def _perform_refresh(
         resolved = resolver.resolve_for_issue(issue).category_code
         if issue.category != resolved:
             issue.category = resolved
-        if resolved not in (BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY):
+        if resolved != BACKLOG_CATEGORY:
             continue
         existing = (
             db.query(BacklogItem).filter_by(issue_id=issue.id).one_or_none()

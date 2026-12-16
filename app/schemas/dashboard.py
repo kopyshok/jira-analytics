@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 # ── Widget 1: Projects overview ──────────────────────────────────────────────
@@ -11,6 +11,7 @@ class ProjectAssignee(BaseModel):
 
 
 class ProjectItem(BaseModel):
+    quarter_results: list[dict] = Field(default_factory=list)
     issue_key: str
     title: str
     status: str                     # имя статуса из Jira (например, "В работе")

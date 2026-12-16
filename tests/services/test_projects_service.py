@@ -45,7 +45,7 @@ def test_list_projects_filters_by_quarterly_categories(db_session):
     _make_project(db, "p1", "PRJ1")
     db.add(Issue(id="i1", jira_issue_id="1", key="PRJ1-1", summary="Q",
                  issue_type="Epic", status="Done", project_id="p1",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     db.add(Issue(id="i2", jira_issue_id="2", key="PRJ1-2", summary="A",
                  issue_type="Epic", status="Done", project_id="p1",
                  category="archive_target", include_in_analysis=True))
@@ -66,7 +66,7 @@ def test_list_projects_includes_metrics(db_session):
     _make_project(db, "p2", "PRJ2")
     parent = Issue(id="ip", jira_issue_id="100", key="PRJ2-100", summary="Parent",
                    issue_type="Epic", status="Done", project_id="p2",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child = Issue(id="ic", jira_issue_id="101", key="PRJ2-101", summary="Child",
                   issue_type="Task", status="Done", project_id="p2",
                   parent_id="ip", category="tech_debt", include_in_analysis=True)
@@ -114,7 +114,7 @@ def test_get_project_detail_aggregates(db_session):
     _make_project(db, "p3", "PRJ3")
     parent = Issue(id="ip3", jira_issue_id="200", key="PRJ3-200", summary="Big",
                    issue_type="Epic", status="Done", project_id="p3",
-                   category="quarterly_tasks", include_in_analysis=True,
+                   category="initiatives_rfa", include_in_analysis=True,
                    rating_quality=5, rating_speed=4, rating_result=5)
     child = Issue(id="ic3", jira_issue_id="201", key="PRJ3-201", summary="Sub1",
                   issue_type="Task", status="Done", project_id="p3",
@@ -172,10 +172,10 @@ def test_list_projects_filters_by_approved_scenario(db_session):
     # Два эпика с категорией quarterly_tasks
     epic_in = Issue(id="sc_in", jira_issue_id="sc1", key="SCN1-1", summary="InScenario",
                     issue_type="Epic", status="Done", project_id="p_sc1",
-                    category="quarterly_tasks", include_in_analysis=True)
+                    category="initiatives_rfa", include_in_analysis=True)
     epic_out = Issue(id="sc_out", jira_issue_id="sc2", key="SCN1-2", summary="NotInScenario",
                      issue_type="Epic", status="Done", project_id="p_sc1",
-                     category="quarterly_tasks", include_in_analysis=True)
+                     category="initiatives_rfa", include_in_analysis=True)
     db.add_all([epic_in, epic_out])
     db.commit()
 
@@ -227,7 +227,7 @@ def test_list_projects_filters_by_team(db_session):
     _make_project(db, "p5", "PRJ5")
     parent = Issue(id="ip5", jira_issue_id="400", key="PRJ5-400", summary="P",
                    issue_type="Epic", status="Done", project_id="p5",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child = Issue(id="ic5", jira_issue_id="401", key="PRJ5-401", summary="S",
                   issue_type="Task", status="Done", project_id="p5",
                   parent_id="ip5", category="tech_debt", include_in_analysis=True)
@@ -266,7 +266,7 @@ def test_list_project_keys_matches_list_projects_with_quarter_and_filters(db_ses
 
     epic_a = Issue(id="pka", jira_issue_id="900", key="PK1-1", summary="Alpha rollout",
                    issue_type="Epic", status="Новый", status_category="new",
-                   project_id="pk1", category="quarterly_tasks", include_in_analysis=True)
+                   project_id="pk1", category="initiatives_rfa", include_in_analysis=True)
     epic_b = Issue(id="pkb", jira_issue_id="901", key="PK1-2", summary="Beta project",
                    issue_type="Epic", status="Готово", status_category="done",
                    project_id="pk1", category="archive_target", include_in_analysis=True)
@@ -323,7 +323,7 @@ def test_list_project_keys_falls_back_to_list_projects_without_quarter(db_sessio
     _make_project(db, "pk2", "PK2")
     parent = Issue(id="pk2root", jira_issue_id="910", key="PK2-1", summary="No quarter",
                    issue_type="Epic", status="Done", project_id="pk2",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child = Issue(id="pk2child", jira_issue_id="911", key="PK2-2", summary="Child",
                   issue_type="Task", status="Done", project_id="pk2",
                   parent_id="pk2root", category="tech_debt", include_in_analysis=True)
@@ -354,13 +354,13 @@ def test_list_project_keys_falls_back_when_only_one_of_year_quarter_given(db_ses
     _make_project(db, "pk3", "PK3")
     root_x = Issue(id="pk3x", jira_issue_id="920", key="PK3-1", summary="X",
                    issue_type="Epic", status="Done", project_id="pk3",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child_x = Issue(id="pk3xc", jira_issue_id="921", key="PK3-1C", summary="Xc",
                     issue_type="Task", status="Done", project_id="pk3",
                     parent_id="pk3x", category="tech_debt", include_in_analysis=True)
     root_y = Issue(id="pk3y", jira_issue_id="922", key="PK3-2", summary="Y",
                    issue_type="Epic", status="Done", project_id="pk3",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child_y = Issue(id="pk3yc", jira_issue_id="923", key="PK3-2C", summary="Yc",
                     issue_type="Task", status="Done", project_id="pk3",
                     parent_id="pk3y", category="tech_debt", include_in_analysis=True)
@@ -400,7 +400,7 @@ def test_detail_team_label_is_team_on_worklog_day(db_session):
     _make_project(db, "p9", "PRJ9")
     parent = Issue(id="ip9", jira_issue_id="900", key="PRJ9-900", summary="Big",
                    issue_type="Epic", status="Done", project_id="p9",
-                   category="quarterly_tasks", include_in_analysis=True)
+                   category="initiatives_rfa", include_in_analysis=True)
     child = Issue(id="ic9", jira_issue_id="901", key="PRJ9-901", summary="Sub",
                   issue_type="Task", status="Done", project_id="p9",
                   parent_id="ip9", category="tech_debt", include_in_analysis=True)

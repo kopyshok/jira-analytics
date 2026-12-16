@@ -1,0 +1,151 @@
+"""Квартальная сдача отдельно от часов, статуса инициативы и других команд."""
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.auth_deps import get_current_user
+from app.database import get_db
+from app.main import app
+from app.models import BacklogItem, Issue, PlanningScenario, Project, ScenarioAllocation
+from app.models.scenario_allocation_snapshot import ScenarioAllocationSnapshot
+from app.models.user import UserRole
+from app.services.analytics_service import AnalyticsService
+
+BASE = "/api/v1/planning/scenarios/plan"
+URL = BASE + "/results"
+GOAL = "Заказчик может оформить возврат"
+
+
+@pytest.fixture
+def plan(testclient_db_session):
+    db = testclient_db_session
+    db.add(Project(id="pr", key="T", jira_project_id="jp", name="Test"))
+    db.flush()
+    for key, team, kind in [("P", "B", None), ("E", "A", "delivery"), ("F", "A", "delivery"),
+                            ("X", "B", "delivery"), ("D", "A", "discovery")]:
+        db.add(Issue(id=key, key=key, jira_issue_id=key, summary=key, project_id="pr", team=team,
+                     participating_teams='["A","B"]', status="Backlog", status_category="new",
+                     issue_type="Эпик" if kind else "Инициатива", parent_id="P" if kind else None,
+                     manual_stage=kind, category="initiatives_rfa", assigned_category="initiatives_rfa"))
+        db.flush()
+    db.add(BacklogItem(id="bi", issue_id="P", title="P"))
+    db.add(PlanningScenario(id="plan", name="План", team="A", status="draft", year=2025, quarter="Q1"))
+    db.flush()
+    db.add(ScenarioAllocation(id="row", scenario_id="plan", backlog_item_id="bi",
+                              included_flag=True, planned_hours=70, override_estimate_analyst_hours=70))
+    db.commit()
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        yield TestClient(app), db
+    finally:
+        app.dependency_overrides.pop(get_db)
+
+
+def save(client, ids, goal=GOAL, **extra):
+    body = dict(team="A", approved=False, version=None, mode="deliver", goal=goal, ids=ids)
+    return client.put(URL + "/row", json={**body, **extra})
+
+
+def test_late_link_and_partial_result(plan):
+    client, db = plan
+    db.get(Issue, "E").manual_stage = None
+    db.get(Issue, "F").manual_stage = None
+    db.commit()
+    assert save(client, []).status_code == 200
+    assert client.post(BASE + "/approve").status_code == 200
+    row = client.get(URL).json()["row"]
+    assert row["status"] == "unconfirmed" and not row["options"]
+    for key, month, day in [("E", 3, 31), ("F", 4, 1)]:
+        epic = db.get(Issue, key)
+        epic.manual_stage = "delivery"
+        epic.status_category, epic.resolution = "done", "Готово"
+        epic.resolved_at = datetime(2025, month, day)
+    db.commit()
+    row = client.get(URL).json()["row"]
+    assert {e["id"] for e in row["options"]} == {"E", "F"}
+    auth = dict(approved=True, version=row["version"])
+    assert save(client, ["E"], goal="Другая цель", **auth).status_code == 409
+    assert save(client, ["E", "F"], **auth).status_code == 200
+    assert save(client, ["F"], **auth).status_code == 409
+    row = client.get(URL).json()["row"]
+    assert row["status"] == "partial" and row["done"] == 1
+    assert save(client, ["E"], approved=True, version=row["version"]).status_code == 409
+    assert db.query(ScenarioAllocationSnapshot).one().quarter_result["ids"] == []
+    assert db.get(ScenarioAllocation, "row").planned_hours == 70
+    dash = AnalyticsService(db).get_dashboard_projects(2025, 1, teams=["A"])
+    assert dash.projects[0].quarter_results[0]["status"] == "partial"
+    assert dash.done == 0
+    assert client.post(BASE + "/revert-to-draft").is_success
+    assert set(client.get(URL).json()["row"]["ids"]) == {"E", "F"}
+
+
+def test_team_approval_and_version_guards(plan):
+    client, db = plan
+    for ids in [["D"], ["X"], ["P"], ["missing"], ["E", "E"]]:
+        assert save(client, ids).status_code in (409, 422)
+    assert save(client, ["E"], " ").status_code == 422
+    assert save(client, ["E"], team="B").status_code == 409
+    assert save(client, ["E"]).is_success
+    assert save(client, ["F"]).status_code == 409
+    assert client.post(BASE + "/approve", json={"result_versions": {"row": None}}).status_code == 409
+    db.get(Issue, "E").manual_stage = "discovery"
+    db.commit()
+    assert client.post(BASE + "/approve").status_code == 409
+    old = app.dependency_overrides[get_current_user]
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.manager, default_team="B")
+    try:
+        assert client.get(URL).status_code == 403
+        assert save(client, ["F"]).status_code == 403
+    finally:
+        app.dependency_overrides[get_current_user] = old
+
+
+def test_work_only_and_legacy(plan):
+    client, db = plan
+    assert client.get(URL).json()["row"]["mode"] == "work"
+    assert client.post(BASE + "/approve").is_success
+    assert client.get(URL).json()["row"]["status"] == "work"
+    a = db.get(ScenarioAllocation, "row")
+    a.quarter_result = None
+    db.commit()
+    assert client.get(URL).json()["row"]["status"] == "legacy"
+
+
+def test_finished_and_cancelled(plan):
+    client, db = plan
+    assert save(client, ["E"]).is_success
+    assert client.post(BASE + "/approve").is_success
+    epic = db.get(Issue, "E")
+    epic.status_category, epic.resolution, epic.resolved_at = "done", "Готово", datetime(2025, 1, 1)
+    db.commit()
+    assert client.get(URL).json()["row"]["status"] == "done"
+    epic.resolution = "Отменено"
+    db.commit()
+    assert client.get(URL).json()["row"]["status"] != "done"
+
+
+def test_two_teams_share_project_but_not_results(plan):
+    client, db = plan
+    db.add(PlanningScenario(id="other", name="Ещё план", team="B", status="draft", year=2025, quarter="Q1"))
+    db.flush()
+    db.add(ScenarioAllocation(id="other-row", scenario_id="other", backlog_item_id="bi",
+                              included_flag=True, planned_hours=40))
+    db.commit()
+    other = BASE.removesuffix("/plan") + "/other"
+    assert save(client, ["E"]).is_success
+    assert client.post(BASE + "/approve").is_success
+    assert client.post(other + "/approve").is_success
+    report = AnalyticsService(db).get_dashboard_projects(2025, 1)
+    [project] = report.projects
+    assert {r["team"]: r["status"] for r in project.quarter_results} == {"A": "missed", "B": "work"}
+    old = app.dependency_overrides[get_current_user]
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.manager, default_team="B")
+    try:
+        assert client.post(BASE + "/revert-to-draft").status_code == 403
+        response = client.get("/api/v1/analytics/dashboard/projects", params={"year": 2025, "quarter": 1})
+        [visible] = response.json()["projects"][0]["quarter_results"]
+        assert visible["team"] == "B"
+    finally:
+        app.dependency_overrides[get_current_user] = old

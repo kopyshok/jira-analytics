@@ -1,13 +1,17 @@
-import { Fragment } from 'react';
+import { Fragment, useMemo } from 'react';
 import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import BacklogAllocRow, { AllocationPeople } from './BacklogAllocRow';
 import SubgroupSectionHeader from './SubgroupSectionHeader';
 import ProjectGroupRow from './ProjectGroupRow';
+import { ResultButton } from './QuarterResults';
 import { DARK_THEME } from '../../utils/constants';
 import { Link } from 'react-router';
+import { ArrowRightOutlined } from '@ant-design/icons';
 import { useGlobalPeriod } from '../../hooks/useGlobalPeriod';
+import { useEmployees } from '../../hooks/useCapacity';
+import { customerOptions } from '../../utils/customerOptions';
 import { useTeamEstimate } from '../TeamEstimate';
 import type { AllocationResponse } from '../../types/api';
 import type { PlanningPageState } from '../../pages/PlanningPage';
@@ -50,6 +54,8 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
     gridGap,
   } = p;
   const { period, setPeriod } = useGlobalPeriod();
+  const employees = useEmployees();
+  const customers = useMemo(() => customerOptions(employees.data ?? [], allocations), [employees.data, allocations]);
   const team = scenario?.team ?? '';
   const quarter = Number(scenario?.quarter?.slice(1));
   // Оценка проекта командой на квартал сценария — тот же редактор, что в «Целевых задачах».
@@ -59,17 +65,21 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
   function projectAction(a: AllocationResponse) {
     if (!a.project_priority || !a.jira_key) return undefined;
     const row = { jira_key: a.jira_key, title: a.title, project_priorities: { [team]: null } };
+    const result = p.quarterResults.data?.[a.id];
     return <>
       {estimate.button(row)}
       <Link to={'/backlog?view=active&q=' + encodeURIComponent(a.jira_key)}
+        title="Открыть проект и его этапы в целевых задачах"
         onClick={ev => {
           ev.stopPropagation();
           if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
           if (scenario?.year && quarter && (period.year !== scenario.year || period.quarter !== quarter)) {
             void setPeriod({ year: scenario.year, quarter });
           }
-        }}
-        style={{ fontSize: 12 }}>{missingStages.has(a.jira_key) ? 'В целевые задачи' : 'Этапы в целевых задачах'}</Link>
+        }}>Целевые задачи <ArrowRightOutlined /></Link>
+      {a.included && scenarioId &&
+        <ResultButton key={scenarioId + a.id + isDraft} scenarioId={scenarioId} allocId={a.id}
+          row={result} draft={isDraft} team={team} error={p.quarterResults.error} />}
     </>;
   }
   return (
@@ -79,6 +89,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
     onDragEnd={handleDragEnd}
   >
     <div>
+    {estimate.switchDraft(p.setScenarioId)}
     {shownSections.map((section) => {
       const visible = section.rows.flatMap(group => group.project ? [] : group.items);
       const collapsed = section.id !== null && collapsedSections.has(section.id);
@@ -109,7 +120,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
                     people={isDraft && group.items.length === 1 ? (
                       <AllocationPeople alloc={group.items[0]} scenarioId={scenarioId!} isDraft roles={roles}
                         legacyKey={group.project.key} subgroupName={hasSubgroups ? section.name : undefined}
-                        teamAssigneeOptions={teamAssigneeOptions} onPersonChange={handlePersonChange} />
+                        teamAssigneeOptions={teamAssigneeOptions} customerOptions={customers} onPersonChange={handlePersonChange} />
                     ) : undefined}
                     onRemove={isDraft && group.included ? () => toggleAllocation(group.items.find(a => a.included)!) : undefined}
                     items={group.items} roles={roles} opoOff={opoOff} gridTemplate={gridTemplate} gridGap={gridGap} />}
@@ -129,6 +140,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
                     gridGap={gridGap}
                     continuationInfo={continuation?.info_by_allocation_id?.[a.id]}
                     teamAssigneeOptions={teamAssigneeOptions}
+                    customerOptions={customers}
                     subgroupOptions={hasSubgroups ? subgroupOptions : undefined}
                     roles={roles}
                     opoOff={opoOff}

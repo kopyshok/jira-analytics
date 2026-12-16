@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.core.auth_deps import get_current_user
-from app.api.endpoints.issue_config import _check_initiative_owner
+from app.api.endpoints.issue_config import _check_initiative_owner, _project_recommendation
 from app.models import Issue, Project
 from app.services.backlog_service import BacklogService
 from app.services.category_resolver import CategoryResolver, reset_parent_context
@@ -120,7 +120,7 @@ def bulk_preview(
             summary=r.summary,
             status=r.status,
             status_changed_at=r.status_changed_at.isoformat() if r.status_changed_at else None,
-            category=r.category,
+            category=r.category if r.assigned_category else _project_recommendation(r) or r.category,
             assigned_category=r.assigned_category,
             project_key=pkey_by_id.get(r.project_id, ""),
             parent_changed=bool(r.parent_changed),
@@ -201,11 +201,7 @@ def bulk_accept_suggestions(
     event_bus: EventBroadcaster = Depends(get_event_bus),
     user=Depends(get_current_user),
 ):
-    """Перенести derived category (Issue.category) в assigned_category
-    для задач без своей категории. Подтверждает (category_verified=True).
-
-    Задачи без derived подсказки (Issue.category=NULL) пропускаются.
-    """
+    """Подтвердить показанные в предпросмотре подсказки для задач без своей категории."""
     rows = _apply_filters(db.query(Issue), body.filters, db).all()
     backlog = BacklogService(db)
     resolver = CategoryResolver(db)
@@ -214,11 +210,12 @@ def bulk_accept_suggestions(
     for issue in rows:
         if issue.assigned_category is not None:
             continue
-        if not issue.category:
+        suggestion = _project_recommendation(issue) or issue.category
+        if not suggestion:
             skipped += 1
             continue
         _check_initiative_owner(issue, user)
-        issue.assigned_category = issue.category
+        issue.assigned_category = issue.category = suggestion
         issue.category_verified = True
         if issue.category in ARCHIVE_CATEGORY_CODES and issue.include_in_analysis:
             issue.include_in_analysis = False

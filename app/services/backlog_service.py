@@ -1,5 +1,4 @@
-"""BacklogService — auto-population of BacklogItem from Issues with tracked categories
-(`initiatives_rfa` — «Инициативы и RFA», `quarterly_tasks` — «Квартальные задачи»).
+"""Бэклог проектов и самостоятельных задач категории «Проекты».
 
 Бэклог — пул всех задач-инициатив без привязки к кварталу. Квартальный
 план собирается в сценариях отметками по элементам бэклога.
@@ -29,8 +28,7 @@ from app.services.hierarchy_rules import is_planning_leaf, is_service_epic, load
 
 
 BACKLOG_CATEGORY = "initiatives_rfa"
-QUARTERLY_TASKS_CATEGORY = "quarterly_tasks"
-TRACKED_CATEGORIES = {BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY}
+TRACKED_CATEGORIES = {BACKLOG_CATEGORY}
 
 # Статусы Jira, эквивалентные отмене/отклонению. Совпадает с фильтром
 # Архив-вкладки бэклога (app/api/endpoints/backlog.py) — единый источник
@@ -103,7 +101,7 @@ def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
     """BacklogItem.id по единой схеме «проект — этапы».
 
     Возвращает проекты (инициативы), этапы (эпики под инициативой) и эпики
-    «Проектов» или «Квартальных задач» без родительской инициативы. В сценарии
+    «Проектов» без родительской инициативы. В сценарии
     отмечается проект целиком, этапы видны в «Целевых задачах». Эпик проекта
     без инициативы не планируется: укажите инициативу или смените категорию.
     """
@@ -121,7 +119,7 @@ def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
             projects.add(bid)
         elif is_initiative_type(parent_type):
             stages.add(bid)
-        elif category in (BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY):
+        elif category == BACKLOG_CATEGORY:
             orphans.add(bid)
     return projects, stages, orphans
 

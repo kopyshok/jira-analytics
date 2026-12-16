@@ -438,3 +438,61 @@ def test_foreign_hours_zero_when_no_foreign_work(db_session, client):
     emp_block = _find_emp_breakdown(body, emp.id)
     assert emp_block["foreign_hours"] == 0.0
     assert emp_block["foreign_pct"] == 0.0
+
+
+@pytest.mark.parametrize("include, expected", [(False, 7), (True, 12)])
+def test_project_fact_independent_of_approval(db_session, include, expected):
+    """Этапы, явный преданализ и самостоятельные исследования не дублируют факт."""
+    from app.models import BacklogItem, PlanningScenario, ScenarioAllocation
+    from app.models.team import Team
+    from app.services.analytics_service import AnalyticsService
+    from app.services.stage_rules import Rules
+
+    db = db_session
+    _seed_work_types_and_categories(db)
+    project = _seed_project(db)
+    emp = _seed_employee(db, "Аналитик", "A")
+    rules = Rules(discovery="T-*", include_research=include)
+    db.add(Team(name="A", stage_rules=rules.model_dump_json()))
+    for code, category in [("project", "initiatives_rfa"), ("research", "research_discovery")]:
+        wt = MandatoryWorkType(code=code, label=code, is_active=True)
+        db.add(wt)
+        db.flush()
+        db.add(Category(code=category, label=category, work_type_id=wt.id))
+    parent = _seed_issue(db, project, "T-1", "A", category="initiatives_rfa")
+    parent.issue_type = "Инициатива"
+    epic = _seed_issue(db, project, "T-2", "A", category="research_discovery")
+    epic.issue_type, epic.parent_id, epic.auto_stage = "Эпик", parent.id, "discovery"
+    epic.assigned_category = "research_discovery"
+    inherited = _seed_issue(db, project, "T-3", "A", category="research_discovery")
+    inherited.parent_id = epic.id
+    explicit = _seed_issue(db, project, "T-4", "A", category="research_discovery")
+    explicit.parent_id, explicit.assigned_category = epic.id, "research_discovery"
+    separate = _seed_issue(db, project, "T-5", "A", category="research_discovery")
+    for issue, hours in [(parent, 3), (inherited, 4), (explicit, 5), (separate, 1)]:
+        _seed_worklog(db, issue, emp, hours)
+
+    service = AnalyticsService(db)
+    period = dict(year=2026, quarter=2, teams=["A"])
+    result = service.get_dashboard_norm_work(**period)
+    assert result.total_fact == 13
+    wt = result.roles[0].employees[0].work_types
+    assert {row.work_type_code: row.fact_hours for row in wt} == {
+        "project": expected, "research": 13 - expected,
+    }
+    report = service.get_hierarchical_report(**period, work_type_codes=["project"])
+    assert report.grand_totals.fact_hours == expected
+    assert service.get_hierarchical_report(
+        **period, category_codes=["initiatives_rfa"],
+    ).grand_totals.fact_hours == expected
+    assert db.get(Issue, inherited.id).category == "research_discovery"
+
+    plan = PlanningScenario(name="План", team="A", status="approved", year=2026, quarter="Q2")
+    item = BacklogItem(issue_id=parent.id, title=parent.key, estimate_analyst_hours=10)
+    db.add_all([plan, item])
+    db.flush()
+    db.add(ScenarioAllocation(scenario_id=plan.id, backlog_item_id=item.id, included_flag=True))
+    db.commit()
+    assert service.get_dashboard_norm_work(**period) == result
+    # В «Проектах квартала» учитываются только списания ниже инициативы.
+    assert service.get_dashboard_projects(**period).total_fact_hours == expected - 3

@@ -215,6 +215,7 @@ export interface IssueTreeNode {
 }
 
 export interface IssueTreeRootNode {
+  recommended_category?: string | null;
   stage_info?: {kind:string|null;team:string;manual:boolean;auto:string|null;linked:string|null}|null;
   id: string;
   key: string;
@@ -700,6 +701,7 @@ export type ScenarioStatus = 'draft' | 'approved';
 
 export interface ScenarioResponse {
   id: string;
+  estimate_count?: number | null;
   name: string;
   quarter: string | null;
   year: number | null;
@@ -1040,7 +1042,26 @@ export interface ProjectAssignee {
   color: string;
 }
 
+export interface QuarterProgress {
+  team: string;
+  status: 'work' | 'legacy' | 'unconfirmed' | 'pending' | 'missed' | 'partial' | 'done';
+  total: number;
+  done: number;
+}
+
+export interface QuarterResult extends QuarterProgress {
+  key: string;
+  title: string;
+  mode: 'work' | 'deliver';
+  goal: string;
+  ids: string[];
+  version: string | null;
+  end: string;
+  options: { id: string; key: string; title: string; status: string; closed: string | null; done: boolean }[];
+}
+
 export interface ProjectItem {
+  quarter_results?: QuarterProgress[];
   issue_key: string;
   title: string;
   status: string;

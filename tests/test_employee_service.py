@@ -76,11 +76,11 @@ def test_inactive_when_only_archive(db_session, make_fixture):
     assert emp.is_active is False
 
 
-def test_inactive_when_only_initiatives_rfa(db_session, make_fixture):
+def test_active_when_only_project_worklogs(db_session, make_fixture):
     emp, _ = make_fixture("D", "initiatives_rfa")
     EmployeeService(db_session).recalc_active_by_categories()
     db_session.refresh(emp)
-    assert emp.is_active is False
+    assert emp.is_active is True
 
 
 def test_inactive_when_no_worklogs(db_session, seed_categories):

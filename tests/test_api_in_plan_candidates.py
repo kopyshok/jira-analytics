@@ -72,18 +72,17 @@ def test_service_epic_off_is_not_candidate(client, testclient_db_session):
     assert ids["i-disc"] not in got
 
 
-def test_turning_service_epic_on_adds_it_on_top_of_whole_parent(client, testclient_db_session):
+def test_service_epic_cannot_duplicate_whole_parent(client, testclient_db_session):
     ids = _seed_rfa_with_discovery(testclient_db_session)
     sid = _create_scenario(client)
     r = client.patch(f"/api/v1/backlog/{ids['i-disc']}/included", json={"included": True})
     assert r.status_code == 200, r.text
     got = _alloc_ids(client, sid)
-    assert ids["i-disc"] in got, "включённое Дискавери — в черновике"
-    assert ids["i-rfa"] in got, "RFA целиком остаётся — Дискавери сверх неё"
-    # Досинк сценария тоже не выкидывает его.
+    assert got == {ids["i-rfa"]}
+    # Повторный подбор не добавляет отдельную строку этапа.
     r = client.post(f"/api/v1/planning/scenarios/{sid}/sync-backlog")
     assert r.status_code == 200, r.text
-    assert ids["i-disc"] in {a["backlog_item_id"] for a in r.json()}
+    assert {a["backlog_item_id"] for a in r.json()} == got
 
 
 def test_turning_regular_item_off_removes_from_drafts_keeps_approved(client, testclient_db_session):

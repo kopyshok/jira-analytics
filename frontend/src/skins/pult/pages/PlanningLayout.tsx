@@ -1,7 +1,8 @@
-import { StageChecks } from '../../../components/ProjectStages';
+import { OrphanWarning } from '../../../components/ProjectStages';
 import { Alert, Button, Empty, Popconfirm, Select, Spin, Switch, Tooltip, Typography } from 'antd';
 import { CaretDownOutlined, CaretUpOutlined, DeleteOutlined } from '@ant-design/icons';
 import BacklogSections from '../../../components/planning/BacklogSections';
+import { ScenarioResults } from '../../../components/planning/QuarterResults';
 import CapacityDriftIndicator from '../../../components/planning/CapacityDriftIndicator';
 import PlanningCapacityPanel from '../../../components/planning/PlanningCapacityPanel';
 import ScenarioCreateModal from '../../../components/planning/ScenarioCreateModal';
@@ -262,9 +263,10 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
         }
       >
         {isApproved && <CapacityDriftIndicator scenarioId={scenarioId} />}
+        <ScenarioResults rows={p.quarterResults.data} draft={isDraft} error={p.quarterResults.error} />
       </PModule>
 
-          {isDraft && <StageChecks key={scenario.id} team={scenario.team} year={scenario.year} quarter={scenario.quarter} allocations={allocations ?? []} />}
+      {isDraft && <OrphanWarning team={scenario.team} allocations={allocations ?? []} />}
       {/* Сводка ресурса — та же таблица, что в Aurora (сворачивается) */}
       <section className="pm sc-resource" aria-label="Сводка ресурса">
         <span className="pm-cap sc-resource-cap">Сводка ресурса</span>

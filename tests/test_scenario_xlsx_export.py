@@ -42,11 +42,12 @@ def minimal_scenario(db_session):
     ])
 
     item_in = BacklogItem(
+        team="Alpha",
         title="Build feature", priority=1,
         estimate_hours=80, estimate_dev_hours=80,
     )
     item_out = BacklogItem(
-        title="Skipped feature", priority=5,
+        title="Skipped feature", priority=5, team="Alpha",
         estimate_hours=200, estimate_dev_hours=200,
     )
     db_session.add_all([item_in, item_out])

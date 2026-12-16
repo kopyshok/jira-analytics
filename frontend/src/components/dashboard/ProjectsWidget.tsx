@@ -3,6 +3,8 @@ import { Card, Spin, Empty, Popover, Button, Checkbox, Space, Tag } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router';
 import type { DashboardProjectsResponse, ProjectItem } from '../../types/api';
+import { ResultTotals } from '../planning/QuarterProgress';
+import { resultLabel } from '../../utils/quarterProgress';
 import { statusTagColor } from '../../utils/status';
 import { DARK_THEME, CHART_COLORS } from '../../utils/constants';
 import { silenceLabel } from '../../utils/projectSilence';
@@ -369,7 +371,11 @@ function ProjectRow({
         display: 'flex', alignItems: 'center', gap: 6,
       }}>
         {/* Название переносится по строкам: на узком экране многоточие съедало суть проекта. */}
-        <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{project.title}</span>
+        <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{project.title}
+          {project.quarter_results?.map(r => <span key={r.team} style={{ display: 'block', fontSize: 12 }}>
+            {r.team} · {resultLabel(r)}
+          </span>)}
+        </span>
         {silence && (
           <span style={{ background: '#faad1422', color: 'var(--ink-warn, #faad14)', fontSize: 10, padding: '2px 6px', borderRadius: 4, flexShrink: 0 }}>
             {silence}
@@ -589,6 +595,11 @@ export default function ProjectsWidget({ data, loading }: Props) {
 
   return (
     <Card title="Проекты квартала" extra={extra}>
+      {data.projects.some(p => p.quarter_results?.length) && <div style={{ marginBottom: 14 }}>
+        <b>Результаты команд за квартал</b>
+        <ResultTotals rows={data.projects.flatMap(p => p.quarter_results ?? [])} />
+        <div style={{ color: DARK_THEME.textMuted, fontSize: 12 }}>Диаграмма и статус Jira показывают состояние инициативы целиком.</div>
+      </div>}
       <div style={{ display: 'grid', gridTemplateColumns: outerCols, gap: 20, alignItems: 'flex-start' }}>
         {prefs.blocks.donut && <Donut data={data} />}
 

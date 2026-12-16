@@ -188,6 +188,44 @@ def _saved_outside_plan(db: Session, project: Issue, team: str | None, included:
     return sorted(extra, key=lambda x: (x["year"], x["quarter"], x["team"], x.get("name", "")))
 
 
+def _open_stages(db: Session, team: str, project_ids: set[str] | None = None):
+    """Эпики команды из бэклога, доступные в подсказках к оценке проекта."""
+    query = (db.query(Issue, BacklogItem).join(BacklogItem, BacklogItem.issue_id == Issue.id)
+             .filter(Issue.parent_id.isnot(None), Issue.team == team, Issue.issue_type.in_(EPICS),
+                     BacklogItem.archived_at.is_(None)))
+    if project_ids is not None:
+        query = query.filter(Issue.parent_id.in_(project_ids))
+    for issue, item in query.order_by(Issue.key):
+        if issue.status_category == "done" or is_cancel_like(issue) or issue.category in ("archive", "archive_target"):
+            continue
+        yield issue, {r: float(getattr(item, f"estimate_{r}_hours") or 0) for r in ROLES}
+
+
+def epic_estimates(db: Session, team: str, year: int, quarter: int,
+                   project_ids: set[str] | None = None) -> dict:
+    """Единственный ещё не начатый этап команды. До выбора проекта часы не сохраняем."""
+    groups = defaultdict(list)
+    for epic, hours in _open_stages(db, team, project_ids):
+        groups[epic.parent_id].append((epic, hours))
+    options = {pid: (epic, hours) for pid, stages in groups.items() if len(stages) == 1
+               for epic, hours in stages if epic.status_category == "new" and sum(hours.values()) > 0}
+    if not options:
+        return {}
+    # Прежние планы могли содержать как сам эпик, так и проект целиком.
+    epic_ids = {epic.id for epic, _ in options.values()}
+    planned = {iid for iid, in (db.query(BacklogItem.issue_id)
+               .join(ScenarioAllocation, ScenarioAllocation.backlog_item_id == BacklogItem.id)
+               .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
+               .filter(BacklogItem.issue_id.in_(epic_ids | options.keys()), ScenarioAllocation.included_flag.is_(True),
+                       PlanningScenario.team == team,
+                       or_(PlanningScenario.year != year, PlanningScenario.quarter != f"Q{quarter}")))}
+    trees = subtree_ids(db, epic_ids)
+    logged = {iid for iid, in db.query(Worklog.issue_id).filter(
+        Worklog.issue_id.in_(set().union(*trees.values())), Worklog.hours > 0).distinct()}
+    return {pid: dict(hours, epic=epic.key) for pid, (epic, hours) in options.items()
+            if pid not in planned and epic.id not in planned and not trees[epic.id].intersection(logged)}
+
+
 def quarter_summary(db: Session, project: Issue, team: str | None) -> dict:
     """Одно утверждение и один факт на команду и квартал. Варианты плана отдельно."""
     periods = defaultdict(dict)
@@ -204,12 +242,7 @@ def quarter_summary(db: Session, project: Issue, team: str | None) -> dict:
             periods[plan.year, quarter, plan.team].update(hours=hours, revision=revision, name=plan.name)
     stages = []
     if team:
-        for issue, item in (db.query(Issue, BacklogItem).join(BacklogItem, BacklogItem.issue_id == Issue.id)
-                            .filter(Issue.parent_id == project.id, Issue.team == team, Issue.issue_type.in_(EPICS),
-                                    BacklogItem.archived_at.is_(None)).order_by(Issue.key)):
-            if issue.status_category == "done" or is_cancel_like(issue) or issue.category in ("archive", "archive_target"):
-                continue
-            h = {r: float(getattr(item, f"estimate_{r}_hours") or 0) for r in ROLES}
+        for issue, h in _open_stages(db, team, {project.id}):
             stages.append(dict(key=issue.key, title=issue.summary, hours=h))
     history = [dict(year=y, quarter=q, team=t, **row) for (y, q, t), row in sorted(periods.items())]
     return dict(periods=history, estimates=_saved_outside_plan(db, project, team, included, history + drafts),

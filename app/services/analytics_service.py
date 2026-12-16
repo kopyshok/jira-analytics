@@ -17,7 +17,7 @@ from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import Worklog, Issue, Employee
-from app.models import BacklogItem, ScenarioAllocation
+from app.models import ScenarioAllocation
 from app.models import MandatoryWorkType, RoleCapacityRule, Category, Role
 from app.models import TeamSubgroup
 from app.models.absence import Absence
@@ -26,6 +26,7 @@ from app.api.endpoints.issue_config import ARCHIVE_CATEGORY_CODES
 from app.services import subgroup_filter as sgf
 from app.services import team_membership as tm
 from app.services.categories import UNFILLED_WORKLOG_CODE, get_category_work_types
+from app.services.stage_rules import separate_research, worklog_category
 from app.schemas.dashboard import (
     DashboardProjectsResponse,
     DashboardNormWorkResponse,
@@ -237,7 +238,8 @@ class AnalyticsService:
 
         # 1. Утверждённый сценарий
         from app.services.plan_common import approved_period
-        scenario_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
+        scenario_teams = {s.id: s.team for s in approved_period(self.db, year, quarter, teams)}
+        scenario_ids = list(scenario_teams)
 
         empty_response = DashboardProjectsResponse(
             total=0, done=0, in_progress=0, overdue=0, not_started=0,
@@ -263,6 +265,8 @@ class AnalyticsService:
         # Несколько allocations на один issue (разные approved сценарии) —
         # берём максимум как «целевой план» по этой инициативе. Override на
         # allocation приоритетнее BacklogItem.estimate_*.
+        from app.services.quarter_results import dashboard_results
+        results = dashboard_results(self.db, alloc_objs, scenario_teams, year, quarter)
         plan_by_issue: dict[str, float] = {}
         for a in alloc_objs:
             bi = a.backlog_item
@@ -271,7 +275,7 @@ class AnalyticsService:
             eff = effective_estimate_hours(a)
             total = eff["analyst"] + eff["dev"] + eff["qa"] + eff["opo"]
             prev = plan_by_issue.get(bi.issue_id, 0.0)
-            if total > prev:
+            if total > prev or bi.issue_id in results and bi.issue_id not in plan_by_issue:
                 plan_by_issue[bi.issue_id] = total
 
         if not plan_by_issue:
@@ -409,7 +413,7 @@ class AnalyticsService:
         # Часы на самой RFA не учитываем (логировать на RFA запрещено).
         # Все ID для ворклог-агрегаций — только узлы области.
         child_to_parent = descendant_to_rfa
-        all_wl_ids = set(descendant_to_rfa.keys())
+        all_wl_ids = set(descendant_to_rfa) - separate_research(self.db)
 
         # Условие «ворклог сделан членом команды» — для split team vs alien
         # (Task M11). Участие проверяется НА ДАТУ списания: часы, списанные
@@ -725,6 +729,7 @@ class AnalyticsService:
                 days_to_due_val = (issue.due_date.date() - today).days
 
             project_items.append(ProjectItem(
+                quarter_results=results.get(issue.id, []),
                 issue_key=issue.key,
                 title=issue.summary or "",
                 status=issue.status or "",
@@ -1016,29 +1021,14 @@ class AnalyticsService:
             teams=teams, employees=employees, work_types=work_types,
         )
 
-        # «Проектные работы» — особый work_type code='project':
-        #   план = base − Σ(план остальных work_types)
-        #   факт = ворклоги в задачах из утверждённых элементов бэклога + всё их поддерево
-        project_wt = next((wt for wt in work_types if wt.code == "project"), None)
-
-        # approved_scenario_ids needed for project fact below — re-query after plan helper
-        from app.services.plan_common import approved_period
-        approved_scenario_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
-
-        # 6. Факт per emp × work_type из ворклогов (worklog → issue.category → category.work_type_id).
-        # Используем denormalized Issue.category (учитывает наследование от родителя
-        # и scope_root через CategoryResolver/MappingService), а не Issue.assigned_category —
-        # иначе теряем часы на дочерних задачах без собственной ручной метки.
-        #
-        # Cross-team routing: если задача принадлежит чужой продуктовой команде
-        # (issue.team не совпадает с primary-командой сотрудника и сотрудник не
-        # числится в participating_teams), факт идёт в work_type 'other_foreign'
-        # независимо от категории задачи. Пустая team задачи = чужая.
+        # Утверждение определяет план. Факт всех видов работ, включая проекты,
+        # считаем по списаниям один раз, как в расшифровке по сотруднику.
+        category = worklog_category(self.db)
         emp_ids_list = [e.id for e in employees]
         wl_q = (
             self.db.query(
                 Worklog.employee_id,
-                Issue.category,
+                category,
                 Issue.assigned_category,
                 Issue.team,
                 Issue.participating_teams,
@@ -1064,7 +1054,7 @@ class AnalyticsService:
             wl_q
             .group_by(
                 Worklog.employee_id,
-                Issue.category,
+                category,
                 Issue.assigned_category,
                 Issue.team,
                 Issue.participating_teams,
@@ -1099,93 +1089,8 @@ class AnalyticsService:
                 )
                 continue
 
-            # Стандартный routing — по категории задачи.
-            # cat_code is None → orphan; cat_code без mapping → orphan.
-            if cat_code is None:
-                fact_per_emp_wt[emp_id][ORPHAN_WT_ID] = (
-                    fact_per_emp_wt[emp_id].get(ORPHAN_WT_ID, 0.0) + h
-                )
-                continue
-            wt_id = code_to_wt.get(cat_code)
-            if wt_id is None:
-                fact_per_emp_wt[emp_id][ORPHAN_WT_ID] = (
-                    fact_per_emp_wt[emp_id].get(ORPHAN_WT_ID, 0.0) + h
-                )
-                continue
-            # Факт по project считаем отдельно (через scenario allocations) — пропускаем здесь.
-            if project_wt is not None and wt_id == project_wt.id:
-                continue
+            wt_id = code_to_wt.get(cat_code, ORPHAN_WT_ID) if cat_code else ORPHAN_WT_ID
             fact_per_emp_wt[emp_id][wt_id] = fact_per_emp_wt[emp_id].get(wt_id, 0.0) + h
-
-        # 8b. Факт по проектным работам — ворклоги в задачах утверждённых элементов
-        # бэклога + всё их поддерево (родитель + все потомки).
-        if project_wt is not None and approved_scenario_ids:
-            from app.models.backlog_item import BacklogItem
-            from app.models.scenario_allocation import ScenarioAllocation
-
-            root_rows = (
-                self.db.query(BacklogItem.issue_id)
-                .join(ScenarioAllocation, ScenarioAllocation.backlog_item_id == BacklogItem.id)
-                .filter(
-                    ScenarioAllocation.scenario_id.in_(approved_scenario_ids),
-                    ScenarioAllocation.included_flag.is_(True),
-                    BacklogItem.issue_id.isnot(None),
-                )
-                .distinct()
-                .all()
-            )
-            project_issue_ids: set[str] = {r[0] for r in root_rows if r[0]}
-
-            # BFS вниз по parent_id: разворачиваем поддерево. Чанкуем по 500 ради SQLite
-            # (limit 999 переменных в IN).
-            CHUNK = 500
-            frontier = list(project_issue_ids)
-            while frontier:
-                new_ids: set[str] = set()
-                for i in range(0, len(frontier), CHUNK):
-                    chunk = frontier[i : i + CHUNK]
-                    children = (
-                        self.db.query(Issue.id)
-                        .filter(Issue.parent_id.in_(chunk))
-                        .all()
-                    )
-                    new_ids.update(c[0] for c in children)
-                new_ids -= project_issue_ids
-                project_issue_ids.update(new_ids)
-                frontier = list(new_ids)
-
-            if project_issue_ids:
-                project_ids_list = list(project_issue_ids)
-                proj_rows: list[tuple[str, int | None]] = []
-                for i in range(0, len(project_ids_list), CHUNK):
-                    chunk = project_ids_list[i : i + CHUNK]
-                    proj_q = (
-                        self.db.query(
-                            Worklog.employee_id,
-                            func.sum(Worklog.time_spent_seconds).label("secs"),
-                        )
-                        .join(Issue, Issue.id == Worklog.issue_id)
-                        .filter(
-                            Worklog.employee_id.in_(emp_ids_list),
-                            Worklog.issue_id.in_(chunk),
-                            Worklog.started_at >= start_dt,
-                            Worklog.started_at <= end_dt,
-                            Issue.include_in_analysis != False,  # noqa: E712
-                        )
-                    )
-                    if teams:
-                        proj_q = proj_q.filter(
-                            tm.membership_on_column_exists(
-                                teams, Worklog.employee_id, Worklog.started_at
-                            )
-                        )
-                    proj_rows.extend(proj_q.group_by(Worklog.employee_id).all())
-                for emp_id, secs in proj_rows:
-                    h = (secs or 0) / 3600.0
-                    fact_per_emp_wt.setdefault(emp_id, {})
-                    fact_per_emp_wt[emp_id][project_wt.id] = (
-                        fact_per_emp_wt[emp_id].get(project_wt.id, 0.0) + h
-                    )
 
         # 9. Группировка по роли
         employees_by_role: dict[str | None, list[Employee]] = {}
@@ -1344,13 +1249,14 @@ class AnalyticsService:
             func.count(func.distinct(Worklog.employee_id)).label("employee_count"),
             func.avg(Worklog.hours * 60).label("avg_worklog_minutes"),
         ]
+        category = worklog_category(self.db)
         agg_q = (
-            self.db.query(Issue.category.label("category"), *agg_cols)
+            self.db.query(category, *agg_cols)
             .join(Issue, Worklog.issue_id == Issue.id)
             .filter(
                 Worklog.started_at >= start_dt,
                 Worklog.started_at <= end_dt,
-                Issue.category.in_(allowed_codes),
+                category.in_(allowed_codes),
             )
         )
         # Незаполненные ворклоги на задачах чужих команд — отдельной плиткой:
@@ -1390,7 +1296,7 @@ class AnalyticsService:
                     or_(*emp_clauses) if len(emp_clauses) > 1 else emp_clauses[0]
                 )
                 agg_q = agg_q.filter(emp_clause)
-        agg_rows = agg_q.group_by(Issue.category).all()
+        agg_rows = agg_q.group_by(category).all()
 
         items: list[CategoryMetaItem] = []
         for row in agg_rows:
@@ -1810,6 +1716,7 @@ class AnalyticsService:
         _has_assignee = hasattr(Issue, "assignee_display_name")
         assignee_col = Issue.assignee_display_name if _has_assignee else None
 
+        category = worklog_category(self.db)
         select_cols = [
             Worklog.employee_id,
             Worklog.issue_id,
@@ -1818,7 +1725,7 @@ class AnalyticsService:
             Issue.status,
             Issue.status_category,
             Issue.issue_type,
-            Issue.category,
+            category,
             Issue.assigned_category,
             Issue.team,
             Issue.participating_teams,
@@ -1862,7 +1769,7 @@ class AnalyticsService:
 
         group_cols = [
             Worklog.employee_id, Worklog.issue_id, Issue.key, Issue.summary,
-            Issue.status, Issue.status_category, Issue.issue_type, Issue.category,
+            Issue.status, Issue.status_category, Issue.issue_type, category,
             Issue.assigned_category,
             Issue.team, Issue.participating_teams, Issue.include_in_analysis,
             Issue.effective_subgroup_id,
@@ -1944,7 +1851,7 @@ class AnalyticsService:
                 if wt_code not in work_type_codes:
                     continue
             if category_codes:
-                # Сверяем с сырым Issue.category (как виджет дашборда),
+                # Сверяем с категорией списания (как виджет дашборда),
                 # а не с cat_code_eff: foreign-routing переписывает cat_code_eff
                 # в None, что прятало бы legitimate строки при drill-in с плитки.
                 if cat_code not in category_codes:

@@ -1,4 +1,4 @@
-"""Tests: draft scenario allocation filter + approval category reclassification."""
+"""Подбор и утверждение по составу сценария без смены категории задач."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +16,7 @@ def client(testclient_db_session):
 
 @pytest.fixture
 def seeded(testclient_db_session):
-    """Seed: project + 3 issues (root rfa, already-quarterly, child rfa) + backlog items."""
+    """Seed: project + 3 issues (root rfa, standalone task, child rfa) + backlog items."""
     from app.models import BacklogItem, Issue, Project
     db = testclient_db_session
 
@@ -29,9 +29,9 @@ def seeded(testclient_db_session):
         category="initiatives_rfa", assigned_category="initiatives_rfa", parent_id=None,
     )
     issue_qrt = Issue(
-        id="i-qrt", jira_issue_id="j-qrt", key="PRJ-2", summary="Already Quarterly",
+        id="i-qrt", jira_issue_id="j-qrt", key="PRJ-2", summary="Standalone",
         issue_type="Task", status="Open", project_id="p1",
-        category="quarterly_tasks", assigned_category="quarterly_tasks", parent_id=None,
+        category="initiatives_rfa", assigned_category="initiatives_rfa", parent_id=None,
     )
     issue_child = Issue(
         id="i-child", jira_issue_id="j-child", key="PRJ-3", summary="Child Task",
@@ -52,7 +52,7 @@ def seeded(testclient_db_session):
     db.add_all([issue_rfa, issue_qrt, issue_child, issue_outer, issue_loose])
 
     item_rfa = BacklogItem(id="b-rfa", title="Root RFA", issue_id="i-rfa")
-    item_qrt = BacklogItem(id="b-qrt", title="Already Quarterly", issue_id="i-qrt")
+    item_qrt = BacklogItem(id="b-qrt", title="Standalone", issue_id="i-qrt")
     item_child = BacklogItem(id="b-child", title="Child Task", issue_id="i-child")
     item_loose = BacklogItem(id="b-loose", title="Loose Child", issue_id="i-loose")
     db.add_all([item_rfa, item_qrt, item_child, item_loose])
@@ -60,8 +60,7 @@ def seeded(testclient_db_session):
 
 
 def test_draft_scenario_filters_by_category_only(client, seeded):
-    """Draft scenario allocations include всё initiatives_rfa, в т.ч. под Эпиками.
-    quarterly_tasks отсекаются (до approve)."""
+    """Вне утверждённых планов самостоятельная задача доступна для выбора."""
     r = client.post("/api/v1/planning/scenarios", json={"name": "Q3", "year": 2026, "quarter": 3})
     assert r.status_code == 201, r.text
     sid = r.json()["id"]
@@ -72,7 +71,7 @@ def test_draft_scenario_filters_by_category_only(client, seeded):
 
     item_ids = [a["backlog_item_id"] for a in allocs]
     assert "b-rfa" in item_ids, "root initiatives_rfa must be shown"
-    assert "b-qrt" not in item_ids, "already-quarterly must be excluded"
+    assert "b-qrt" in item_ids
     assert "b-child" not in item_ids, (
         "родитель планируется «RFA целиком» — его ребёнок отдельным "
         "кандидатом не идёт, иначе часы посчитаются дважды"
@@ -115,9 +114,8 @@ def test_draft_scenario_excludes_leaf_types(client, testclient_db_session):
     assert "b-os-1" not in item_ids, "OS leaf не должен попадать в сценарий"
 
 
-def test_self_heal_removes_stale_leaf_allocations(client, testclient_db_session):
-    """Self-heal удаляет уже существующие ScenarioAllocation для leaf-типов
-    (исторические данные до фикса)."""
+def test_stale_leaf_hidden_without_erasing_saved_allocation(client, testclient_db_session):
+    """Скрытая строка прежнего плана сохраняет свой порядок и оценки."""
     from app.models import (
         BacklogItem, HierarchyRule, Issue, PlanningScenario,
         Project, ScenarioAllocation,
@@ -155,11 +153,12 @@ def test_self_heal_removes_stale_leaf_allocations(client, testclient_db_session)
     assert "b-pmd-1" not in item_ids
     db.expire_all()
     remaining = db.query(ScenarioAllocation).filter_by(scenario_id="sc-stale").count()
-    assert remaining == 0, "stale leaf allocation должна быть подчищена"
+    assert remaining == 1
+    assert db.get(ScenarioAllocation, "sa-stale").sort_order == 1.0
 
 
-def test_approved_scenario_shows_all_items(client, seeded, testclient_db_session):
-    """Approved scenario must return all allocations — no filter applied."""
+def test_approved_scenario_shows_included_items_and_hides_unselected_child(client, seeded, testclient_db_session):
+    """Выбранные строки остаются, неотмеченный потомок не дублирует выбранную ветку."""
     from app.models import PlanningScenario, ScenarioAllocation
     from app.models.base import generate_uuid
     db = testclient_db_session
@@ -180,14 +179,14 @@ def test_approved_scenario_shows_all_items(client, seeded, testclient_db_session
     item_ids = [a["backlog_item_id"] for a in allocs]
     assert "b-rfa" in item_ids
     assert "b-qrt" in item_ids
-    assert "b-child" in item_ids
+    assert "b-child" not in item_ids
+    assert db.query(ScenarioAllocation).filter_by(scenario_id=sid).count() == 3
 
 
-def test_approve_reclassifies_included_issues(client, seeded, testclient_db_session):
-    """Approving a scenario reclassifies included initiatives_rfa → quarterly_tasks."""
+def test_approve_and_revert_keep_included_issue_category(client, seeded, testclient_db_session):
+    """Утверждение и возврат не переписывают категории обычной задачи."""
     db = testclient_db_session
 
-    # Create draft scenario — only b-rfa shown (filter from Task 2)
     r = client.post("/api/v1/planning/scenarios", json={"name": "Q3", "year": 2026, "quarter": 3})
     assert r.status_code == 201, r.text
     sid = r.json()["id"]
@@ -202,12 +201,15 @@ def test_approve_reclassifies_included_issues(client, seeded, testclient_db_sess
     r = client.post(f"/api/v1/planning/scenarios/{sid}/approve")
     assert r.status_code == 200, r.text
 
-    # Check issue category changed
+    # Сохраняются и ручная категория, и расчётная.
     from app.models import Issue
     db.expire_all()
     issue = db.query(Issue).filter_by(id="i-rfa").one()
-    assert issue.assigned_category == "quarterly_tasks"
-    assert issue.category == "quarterly_tasks"
+    assert issue.assigned_category == issue.category == "initiatives_rfa"
+    for action in ("revert-to-draft", "approve"):
+        assert client.post(f"/api/v1/planning/scenarios/{sid}/{action}").is_success
+        db.expire_all()
+        assert issue.assigned_category == issue.category == "initiatives_rfa"
 
 
 def test_approve_does_not_reclassify_excluded_issues(client, seeded, testclient_db_session):
@@ -229,31 +231,20 @@ def test_approve_does_not_reclassify_excluded_issues(client, seeded, testclient_
     assert issue.category == "initiatives_rfa", "excluded issue must not be reclassified"
 
 
-def test_approve_removes_included_from_other_drafts(client, seeded, testclient_db_session):
-    """After approval, reclassified items must be removed from other draft scenarios."""
-    db = testclient_db_session
-    from app.models import ScenarioAllocation
-
-    # Create two draft scenarios — both get b-rfa
-    r1 = client.post("/api/v1/planning/scenarios", json={"name": "Q3 A", "year": 2026, "quarter": 3})
-    sid1 = r1.json()["id"]
-    r2 = client.post("/api/v1/planning/scenarios", json={"name": "Q3 B", "year": 2026, "quarter": 3})
-    sid2 = r2.json()["id"]
-
-    # Mark b-rfa as included in scenario 1
-    allocs_r = client.get(f"/api/v1/planning/scenarios/{sid1}/allocations")
-    alloc_id = next(a["id"] for a in allocs_r.json() if a["backlog_item_id"] == "b-rfa")
-    client.patch(f"/api/v1/planning/scenarios/{sid1}/allocations/{alloc_id}", json={"included": True})
-
-    # Approve scenario 1
-    r = client.post(f"/api/v1/planning/scenarios/{sid1}/approve")
-    assert r.status_code == 200, r.text
-
-    # b-rfa must no longer be in scenario 2's allocations
-    db.expire_all()
-    alloc_in_s2 = (
-        db.query(ScenarioAllocation)
-        .filter_by(scenario_id=sid2, backlog_item_id="b-rfa")
-        .one_or_none()
-    )
-    assert alloc_in_s2 is None, "reclassified item must be removed from other draft scenarios"
+def test_standalone_task_cannot_be_approved_twice(client, seeded, testclient_db_session):
+    """Отметки двух черновиков не позволяют дважды утвердить одну самостоятельную работу."""
+    base = "/api/v1/planning/scenarios"
+    plans = []
+    for name in ("A", "B", "C"):
+        sid = client.post(base, json={"name": name, "year": 2026, "quarter": 3}).json()["id"]
+        url = f"{base}/{sid}"
+        plans.append(url)
+        if name != "C":
+            row = next(a for a in client.get(url + "/allocations").json() if a["backlog_item_id"] == "b-qrt")
+            assert client.patch(url + "/allocations/" + row["id"], json={"included": True}).is_success
+    assert client.post(plans[0] + "/approve").is_success
+    assert all(r["backlog_item_id"] != "b-qrt" for r in client.get(plans[2] + "/allocations").json())
+    assert client.post(plans[1] + "/approve").status_code == 409
+    assert client.post(plans[0] + "/revert-to-draft").is_success
+    assert any(r["backlog_item_id"] == "b-qrt" for r in client.get(plans[2] + "/allocations").json())
+    assert client.post(plans[1] + "/approve").is_success

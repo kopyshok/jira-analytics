@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.category import Category
+from app.services.categories import CategoryInputCode
 
 router = APIRouter()
 
@@ -25,7 +26,7 @@ class CategoryResponse(BaseModel):
 
 
 class CategoryCreate(BaseModel):
-    code: str
+    code: CategoryInputCode
     label: str
     color: Optional[str] = None
     sort_order: int = 0

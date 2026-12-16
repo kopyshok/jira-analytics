@@ -203,8 +203,7 @@ def employee_from_jira(
 
 @router.post("/recalc-active", response_model=RecalcActiveResponse)
 def recalc_active(db: Session = Depends(get_db)):
-    """Пересчитать is_active для всех сотрудников на основе worklog'ов
-    на задачи с категориями «Активный стек» ∪ «Архив квартальных задач»."""
+    """Пересчитать активность по списаниям с учётом проектов и без категории «Архив»."""
     from app.services.employee_service import EmployeeService
 
     stats = EmployeeService(db).recalc_active_by_categories()

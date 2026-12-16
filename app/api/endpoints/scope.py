@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import ScopeProject, ScopeRoot, CategoryOverride
+from app.services.categories import CategoryInputCode
 from app.repositories.base import BaseRepository
 
 
@@ -50,7 +51,7 @@ class ScopeProjectResponse(BaseModel):
 
 
 class ScopeRootCreate(BaseModel):
-    category_code: str
+    category_code: CategoryInputCode
     jira_issue_key: str
     jira_issue_id: Optional[str] = None
     project_key: Optional[str] = None
@@ -71,7 +72,7 @@ class ScopeRootResponse(BaseModel):
 
 class CategoryOverrideCreate(BaseModel):
     jira_issue_key: str
-    category_code: str
+    category_code: CategoryInputCode
     comment: Optional[str] = None
 
 

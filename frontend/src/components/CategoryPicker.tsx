@@ -1,21 +1,13 @@
 import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Select, theme } from 'antd';
+import { archived } from '../utils/categoryHistory';
 import './CategoryPicker.css';
 import { SearchOutlined } from '@ant-design/icons';
 
 type Option = { value: string; label: string };
 type Group = { label: string; options: Option[] };
-const archived = new Set(['archive', 'archive_target']);
-const normalize = (s: string) => s.toLowerCase().replaceAll('ё', 'е');
 
-export function rememberChoice(key: string, code: string | null) {
-  if (!code || archived.has(code)) return;
-  try {
-    const counts = JSON.parse(localStorage.getItem(key) || '{}');
-    counts[code] = (counts[code] || 0) + 1;
-    localStorage.setItem(key, JSON.stringify(counts));
-  } catch { /* Сохранение категории не зависит от доступности локальной истории. */ }
-}
+const normalize = (s: string) => s.toLowerCase().replaceAll('ё', 'е');
 
 type Props = {
   options: Option[];

@@ -42,6 +42,22 @@ def _people(db):
     return old, new, issue
 
 
+def test_merge_preserves_project_assignments(db_session):
+    from app.models.project_stage import TeamProjectPeople, TeamProjectQuarter
+
+    db = db_session
+    old, new, issue = _people(db)
+    db.add(TeamProjectPeople(team="A", project_id=issue.id, assignee_employee_id=old.id))
+    db.add(TeamProjectQuarter(team="A", project_id=issue.id, year=2027, quarter=1,
+                              developer_employee_id=old.id))
+    db.flush()
+    keep_id = new.id
+    employee_merge.merge(db, keep_id, old.id)
+    db.commit()
+    assert db.query(TeamProjectPeople.assignee_employee_id).scalar() == keep_id
+    assert db.query(TeamProjectQuarter.developer_employee_id).scalar() == keep_id
+
+
 def test_merge_moves_everything_and_removes_duplicate(db_session):
     db = db_session
     old, new, issue = _people(db)

@@ -1,8 +1,28 @@
 """Константы и описания управленческих категорий работ."""
 
 from enum import Enum
+from typing import Annotated
 
+from pydantic import AfterValidator
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
+
+
+def _active_code(code: str) -> str:
+    """Не позволять старым вкладкам вернуть удалённую категорию после обновления."""
+    if code == "quarterly_tasks":
+        raise ValueError("Категория объединена с «Проекты». Обновите страницу.")
+    return code
+
+
+CategoryInputCode = Annotated[str, AfterValidator(_active_code)]
+
+
+def employee_work_categories() -> Select:
+    """Категории для активности и автоопределения команды, включая проектные списания."""
+    from app.models.category import Category
+
+    return select(Category.code).where(Category.code != "archive")
 
 
 class CategoryCode(str, Enum):

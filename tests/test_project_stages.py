@@ -77,8 +77,8 @@ def test_link_and_history(setup):
     assert db.get(ProjectStage, "T-3").peer_id == "T-2"
     assert db.get(Issue, "T-5").category == "initiatives_rfa"
     assert db.get(Issue, "T-6").category == "research_discovery"
-    assert {a.scenario_id for a in db.query(ScenarioAllocation)} == {"B"}
-    assert not any(a.included_flag for a in db.query(ScenarioAllocation))
+    # Связь между этапами не добавляет их в сценарии отдельными работами.
+    assert db.query(ScenarioAllocation).count() == 0
     detail = ProjectsService(db).get_project_detail("T-3")
     assert detail.total_hours == 36
     assert {s["key"]: s["quarters"] for s in detail.stages} == {
@@ -91,7 +91,7 @@ def test_link_and_history(setup):
 def test_independent_decisions(setup):
     client, db = setup
     assert client.put(URL + "/T-2", json={"team": "B", "kind": "discovery", "expected": "2027-Q2"}).is_success
-    assert client.put(URL + "/T-6", json={"team": "B", "kind": "estimate"}).is_success
+    assert client.put(URL + "/T-6", json={"team": "B", "kind": "estimate"}).status_code == 422
     assert not db.query(BacklogItem).filter_by(issue_id="T-6", archived_at=None).count()
     assert db.get(ProjectStage, "T-2").expected == "2027-Q2"
     assert client.put(URL + "/T-3", json={"team": "B", "kind": "delivery", "standalone": True}).is_success
@@ -105,10 +105,15 @@ def test_separate_quarters_and_one_row_if_both_approved(setup):
     scenario.status = "approved"
     second = PlanningScenario(id="next", name="Next", team="B", status="approved", year=2027, quarter="Q2")
     db.add(second)
-    for allocation in db.query(ScenarioAllocation).all():
-        allocation.included_flag = True
-        if db.get(BacklogItem, allocation.backlog_item_id).issue_id == "T-3":
-            allocation.scenario_id = "next"
+    # В исторических версиях команды могли утвердить этапы в разных кварталах.
+    db.flush()
+    for issue_id, plan_id in [("T-2", "B"), ("T-3", "next")]:
+        item = db.query(BacklogItem).filter_by(issue_id=issue_id).one_or_none()
+        if item is None:
+            item = BacklogItem(issue_id=issue_id, title=issue_id)
+            db.add(item)
+            db.flush()
+        db.add(ScenarioAllocation(scenario_id=plan_id, backlog_item_id=item.id, included_flag=True))
     db.commit()
     service = ProjectsService(db)
     def projects(quarter):

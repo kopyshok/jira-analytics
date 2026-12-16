@@ -37,6 +37,7 @@ from app.services import team_membership as tm
 from app.services.capacity_service import QUARTER_MONTHS, CapacityService
 from app.services.categories import get_category_work_types
 from app.services.plan_common import quarter_bounds
+from app.services.stage_rules import worklog_category
 
 # Роли сотрудника в порядке показа; коды совпадают с ролями справочника
 # вовлечённости («Анализ», «Разработка»).
@@ -145,7 +146,7 @@ def team_facts(
     }
     days: dict[tuple[str, str, date], list[float]] = {}  # [проектные, все]
     rows = (
-        db.query(Worklog.employee_id, Worklog.started_at, Worklog.hours, Issue.category)
+        db.query(Worklog.employee_id, Worklog.started_at, Worklog.hours, worklog_category(db))
         .join(Issue, Issue.id == Worklog.issue_id)
         .filter(
             Worklog.employee_id.in_(list(role_of)),

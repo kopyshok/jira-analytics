@@ -502,6 +502,7 @@ class SnapshotWriter:
                     revision_id=revision.id,
                     allocation_id=alloc.id,
                     backlog_item_id=bi.id,
+                    quarter_result=alloc.quarter_result,
                     sort_order=alloc.sort_order,
                     included_flag=True,
                     involvement_coefficient=alloc.involvement_coefficient,

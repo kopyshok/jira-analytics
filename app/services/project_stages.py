@@ -13,7 +13,7 @@ from app.models.base import generate_uuid
 from app.models.project_stage import TeamProjectQuarter
 from app.services.cross_team_occupancy import quarter_num
 from app.services.backlog_service import (
-    BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY, BacklogService,
+    BACKLOG_CATEGORY, BacklogService,
     is_cancel_like, parse_participating_teams,
 )
 from app.services.category_resolver import CategoryResolver, reset_parent_context
@@ -199,7 +199,7 @@ def stage_index(db: Session, team: str) -> dict:
     orphans = []
     parent = aliased(Issue)
     for e in db.query(*cols).outerjoin(parent, parent.id == Issue.parent_id).add_columns(parent.issue_type).filter(
-        Issue.team == team, Issue.issue_type.in_(EPICS), Issue.category.in_((BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY)),
+        Issue.team == team, Issue.issue_type.in_(EPICS), Issue.category == BACKLOG_CATEGORY,
         Issue.status_category != "done",
     ):
         if not (e[-1] or "").lower().startswith(("инициатива", "initiative")) and not is_cancel_like(e):
@@ -210,7 +210,7 @@ def stage_index(db: Session, team: str) -> dict:
 
 def _classify(db: Session, issue: Issue, approved: bool) -> None:
     """Старые утверждения и категории сохраняем. Новый этап относится к проектам."""
-    if approved or issue.category in (BACKLOG_CATEGORY, QUARTERLY_TASKS_CATEGORY):
+    if approved or issue.category == BACKLOG_CATEGORY:
         return
     resolver = CategoryResolver(db)
     backlog = BacklogService(db)

@@ -48,7 +48,7 @@ def _add(
 def _seed_rfa(db, n: int = 1) -> None:
     """RFA команды А на А и Б: эпик А утверждён в будущем квартале, эпик Б — нет."""
     _add(db, f"RFA-{n}", team=TEAM_A, participating=[TEAM_A, TEAM_B], issue_type="Инициатива")
-    _add(db, f"OS-{n}A", team=TEAM_A, parent=f"RFA-{n}", category="quarterly_tasks")
+    _add(db, f"OS-{n}A", team=TEAM_A, parent=f"RFA-{n}", category="initiatives_rfa")
     _add(db, f"OS-{n}B", team=TEAM_B, parent=f"RFA-{n}")
     db.add(ScenarioAllocation(
         scenario_id="s-a", backlog_item_id=f"bi-OS-{n}A", included_flag=True, planned_hours=0,
@@ -112,7 +112,7 @@ def test_epic_row_with_parent_outside_the_list(client, testclient_db_session):
         1, 2, TEAM_B, "not_taken",
     )
     assert _short(
-        _rows(client, view="quarterly", teams=TEAM_A)["OS-1A"]["multi_team_progress"]
+        _rows(client, view="quarterly", teams=TEAM_A, year=2099, quarter=1)["OS-1A"]["multi_team_progress"]
     ) == (1, 2, TEAM_A, "taken")
 
 

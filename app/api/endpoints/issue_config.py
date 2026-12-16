@@ -19,9 +19,9 @@ from app.schemas.issue_context import (
     IssueContextResponse,
 )
 from app.services.backlog_service import (
-    BACKLOG_CATEGORY, BacklogService, initiative_filter, is_initiative_type, stage_parent,
+    BACKLOG_CATEGORY, BacklogService, initiative_filter, is_cancel_like, is_initiative_type, stage_parent,
 )
-from app.services.categories import UNFILLED_WORKLOG_CODE
+from app.services.categories import CategoryInputCode, UNFILLED_WORKLOG_CODE
 from app.services.planning_candidates import begin_plan_change
 from app.services.project_stages import _participates
 from app.services.category_resolver import CategoryResolver, reset_parent_context
@@ -47,6 +47,7 @@ class IssueTreeNode(BaseModel):
     summary: str
     issue_type: str
     stage_info: Optional[dict] = None
+    recommended_category: Optional[str] = None
     status: str
     status_category: Optional[str] = None
     project_key: str
@@ -82,7 +83,7 @@ class IssueTreeNode(BaseModel):
 
 
 class SetCategoryRequest(BaseModel):
-    category_code: Optional[str] = None
+    category_code: Optional[CategoryInputCode] = None
 
 
 class SetIncludeRequest(BaseModel):
@@ -92,7 +93,7 @@ class SetIncludeRequest(BaseModel):
 
 class BatchCategoryRequest(BaseModel):
     issue_ids: List[str]
-    category_code: Optional[str] = None
+    category_code: Optional[CategoryInputCode] = None
     verify: bool = False
     overwrite: bool = False
 
@@ -100,7 +101,7 @@ class BatchCategoryRequest(BaseModel):
 class VerifyRequest(BaseModel):
     cascade: bool = False
     require_child_verification: bool = False
-    category_code: Optional[str] = None
+    category_code: Optional[CategoryInputCode] = None
     has_category_code: bool = False
 
 
@@ -118,6 +119,7 @@ class IssueTreeRootNode(BaseModel):
     summary: str
     issue_type: str
     stage_info: Optional[dict] = None
+    recommended_category: Optional[str] = None
     status: str
     status_category: Optional[str] = None
     project_key: str
@@ -209,9 +211,9 @@ def _node_matches_tab(effective_code: Optional[str], verified: bool, tab: str) -
     if tab == "active":
         return (effective_code is not None
                 and effective_code not in ARCHIVE_CATEGORY_CODES
-                and effective_code not in (INITIATIVES_CODE,"quarterly_tasks"))
+                and effective_code != INITIATIVES_CODE)
     if tab == "initiatives":
-        return effective_code in (INITIATIVES_CODE,"quarterly_tasks")
+        return effective_code == INITIATIVES_CODE
     if tab == "archive_target":
         return effective_code == "archive_target"
     if tab == "archive":
@@ -220,6 +222,17 @@ def _node_matches_tab(effective_code: Optional[str], verified: bool, tab: str) -
 
 
 # --- Endpoints ---
+
+def _project_recommendation(issue: Issue) -> Optional[str]:
+    """Рекомендуем проект для открытой верхней инициативы. Решение принимает сотрудник."""
+    if (not issue.parent_id and is_initiative_type(issue.issue_type)
+            and not issue.is_done and not is_cancel_like(issue)
+            and not issue.out_of_scope and not issue.parent_changed
+            and issue.assigned_category in (None, UNFILLED_WORKLOG_CODE)
+            and issue.category in (None, UNFILLED_WORKLOG_CODE)):
+        return BACKLOG_CATEGORY
+    return None
+
 
 def _apply_subgroups(db: Session, nodes: list, issues: list) -> list:
     """Дописать в узлы дерева разрешённую группу внутри команды.
@@ -239,6 +252,8 @@ def _apply_subgroups(db: Session, nodes: list, issues: list) -> list:
         issue = issue_by_id.get(node.id)
         if issue is None:
             continue
+        if not node.is_context:
+            node.recommended_category = _project_recommendation(issue)
         if issue.id in ids:
             stage=stages.get(issue.id)
             if stage and (stage.team!=issue.team or stage.parent_id!=issue.parent_id):
@@ -488,7 +503,7 @@ def get_tree_counts(
         eff = effective(r)
         if eff is None:
             counts["stack"] += 1
-        elif eff in (INITIATIVES_CODE,"quarterly_tasks"):
+        elif eff == INITIATIVES_CODE:
             counts["initiatives"] += 1
         elif eff == "archive_target":
             counts["archive_target"] += 1

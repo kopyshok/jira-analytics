@@ -64,6 +64,8 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
       break;
     }
     case 'pipeline_done':
+      qc.invalidateQueries({ queryKey: ['planning', 'results'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
       qc.invalidateQueries({ queryKey: ['sync', 'runs'] });
       qc.invalidateQueries({ queryKey: ['sync', 'status'] });
       break;
@@ -78,6 +80,7 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
 export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQueryClient>) {
   switch (entity) {
     case 'issues':
+      qc.invalidateQueries({ queryKey: ['planning', 'results'] });
       for (const key of ['projects', 'projects-portfolio', 'project-detail', 'dashboard-categories', 'dashboard-norm-work']) {
         qc.invalidateQueries({ queryKey: [key] });
       }
@@ -88,6 +91,7 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
       qc.invalidateQueries({ queryKey: ['kpi'] });
       break;
     case 'backlog':
+      qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
       qc.invalidateQueries({ queryKey: ['backlog'] });
       qc.invalidateQueries({ queryKey: ['planning'] });
       break;

@@ -1,3 +1,14 @@
+html[data-theme][data-mode] .ant-tag.backlog-filter[aria-checked="true"] {
+  color: #fff !important;
+  background: #1762b8 !important;
+  border-color: #64baff !important;
+  font-weight: 650;
+}
+html[data-theme][data-mode="dark"] .ant-tag.backlog-filter[aria-checked="true"] {
+  color: #07162a !important;
+  background: #78d7ff !important;
+}
+.backlog-filter:focus-visible { outline: 2px solid var(--accent-text, #63d9ff); outline-offset: 2px; }
 .backlog-tree {
   --project-fill: #131f34;
   --project-hover: #1a2c46;
@@ -31,6 +42,7 @@ html[data-theme] .ant-table-tbody > tr.backlog-expandable:hover > td.ant-table-c
 .backlog-count { color: var(--text-muted, #9fafc6); font-size: 12px; }
 .backlog-person { color: var(--text-muted, #8faec8); font-size: 12px; overflow-wrap: anywhere; }
 .backlog-scenarios { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+html[data-theme] .backlog-approved-status .ant-tag,
 html[data-theme] .backlog-scenarios .ant-tag {
   max-width: 100%;
   white-space: normal;
@@ -108,7 +120,7 @@ html[data-theme] .backlog-priority .ant-input-number-input {
 .backlog-arrow:hover { background: color-mix(in srgb, var(--project-ink) 24%, transparent); }
 .backlog-arrow .anticon { transition: transform .15s; }
 
-/* Названия не длиннее двух строк, полное — в подсказке браузера не нужно: колонка широкая. */
+/* Названия не длиннее двух строк, полное — в подсказке. */
 .backlog-name .backlog-title {
   display: -webkit-box !important;
   -webkit-line-clamp: 2;

@@ -1,5 +1,5 @@
 // Ролик «Как отобрать задачи к кварталу»: вкладки «Активные» / «Бэклог» / «Архив»,
-// группировка по кварталам, метки «Только спорные» и «Не в плане», приоритет →
+// группировка по кварталам, метки «Только спорные» и «В плане», приоритет →
 // выключили «В план» — кандидат пропал из черновика сценария → архивирование
 // и возврат из архива.
 import { expect, test, type APIRequestContext } from '@playwright/test';
@@ -142,12 +142,13 @@ test('backlog-quarter-selection', async ({ page }) => {
   await expect(inPlanSwitch).not.toBeChecked();
   await page.mouse.move(1100, 160);
 
-  const offPlanTag = page.locator('.ant-tag', { hasText: 'Не в плане' });
-  await expect(offPlanTag).toBeVisible({ timeout: 15_000 });
-  await d.click(offPlanTag, 'Метка «Не в плане» собирает все выключенные идеи');
-  await expect(row).toBeVisible();
+  const inPlanTag = page.getByRole('checkbox', { name: /В плане ·/ });
+  await expect(inPlanTag).toBeVisible({ timeout: 15_000 });
+  await d.click(inPlanTag, 'Отбор «В плане» скрывает выключенные идеи');
+  await expect(row).toBeHidden();
   await d.pause(1400);
-  await d.click(offPlanTag);
+  await d.click(inPlanTag);
+  await expect(row).toBeVisible();
 
   await d.click(page.locator('.side-item', { hasText: 'Сценарии' }), 'Перейдите в «Сценарии»');
   const select = page.locator('[data-tour="planning-scenario-select"]');

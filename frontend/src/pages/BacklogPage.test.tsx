@@ -16,7 +16,7 @@ vi.mock('../hooks/useGlobalPeriod', async importOriginal => ({
   ...await importOriginal<typeof import('../hooks/useGlobalPeriod')>(),
   useGlobalPeriod: () => ({ period: { year: 2027, quarter: 1 } }),
 }));
-vi.mock('../api/client', () => ({ api: { get: vi.fn(), patch: vi.fn() }, BASE_URL: '' }));
+vi.mock('../api/client', () => ({ api: { get: vi.fn(), patch: vi.fn(), put: vi.fn() }, BASE_URL: '' }));
 
 const people = { assignee_display_name: 'Первый', developer_display_name: 'Второй', customer: 'Заказчик этапа' };
 const project = {
@@ -30,6 +30,9 @@ const excluded = {
   id: 'other', jira_key: 'P-1', issue_id: 'p1', title: 'Бета', team: 'А',
   priority: 1, project_priorities: { А: 1 }, project_included: false, included_in_planning: true,
 };
+const issue = {
+  id: 'plain', jira_key: 'I-1', issue_id: 'i1', title: 'Отдельная задача', team: 'А', included_in_planning: false,
+};
 const approved = {
   id: 'delivery', jira_key: 'D-1', issue_id: 'd1', title: 'Внедрение', team: 'А', ...people,
   approved_scenarios: [{ id: 'one', name: 'Утверждённый квартальный план группы разработки' }],
@@ -41,8 +44,17 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.mocked(api.get).mockImplementation(async (path, params) => {
+    if (path === '/employees') return [{ id: '1', display_name: 'Ирина', is_active: true }];
     if (path === '/backlog' && params?.view === 'quarterly') return [approved];
-    if (path === '/backlog') return params?.view === 'active' ? [project, excluded] : [];
+    if (path === '/planning/scenarios/one/results') return {
+      allocation: {
+        key: 'P-2', title: 'Альфа', team: 'А', mode: 'deliver', goal: 'Внедрить', ids: [],
+        status: 'unconfirmed', end: '2027-03-31', version: 'v1', done: 0, total: 0,
+        options: [{ id: 's1', key: 'S-1', title: 'Этап', status: 'В работе' }],
+      },
+      other: { key: 'P-1', team: 'А', mode: 'work', status: 'work', ids: [], options: [] },
+    };
+    if (path === '/backlog') return params?.view === 'active' ? [project, excluded, issue] : [];
     if (path === '/backlog/stages') return { items: [], missing: [{ key: 'P-1', title: 'Бета' }] };
     if (path === '/backlog/foreign') return { ...project, duration_dev_days: 4 };
     if (path === '/backlog/other') return { ...excluded, duration_analyst_days: 5, parallel_count_dev: 2 };
@@ -59,6 +71,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('из бэклога привязывает Delivery к утверждённой сдаче своей команды без смены оценки', async () => {
+  const link = await screen.findByText('Связать Delivery');
+  expect(link.closest('tr')?.dataset.rowKey).toBe('foreign');
+  fireEvent.click(link);
+  const dialog = (await screen.findByText('Результат квартала')).closest('[role=dialog]')!;
+  expect(dialog.textContent).toContain('Внедрить');
+  expect(dialog.querySelector('textarea')).toBeNull();
+  fireEvent.click(dialog.querySelector('input[type="checkbox"]')!);
+  fireEvent.click(dialog.querySelector('button.ant-btn-primary')!);
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith('/planning/scenarios/one/results/allocation', {
+    approved: true, team: 'А', version: 'v1', mode: 'deliver', goal: 'Внедрить', ids: ['s1'],
+  }));
+  expect(api.patch).not.toHaveBeenCalled();
+});
+
 it('сохраняет порядок выдачи, исключает проект только у команды и не предлагает отдельный этап', async () => {
   await screen.findByText('P-2');
   expect([...document.querySelectorAll('tr.backlog-project')].map(r => r.getAttribute('data-row-key')))
@@ -72,13 +99,55 @@ it('сохраняет порядок выдачи, исключает прое�
   expect(api.patch).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByText('Исключить'));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/included', { team: 'А', included: false }));
-  fireEvent.click(screen.getByText('Не в плане · 1'));
-  expect(screen.queryByText('P-2')).toBeNull();
+  const inPlan = screen.getByRole('checkbox', { name: 'В плане · 1' });
+  fireEvent.click(inPlan);
+  expect(screen.getByText('P-2')).toBeTruthy();
+  expect(screen.getByText('S-1')).toBeTruthy();
+  expect(screen.queryByText('P-1')).toBeNull();
+  fireEvent.click(inPlan);
   const restore = screen.getByLabelText('В план: P-1');
   expect(restore.getAttribute('aria-checked')).toBe('false');
   await waitFor(() => expect(restore.hasAttribute('disabled')).toBe(false));
   fireEvent.click(restore);
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-1/included', { team: 'А', included: true }));
+});
+
+it('показывает выбранные отборы и не возвращает исключённые проекты по отбору без этапов', async () => {
+  const missing = await screen.findByRole('checkbox', { name: 'Без этапов · 1' });
+  fireEvent.keyDown(missing, { key: 'Enter' });
+  expect(missing.getAttribute('aria-checked')).toBe('true');
+  expect(missing.querySelector('.anticon-check')).toBeTruthy();
+  expect(screen.getByText('P-1')).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'В плане · 1' }));
+  expect(screen.queryByText('P-1')).toBeNull();
+  expect(screen.queryByText('P-2')).toBeNull();
+  fireEvent.click(missing);
+  expect(missing.querySelector('.anticon-check')).toBeNull();
+  expect(screen.getByText('P-2')).toBeTruthy();
+});
+
+it('выбор заказчика проекта без этапов из сотрудников или заказчиков команды и очистка поля', async () => {
+  const customer = await screen.findByLabelText('Заказчик P-1');
+  expect(customer.getAttribute('role')).toBe('combobox');
+  fireEvent.mouseDown(customer);
+  expect(await screen.findByText('Заказчик этапа', { selector: '.ant-select-item-option-content' })).toBeTruthy();
+  fireEvent.click(await screen.findByTitle('Ирина'));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-1/people',
+    { team: 'А', year: 2027, quarter: 1, field: 'customer', value: 'Ирина', previous: null }));
+  const assigned = screen.getByLabelText('Заказчик P-2');
+  fireEvent.mouseDown(assigned.closest('.ant-select')!.querySelector('.ant-select-clear')!);
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/people',
+    { team: 'А', year: 2027, quarter: 1, field: 'customer', value: null, previous: 'Заказчик этапа' }));
+});
+
+it('заказчик обычной задачи Jira меняется в бэклоге, отмена поиска ничего не записывает', async () => {
+  const customer = await screen.findByLabelText('Заказчик I-1');
+  fireEvent.change(customer, { target: { value: 'Случайный ввод' } });
+  fireEvent.keyDown(customer, { key: 'Escape', keyCode: 27 });
+  expect(api.patch).not.toHaveBeenCalled();
+  fireEvent.change(customer, { target: { value: 'Ирин' } });
+  fireEvent.keyDown(customer, { key: 'Enter', keyCode: 13 });
+  await waitFor(() => expect(api.patch).toHaveBeenCalledExactlyOnceWith('/backlog/plain', { customer: 'Ирина' }));
 });
 
 it('приоритет вводится на проекте своей команды, у этапа поля нет', async () => {
@@ -110,13 +179,13 @@ it('участники редактируются у проекта своей �
     expect(screen.getByLabelText('Разработчик ' + key)).toBeTruthy();
     const customer = screen.getByLabelText('Заказчик ' + key);
     fireEvent.change(customer, { target: { value: ' Проект ' } });
-    fireEvent.blur(customer);
+    fireEvent.keyDown(customer, { key: 'Enter', keyCode: 13 });
     await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/' + key + '/people',
       { team: 'А', year: 2027, quarter: 1, field: 'customer', value: 'Проект', previous: key === 'P-2' ? 'Заказчик этапа' : null }));
   }
   const customer = screen.getByLabelText('Заказчик S-1');
   fireEvent.change(customer, { target: { value: 'Другой' } });
-  fireEvent.blur(customer);
+  fireEvent.click(await screen.findByText('Указать «Другой»'));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/stage', { customer: 'Другой' }));
 });
 
@@ -156,13 +225,14 @@ it('показывает ответственных на утверждённо�
   fireEvent.click(await screen.findByText(/Утверждённые \(1\)/));
   await screen.findByText('D-1');
   const row = document.querySelector('tr[data-row-key="delivery"]')!;
+  expect(parseInt(row.closest('table')!.style.width)).toBeLessThanOrEqual(1600);
   expect(row.querySelector('[aria-label="Аналитик D-1"]')).toBeTruthy();
   expect(row.querySelector('[aria-label="Разработчик D-1"]')).toBeTruthy();
   expect(row.querySelector('[role=switch]')).toBeNull();
   expect(row.querySelector('.backlog-scenarios .ant-tag')?.textContent).toBe(approved.approved_scenarios[0].name);
   const customer = screen.getByLabelText('Заказчик D-1');
   fireEvent.change(customer, { target: { value: 'Новый заказчик' } });
-  fireEvent.blur(customer);
+  fireEvent.click(await screen.findByText('Указать «Новый заказчик»'));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/delivery', { customer: 'Новый заказчик' }));
   expect(api.patch).toHaveBeenCalledTimes(1);
 });

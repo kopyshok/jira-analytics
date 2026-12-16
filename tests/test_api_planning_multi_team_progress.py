@@ -51,7 +51,7 @@ def _alloc(db, sid: str, key: str, included: bool) -> None:
 def _seed_rfa(db, n: int) -> None:
     """RFA команды А на А и Б: эпик А утверждён, эпик Б в черновике Б не включён."""
     _add(db, f"RFA-{n}", team=TEAM_A, participating=[TEAM_A, TEAM_B], issue_type="Инициатива")
-    _add(db, f"OS-{n}A", team=TEAM_A, parent=f"RFA-{n}", category="quarterly_tasks")
+    _add(db, f"OS-{n}A", team=TEAM_A, parent=f"RFA-{n}", category="initiatives_rfa")
     _add(db, f"OS-{n}B", team=TEAM_B, parent=f"RFA-{n}")
     _alloc(db, "s-mt-a", f"OS-{n}A", True)
     _alloc(db, "s-mt-b", f"OS-{n}B", False)
@@ -78,12 +78,13 @@ def _rows(client) -> dict[str, dict]:
     return {row["jira_key"]: row for row in r.json()}
 
 
-def test_epic_row_shows_progress(client, testclient_db_session):
+def test_project_row_shows_progress_from_approved_stage(client, testclient_db_session):
     _seed(testclient_db_session)
 
     rows = _rows(client)
 
-    progress = rows["OS-1B"]["multi_team_progress"]
+    assert "OS-1B" not in rows
+    progress = rows["RFA-1"]["multi_team_progress"]
     assert (progress["taken"], progress["total"]) == (1, 2)
     assert (progress["own_team"], progress["own_status"]) == (TEAM_B, "not_taken")
     assert progress["teams"][0] == {
@@ -118,5 +119,5 @@ def test_query_count_does_not_grow_with_rows(client, testclient_db_session):
         _seed_rfa(db, n)
     db.commit()
     rows = _rows(client)
-    assert [rows[f"OS-{n}B"]["multi_team_progress"]["taken"] for n in range(2, 6)] == [1] * 4
+    assert [rows[f"RFA-{n}"]["multi_team_progress"]["taken"] for n in range(2, 6)] == [1] * 4
     assert _query_count(client, engine) == one

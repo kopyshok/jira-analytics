@@ -217,7 +217,7 @@ class PortfolioSchema(BaseModel):
 @router.get("", response_model=List[ProjectListItemSchema])
 def list_quarterly_projects(
     teams: Optional[str] = Query(None, description="comma-separated team names"),
-    category: Optional[str] = Query(None, description="initiatives_rfa | quarterly_tasks | archive_target"),
+    category: Optional[str] = Query(None, description="initiatives_rfa | archive_target"),
     status_category: Optional[str] = Query(None, description="new | indeterminate | done"),
     search: Optional[str] = Query(None, description="search by key/summary"),
     year: Optional[int] = Query(None, description="filter by approved scenario year"),

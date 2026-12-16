@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.auth_deps import get_current_user
 from app.schemas.dashboard import (
     DashboardProjectsResponse,
     DashboardNormWorkResponse,
@@ -95,14 +96,19 @@ def dashboard_projects(
     teams: Optional[str] = Query(None, description="Команды CSV"),
     subgroups: Optional[str] = Query(None, description="Группы внутри команды CSV"),
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
 ):
     """Widget 1: обзор проектов квартала из утверждённого сценария."""
     svc = AnalyticsService(db)
     try:
-        return svc.get_dashboard_projects(
+        report = svc.get_dashboard_projects(
             year=year, quarter=quarter, month=month,
             teams=parse_teams_csv(teams), subgroups=parse_subgroups_csv(subgroups),
         )
+        if user.role == "manager":
+            for project in report.projects:
+                project.quarter_results = [r for r in project.quarter_results if r["team"] == user.default_team]
+        return report
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

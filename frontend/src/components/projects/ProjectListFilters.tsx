@@ -70,7 +70,6 @@ export const ProjectListFilters: React.FC<Props> = ({
         >
           <Radio.Button value="">Все</Radio.Button>
           <Radio.Button value="initiatives_rfa">Проекты</Radio.Button>
-          <Radio.Button value="quarterly_tasks">Квартальные</Radio.Button>
           <Radio.Button value="archive_target">Архив</Radio.Button>
         </Radio.Group>
   );

@@ -25,7 +25,7 @@ def test_plan_ids_for_issues_keeps_freshest_plan_per_quarter(db_session):
     db.add(Project(id="p1", jira_project_id="p1", key="PRJ", name="Project"))
     db.add(Issue(id="i1", jira_issue_id="1", key="PRJ-1", summary="Epic",
                  issue_type="Epic", status="В работе", project_id="p1",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     item_id = _uid()
     db.add(BacklogItem(id=item_id, title="Epic", issue_id="i1"))
 

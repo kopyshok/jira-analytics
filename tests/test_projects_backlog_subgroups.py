@@ -49,9 +49,9 @@ def data(db_session):
         return it
 
     # Две инициативы: под первой работа «Расчётов», под второй — «Интеграций».
-    rfa_a = issue("OS-100", category="quarterly_tasks")
-    rfa_b = issue("OS-200", category="quarterly_tasks")
-    rfa_new = issue("OS-300", category="quarterly_tasks")  # без работ вообще
+    rfa_a = issue("OS-100", category="initiatives_rfa")
+    rfa_b = issue("OS-200", category="initiatives_rfa")
+    rfa_new = issue("OS-300", category="initiatives_rfa")  # без работ вообще
     task_a = issue("OS-101", parent=rfa_a, subgroup=calc)
     task_b = issue("OS-201", parent=rfa_b, subgroup=integ)
 

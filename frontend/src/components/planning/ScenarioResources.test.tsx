@@ -6,6 +6,7 @@ import type { AllocationResponse, ResourceBase, ResourceSummaryOut } from '../..
 import BacklogAllocRow, { type BacklogAllocRowProps } from './BacklogAllocRow';
 import ProjectGroupRow from './ProjectGroupRow';
 import PlanningCapacityPanel from './PlanningCapacityPanel';
+import { ResultButton } from './QuarterResults';
 import ScenarioResourceSummary from './ScenarioResourceSummary';
 
 const roles = ['analyst', 'dev', 'qa'].map(code => ({ code, label: code, counts_in_planning: true }));
@@ -49,9 +50,25 @@ it('утверждённые этапы показывают одну забло
   expect(screen.getByText('220 ч')).toBeTruthy();
 });
 
+it('показывает действия под данными проекта сразу, без меток проекта и Change', () => {
+  const props = { alloc: { ...allocation, cost_type: 'Change', status: 'В работе' }, isDraft: true, roles: [],
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(),
+    projectAction: <ResultButton scenarioId="s" allocId="a" team="A" draft /> } as unknown as BacklogAllocRowProps;
+  const { container } = render(<BacklogAllocRow {...props} />);
+  const button = screen.getByRole('button', { name: 'Результат' });
+  expect(container.querySelector('.backlog-row > .ba-actions')?.contains(button)).toBe(true);
+  expect(screen.queryByText(/^проект$/i)).toBeNull();
+  expect(screen.queryByText(/^change$/i)).toBeNull();
+  expect(screen.getByText('В работе')).toBeTruthy();
+  expect(screen.getByText('P-1')).toBeTruthy();
+  fireEvent.click(button);
+  expect(screen.getByText('Загружаем результат…')).toBeTruthy();
+  expect(props.onToggle).not.toHaveBeenCalled();
+});
+
 it('свободные места в ячейках проекта переключают отметку один раз', () => {
   const props = { alloc: { ...allocation, priority: 4, included: false }, isDraft: true, roles: [],
-    registerRef: vi.fn(), teamAssigneeOptions: [], onToggle: vi.fn(), jiraBaseUrl: 'https://jira.invalid',
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(), jiraBaseUrl: 'https://jira.invalid',
     projectAction: <button onClick={e => e.stopPropagation()}>Оценить</button> } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
   const checkbox = screen.getByRole('checkbox');
@@ -67,7 +84,7 @@ it('свободные места в ячейках проекта перекл�
   vi.mocked(props.onToggle).mockClear();
   fireEvent.click(action);
   fireEvent.click(screen.getByText('P-1'));
-  fireEvent.click(screen.getByDisplayValue('Дарья'));
+  fireEvent.click(screen.getByText('Дарья'));
   fireEvent.click(screen.getByTitle('Перетащить'));
   expect(props.onToggle).not.toHaveBeenCalled();
 });
@@ -84,20 +101,23 @@ it('нажатие на старый проект в черновике снач
   expect(screen.queryByRole('button', { name: 'Отмена' })).toBeNull();
 });
 
-it('в черновике доступны участники проекта, правка заказчика не меняет отметку проекта', () => {
+it('в черновике доступны участники проекта, выбор заказчика клавиатурой не меняет отметку проекта', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const props = { alloc: { ...allocation, issue_id: 'p', subgroup_id: 'g' }, isDraft: true,
     subgroupOptions: [{ value: 'g', label: 'Группа' }], roles: [], registerRef: vi.fn(), continuationInfo: { is_continuation: true },
+    customerOptions: [{ value: 'Инна' }],
     teamAssigneeOptions: [], onPersonChange: vi.fn(), onToggle: vi.fn() } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
-  expect(screen.getAllByRole('combobox')).toHaveLength(2);
+  expect(screen.getAllByRole('combobox')).toHaveLength(3);
   expect(screen.queryByText('Переоценить')).toBeNull();
   expect(screen.queryByText(/продолжение/)).toBeNull();
   expect(screen.getAllByTitle(/для черновиков команды за квартал сценария/)).toHaveLength(3);
   for (const name of ['Ирина', 'Павел', 'Группа']) expect(screen.getByText(name)).toBeTruthy();
-  const customer = screen.getByDisplayValue('Дарья');
+  const customer = screen.getByRole('combobox', { name: 'Заказчик P-1' });
   fireEvent.click(customer);
-  fireEvent.change(customer, { target: { value: ' Инна ' } });
-  fireEvent.blur(customer);
+  fireEvent.change(customer, { target: { value: 'Инн' } });
+  await screen.findByTitle('Инна');
+  fireEvent.keyDown(customer, { key: 'Enter', keyCode: 13 });
   expect(props.onPersonChange).toHaveBeenCalledExactlyOnceWith(props.alloc, 'customer', 'Инна');
   expect(props.onToggle).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('checkbox'));
@@ -106,26 +126,26 @@ it('в черновике доступны участники проекта, п
 
 it('участники доступны для правки в черновике без этапов, утверждённый проект защищён', () => {
   const props = { alloc: allocation, isDraft: false, roles: [],
-    registerRef: vi.fn(), teamAssigneeOptions: [] } as unknown as BacklogAllocRowProps;
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [] } as unknown as BacklogAllocRowProps;
   const { rerender } = render(<BacklogAllocRow {...props} />);
   expect(screen.queryAllByRole('combobox')).toHaveLength(0);
   expect(screen.getByText('Дарья')).toBeTruthy();
   rerender(<BacklogAllocRow {...props} isDraft alloc={{ ...allocation, people_source_key: null }} />);
-  expect(screen.getAllByRole('combobox')).toHaveLength(2);
+  expect(screen.getAllByRole('combobox')).toHaveLength(3);
   expect(screen.getByLabelText('Заказчик P-1')).toBeTruthy();
 });
 
 it('обычные задачи сохраняют выбор участников и переоценку', () => {
   const props = { alloc: { ...allocation, project_priority: false }, isDraft: true, roles: [],
-    registerRef: vi.fn(), teamAssigneeOptions: [] } as unknown as BacklogAllocRowProps;
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [] } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
-  expect(screen.getAllByRole('combobox')).toHaveLength(2);
+  expect(screen.getAllByRole('combobox')).toHaveLength(3);
   expect(screen.getByText('Переоценить')).toBeTruthy();
 });
 
 it('проект без этапов можно включить галочкой и нажатием на строку', () => {
   const props = { alloc: { ...allocation, included: false, people_source_key: null }, isDraft: true, roles: [],
-    registerRef: vi.fn(), teamAssigneeOptions: [], onToggle: vi.fn(), noStages: true } as unknown as BacklogAllocRowProps;
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(), noStages: true } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
   expect(screen.getByText('Без этапов')).toBeTruthy();
   const box = screen.getByRole('checkbox') as HTMLInputElement;

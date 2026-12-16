@@ -6,7 +6,7 @@ import { App } from 'antd';
 import { expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import { stageWarning, useProjectStages, type Stage } from '../hooks/useProjectStages';
-import { StageChecks, StageEditor, StageManager } from './ProjectStages';
+import { OrphanWarning, StageEditor, StageManager } from './ProjectStages';
 
 vi.mock('../api/client', () => ({ api: { get: vi.fn(), put: vi.fn() } }));
 
@@ -24,10 +24,9 @@ it('напоминает в ожидаемом квартале, не трево
   expect(stageWarning({ ...row, standalone: true }, [], '2027-Q3')).toBe('');
 });
 
-it('в сценарии учитывает готовность предыдущего этапа', () => {
+it('в целевых задачах предлагает связь только свободным этапам', () => {
   const row: Stage = { ...delivery, kind: 'delivery', peer: discovery.key };
-  expect(stageWarning(row, [discovery], '2027-Q2', new Set([row.key]))).toContain('не завершён');
-  expect(stageWarning(row, [{ ...discovery, done: true }], '2027-Q2', new Set([row.key]))).toBe('');
+  expect(stageWarning(row, [discovery], '2027-Q2')).toBe('');
   expect(stageWarning(delivery, [discovery], '2027-Q2')).toContain('T-2');
 });
 
@@ -40,7 +39,7 @@ function Backlog() {
   </>;
 }
 
-it('проверяет открытые этапы выбранного проекта и скрывает замечания за пределами подбора', async () => {
+it('в сценарии показывает только выбранные эпики без инициативы, без проверки связей', async () => {
   vi.mocked(api.get).mockResolvedValue({
     items: [{ ...delivery, kind: 'delivery', peer: discovery.key },
       { ...discovery, kind: 'discovery', peer: delivery.key },
@@ -48,12 +47,12 @@ it('проверяет открытые этапы выбранного прое
     missing: [{ key: 'R-2' }, { key: 'R-9' }], orphans: [{ key: 'R-8' }],
   });
   const view = render(<QueryClientProvider client={new QueryClient()}>
-    <StageChecks team="ERP" year={2027} quarter="Q2"
-      allocations={[{ jira_key: 'R-1', included: true }, { jira_key: 'R-2', included: false }]} />
+    <OrphanWarning team="ERP"
+      allocations={[{ jira_key: 'R-1', included: true }, { jira_key: 'R-8', included: true }]} />
   </QueryClientProvider>);
-  expect(await screen.findByText('Проверьте порядок этапов в квартале')).toBeTruthy();
-  expect(screen.queryByText(/R-2|нельзя отметить/)).toBeNull();
-  expect(screen.queryByText(/R-9|R-8|T-3/)).toBeNull();
+  expect(await screen.findByText(/Эпики без инициативы · R-8/)).toBeTruthy();
+  expect(screen.queryByText(/Проверить связи|Проверка этапов|Проверьте порядок/)).toBeNull();
+  expect(screen.queryByText(/R-9|T-3/)).toBeNull();
   view.unmount();
 });
 

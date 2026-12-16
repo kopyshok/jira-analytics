@@ -62,19 +62,19 @@ def scenario_seed(db_session):
 
     items = [
         BacklogItem(
-            title="Redesign login",
+            title="Redesign login", team="DevTeam",
             priority=1,
             estimate_hours=100,
             estimate_dev_hours=100,
         ),
         BacklogItem(
-            title="Payments v2",
+            title="Payments v2", team="DevTeam",
             priority=2,
             estimate_hours=200,
             estimate_dev_hours=200,
         ),
         BacklogItem(
-            title="Overflow feature",
+            title="Overflow feature", team="DevTeam",
             priority=3,
             estimate_hours=5000,
             estimate_dev_hours=5000,

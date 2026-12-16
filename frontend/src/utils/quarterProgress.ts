@@ -1,0 +1,25 @@
+import type { QuarterProgress } from '../types/api';
+
+const labels: Record<QuarterProgress['status'], string> = {
+  legacy: 'Результат не фиксировали', work: 'Только работы', unconfirmed: 'Не подтверждено',
+  pending: 'Ожидается сдача', partial: 'Частично', missed: 'Не сдано', done: 'Сдано',
+};
+
+export function resultLabel(r: QuarterProgress, draft = false) {
+  if (r.status === 'legacy' || r.status === 'work') return labels[r.status];
+  if (draft) return r.total ? `Сдать · ${r.total} Delivery` : 'Сдать · без Delivery';
+  if (!r.total) return 'Нет связи с Delivery';
+  return `${labels[r.status]} · ${r.done} из ${r.total} Delivery`;
+}
+
+export function quarterTotals(rows: QuarterProgress[]) {
+  const targets = rows.filter(r => r.status !== 'work' && r.status !== 'legacy');
+  return {
+    targets: targets.length,
+    work: rows.filter(r => r.status === 'work').length,
+    missing: targets.filter(r => r.status === 'unconfirmed').length,
+    done: targets.filter(r => r.status === 'done').length,
+    epics: targets.reduce((n, r) => n + r.total, 0),
+    closed: targets.reduce((n, r) => n + r.done, 0),
+  };
+}

@@ -59,7 +59,7 @@ def _seed(db, with_groups: bool = True):
     by_assignee = BacklogItem(title="Группа исполнителя", priority=2, estimate_dev_hours=20,
                               assignee_employee_id="e-1")
     no_group = BacklogItem(title="Без исполнителя", priority=3, estimate_dev_hours=30)
-    excluded = BacklogItem(title="Не вошла", priority=4, estimate_dev_hours=40,
+    excluded = BacklogItem(team=TEAM, title="Не вошла", priority=4, estimate_dev_hours=40,
                            assignee_employee_id="e-1")
     db.add_all([own_group, by_assignee, no_group, excluded])
     db.flush()

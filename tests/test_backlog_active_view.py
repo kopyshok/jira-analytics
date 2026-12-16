@@ -123,7 +123,7 @@ def test_quarterly_view_excludes_cancelled_status(testclient_db_session):
         status="Отменено",
         status_category="done",
         project_id=proj.id,
-        category="quarterly_tasks",
+        category="initiatives_rfa",
     )
     item = BacklogItem(
         id="bi-cx-cancel", title="Cancelled quarterly", issue_id=issue.id, archived_at=None
@@ -161,17 +161,22 @@ def test_quarterly_view_keeps_done_quarterly_task(testclient_db_session):
         status="Закрыт",
         status_category="done",
         project_id=proj.id,
-        category="quarterly_tasks",
+        category="initiatives_rfa",
     )
     item = BacklogItem(
         id="bi-dq-done", title="Completed quarterly", issue_id=issue.id, archived_at=None
     )
     db.add_all([proj, issue, item])
+    from app.models import PlanningScenario, ScenarioAllocation
+    plan = PlanningScenario(name="Подтверждённый план", year=2026, quarter="Q3", status="approved")
+    db.add(plan)
+    db.flush()
+    db.add(ScenarioAllocation(scenario_id=plan.id, backlog_item_id=item.id, included_flag=True))
     db.commit()
 
     client = _make_client(db)
     try:
-        resp = client.get("/api/v1/backlog?view=quarterly")
+        resp = client.get("/api/v1/backlog?view=quarterly&year=2026&quarter=3")
         assert resp.status_code == 200, resp.text
         ids = [i["id"] for i in resp.json()]
         assert "bi-dq-done" in ids, (
@@ -231,9 +236,8 @@ def test_active_view_includes_initiative_with_epic_parent(testclient_db_session)
         _teardown()
 
 
-def test_archived_view_excludes_done_quarterly(testclient_db_session):
-    """Done quarterly task в approved scenario НЕ должна попадать в Архив —
-    остаётся в Активных как выполненная по плану."""
+def test_archived_view_contains_done_task_without_approval(testclient_db_session):
+    """Завершённая задача без утверждения остаётся доступной в архиве."""
     from app.models import BacklogItem, Issue, Project
 
     db = testclient_db_session
@@ -249,7 +253,7 @@ def test_archived_view_excludes_done_quarterly(testclient_db_session):
         status="Закрыт",
         status_category="done",
         project_id=proj.id,
-        category="quarterly_tasks",
+        category="initiatives_rfa",
     )
     item = BacklogItem(
         id="bi-aq-done", title="Done quarterly", issue_id=issue.id, archived_at=None
@@ -262,9 +266,9 @@ def test_archived_view_excludes_done_quarterly(testclient_db_session):
         resp = client.get("/api/v1/backlog?view=archived")
         assert resp.status_code == 200, resp.text
         ids = [i["id"] for i in resp.json()]
-        assert "bi-aq-done" not in ids, (
-            "Done quarterly task must not auto-archive — это часть утверждённого плана"
-        )
+        assert "bi-aq-done" in ids
+        approved = client.get("/api/v1/backlog?view=quarterly&year=2026&quarter=3")
+        assert approved.is_success and approved.json() == []
     finally:
         _teardown()
 

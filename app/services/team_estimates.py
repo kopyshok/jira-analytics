@@ -1,5 +1,5 @@
 """Оценка не включает работы в план. Утверждение сохраняет версию оценки."""
-from typing import Optional
+from typing import Iterable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import false, or_, update
@@ -7,7 +7,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Issue, PlanningScenario
+from app.models import BacklogItem, Issue, PlanningScenario, ScenarioAllocation
 from app.models.scenario_revision import ScenarioRevision
 from app.models.team_estimate import TeamEstimate
 from app.models.base import generate_uuid
@@ -97,7 +97,6 @@ def scenario_estimates(db,scenario):
 
 def _project_allocs(db,scenario,project_ids=None):
     """Строки сценария, где отмечается сам проект (инициатива): {проект: строка}."""
-    from app.models import BacklogItem, ScenarioAllocation
     rows=db.query(ScenarioAllocation,Issue).join(BacklogItem,BacklogItem.id==ScenarioAllocation.backlog_item_id).join(
         Issue,Issue.id==BacklogItem.issue_id).filter(ScenarioAllocation.scenario_id==scenario.id)
     if project_ids is not None:
@@ -109,29 +108,29 @@ def _hours(row):
     return {r:float(row.hours.get(r) or 0) for r in ROLES}
 
 
-def project_hours(db,scenario,shown=False):
-    """Часы проекта из оценки команды на квартал: {строка: ("project", часы)}."""
-    estimates=scenario_estimates(db,scenario)
-    if shown:  # подпись в сценарии, в том числе утверждённом; исходные часы без оценки не подписываем
-        estimates={k:v for k,v in estimates.items() if not v.hours.get("source")}
-    elif scenario.status!="draft":
-        return {}
-    if not estimates:
-        return {}
-    return {alloc.id:("project",_hours(estimates[pid]))
-            for pid,alloc in _project_allocs(db,scenario,list(estimates)).items()}
-
-
-def prepare_project(alloc):
-    """В новом квартале нет оценки. Сохраняем прежний ввод при повторной отметке."""
-    from app.services.allocation_estimates import has_override
-    if not has_override(alloc):
-        set_hours(alloc, dict.fromkeys(ROLES, 0.0))
+def candidate_hours(db: Session, scenario: PlanningScenario, rows: Iterable[tuple[ScenarioAllocation, BacklogItem]],
+                    saved: dict[str, TeamEstimate]) -> dict[str, dict[str, float]]:
+    """Часы неотмеченных проектов для показа, выгрузки и включения в черновик."""
+    from app.services.project_quarters import epic_estimates
+    result = {}
+    pending = {}
+    for alloc, item in rows:
+        if alloc.included_flag or not item.issue or not _initiative(item.issue):
+            continue
+        if item.issue_id in saved:
+            result[item.id] = _hours(saved[item.issue_id])
+        elif not any(getattr(alloc, f"override_estimate_{r}_hours") for r in ROLES):
+            # Пустые строки старого формата содержат NULL, новые — нули.
+            result[item.id] = dict.fromkeys(ROLES, 0.0)
+            pending[item.issue_id] = item.id
+    if pending and (q := _quarter(scenario)):
+        for pid, row in epic_estimates(db, scenario.team, scenario.year, q, set(pending)).items():
+            result[pending[pid]] = {r: row[r] for r in ROLES}
+    return result
 
 
 def stage_groups(db, scenario):
     """Группы отмеченных этапов старого черновика для экрана и прямой выгрузки."""
-    from app.models import BacklogItem, ScenarioAllocation
     from app.services.allocation_estimates import effective_estimate_hours
     from app.services.project_stages import EPICS
     if scenario.status!="draft":
@@ -165,7 +164,6 @@ def set_hours(alloc, hours):
 
 def fold_stages(db, scenario, only=None):
     """В черновике заменяем отмеченные этапы одной строкой проекта."""
-    from app.models import ScenarioAllocation
     groups = [g for g in stage_groups(db, scenario) if only is None or g[0].issue_id in only]
     if not groups:
         return False
@@ -188,10 +186,14 @@ def fold_stages(db, scenario, only=None):
 def apply(db,scenario):
     """Записать оценку проекта в его строку черновика. Один источник для итогов,
     ресурсного плана, снимков утверждения и выгрузок."""
-    from app.models import ScenarioAllocation
-    changed=False
-    for alloc_id,(mode,h) in project_hours(db,scenario).items():
-        alloc=db.get(ScenarioAllocation,alloc_id)
+    if scenario.status != "draft":
+        return False
+    estimates = scenario_estimates(db, scenario)
+    if not estimates:
+        return False
+    changed = False
+    for pid, alloc in _project_allocs(db, scenario, list(estimates)).items():
+        h = _hours(estimates[pid])
         values=[h[r] for r in ROLES]
         if [getattr(alloc,f"override_estimate_{r}_hours") for r in ROLES]!=values:
             for r,v in zip(ROLES,values):
@@ -226,13 +228,16 @@ def freeze(db,scenario,revision):
 def estimates(team:str,year:int,quarter:int=Query(ge=1,le=4),scenario:Optional[str]=None,
               db:Session=Depends(get_db),user=Depends(get_current_user)):
     scope=check_scope(db,user,team,year,quarter,scenario)
-    from app.services.project_quarters import period_hours
+    from app.services.project_quarters import epic_estimates, period_hours
     saved = selected(period(db, team, year, quarter), scope)
     values = {pid: dict(**_hours(row), version=row.version) for pid, row in saved.items()}
     if scenario:
         for pid, hours in period_hours(db, db.get(PlanningScenario, scenario)).items():
             if pid not in values or scope.startswith("revision:"):
                 values[pid] = hours
+    if scope == "base" or scope.startswith("draft:"):
+        for pid, hours in epic_estimates(db, team, year, quarter).items():
+            values.setdefault(pid, hours)
     return {i.key: values[i.id] for i in db.query(Issue).filter(Issue.id.in_(list(values)))
             if _initiative(i) and _participates(i, team)} if values else {}
 

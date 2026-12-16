@@ -142,7 +142,16 @@ def _setting(conn, key):
 
 
 def test_anonymize_maps_consistently_and_clears_text(conn):
+    conn.execute(
+        "INSERT INTO team_project_quarters (year, quarter, team, project_id, assignee_manual, assignee_name, customer) "
+        "SELECT 2027, 1, ?, id, 0, ?, ? FROM issues WHERE key='WHS-1'",
+        (PRIMARY, NAME_1, NAME_2),
+    )
+    conn.commit()
     sensitive = anonymize(conn, primary_team=PRIMARY)
+    assert conn.execute("SELECT team, assignee_name, customer FROM team_project_quarters").fetchone() == (
+        sensitive.primary_team, None, None,
+    )
 
     # Одно ФИО → одно вымышленное во всех таблицах.
     fake_1 = _one(conn, "SELECT assignee_display_name FROM issues WHERE key = ?", KEY_1)

@@ -141,7 +141,7 @@ COLUMN_POLICY = _parse_policy({
     "issue_links": "keep: id source_issue_id target_issue_id link_type",
     "issues": "keep: id jira_issue_id issue_type status status_category priority resolution subtype cost_type "
               "project_id parent_id category planned_hours_sources planned_hours_choice assigned_subgroup_id "
-              "effective_subgroup_id assigned_category; "
+              "effective_subgroup_id assigned_category auto_stage manual_stage; "
               "rule: key summary environment direction sprint sprints release team participating_teams goals "
               "category_context category_context_key assignee_display_name assignee_account_id "
               "reporter_account_id reporter_display_name developer_account_id developer_display_name; "
@@ -174,8 +174,8 @@ COLUMN_POLICY = _parse_policy({
     "scenario_allocation_breakdown_snapshots": "keep: id revision_id allocation_id role employee_id",
     "scenario_allocation_snapshots": "keep: id revision_id allocation_id backlog_item_id issue_id project_id "
                                      "cost_type assignee_employee_id assignee_role_at_approval "
-                                     "developer_employee_id; rule: title customer; clear: impact risk",
-    "scenario_allocations": "keep: id scenario_id backlog_item_id",
+                                     "developer_employee_id; rule: title customer; clear: impact risk quarter_result project_people",
+    "scenario_allocations": "keep: id scenario_id backlog_item_id; clear: quarter_result",
     "scenario_calendar_snapshots": "keep: id revision_id kind",
     "scenario_capacity_snapshots": "keep: id revision_id employee_id; rule: employee_name",
     "scenario_dictionary_snapshots": "keep: id revision_id kind original_id code label extra_json",
@@ -198,7 +198,15 @@ COLUMN_POLICY = _parse_policy({
     "team_onboarding_marks": "keep: id step state source marked_by_user_id; rule: team",
     "team_subgroups": "keep: id team_id; rule: name",
     "team_work_type_overrides": "keep: id backlog_item_id work_type_id; rule: team",
-    "teams": "keep: id; rule: name",
+    "teams": "keep: id; rule: name; clear: stage_rules",
+    "project_stages": "keep: issue_id parent_id kind peer_id expected version; rule: team",
+    "team_project_estimates": "keep: id project_id scope version hours; rule: team",
+    "team_project_planning": "keep: project_id; rule: team",
+    "team_project_settings": "keep: project_id people_issue_id; rule: team",
+    "team_project_people": "keep: project_id assignee_employee_id developer_employee_id; rule: team; "
+                           "clear: assignee_name customer",
+    "team_project_quarters": "keep: project_id assignee_employee_id developer_employee_id; rule: team; "
+                             "clear: assignee_name customer",
     "themes": "keep: id work_type_id color created_by; rule: name; "
               "clear: description aliases_json",
     "user_rp_preferences": "keep: user_id collapsed_initiative_ids view_mode detail_sections_visible "

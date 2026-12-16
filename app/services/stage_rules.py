@@ -3,7 +3,9 @@ from fnmatch import fnmatchcase
 from typing import Literal
 import re
 from pydantic import BaseModel, field_validator
-from sqlalchemy.orm import aliased
+from sqlalchemy import case
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import ColumnElement
 from fastapi import HTTPException
 from app.models import Issue, ProjectStage
 from app.models.team import Team
@@ -136,6 +138,37 @@ def research(db):
             result[iid]=bool(raw and Rules.model_validate_json(raw).include_research)
     return {child:result[root] for root,children in subtree_ids(db,list(result)).items() for child in children}
 
+def separate_research(db: Session) -> set[str]:
+    """Списания, исключаемые из проектного факта по правилу команды."""
+    return {iid for iid, include in research(db).items() if not include}
+
+
 def project_only(db,trees):
-    separate={iid for iid,include in research(db).items() if not include}
+    separate = separate_research(db)
     return {key:ids-separate for key,ids in trees.items()}
+
+
+def worklog_category(db: Session) -> ColumnElement[str | None]:
+    """Категория списания в отчётах без перезаписи исторических задач.
+
+    Старая метка исследования на эпике Discovery относится ко всему этапу.
+    Только явно выделенный преданализ можно учитывать отдельно от проекта.
+    """
+    from app.services.backlog_service import BACKLOG_CATEGORY
+
+    legacy = db.query(Issue, ProjectStage).outerjoin(
+        ProjectStage, ProjectStage.issue_id == Issue.id,
+    ).filter(Issue.issue_type.in_(EPICS), Issue.category == "research_discovery").all()
+    roots = project_epics(db, [epic for epic, stage in legacy if resolved(epic, stage) == "discovery"])
+    project_ids = {iid for ids in subtree_ids(db, list(roots)).values() for iid in ids}
+    for iid, include in research(db).items():
+        if include:
+            project_ids.add(iid)
+        else:
+            project_ids.discard(iid)
+    if not project_ids:
+        return Issue.category.label("category")
+    return case(
+        ((Issue.category == "research_discovery") & Issue.id.in_(project_ids), BACKLOG_CATEGORY),
+        else_=Issue.category,
+    ).label("category")

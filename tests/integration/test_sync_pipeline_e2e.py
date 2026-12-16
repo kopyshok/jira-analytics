@@ -1,56 +1,21 @@
-"""Integration: pipeline на seeded e2e.db, без реальных Jira-вызовов.
-
-Использует data/e2e.db (создаётся scripts/seed_e2e.py).
-Изолированная фикстура — не использует общий conftest db_session,
-чтобы не нарушать cleanup инвариант тестовой in-memory БД.
-"""
-import os
+"""Интеграционная проверка синхронизации на текущей схеме без обращений в Jira."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+
+from app.models import Issue, Project
 
 
-E2E_DB_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "data", "e2e.db")
-
-
-@pytest.fixture(scope="function")
-def e2e_db_session():
-    """Session on data/e2e.db — изолирована от основного in-memory engine.
-
-    Создаёт таблицы sync_run/sync_schedule если их нет (e2e.db может быть
-    на старой миграции), чтобы тест работал без полного alembic upgrade.
-    """
-    db_path = os.path.abspath(E2E_DB_PATH)
-    if not os.path.exists(db_path):
-        pytest.skip(f"e2e.db not found at {db_path}; run scripts/seed_e2e.py first")
-
-    engine = create_engine(
-        f"sqlite:///{db_path}",
-        connect_args={"check_same_thread": False},
-    )
-
-    # Ensure sync_run and sync_schedule tables exist (may be missing on old e2e.db)
-    from app.models.sync_run import SyncRun
-    from app.models.sync_schedule import SyncSchedule
-
-    with engine.begin() as conn:
-        # Create only the tables needed for this test
-        SyncRun.__table__.create(conn, checkfirst=True)
-        SyncSchedule.__table__.create(conn, checkfirst=True)
-
-    TestingSession = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-    session = TestingSession()
-    try:
-        yield session
-    finally:
-        session.rollback()
-        # Clean up sync_run rows created during the test
-        with engine.begin() as conn:
-            conn.execute(SyncRun.__table__.delete())
-        session.close()
-        engine.dispose()
+@pytest.fixture
+def e2e_db_session(testclient_db_session):
+    """Отдельная база теста. Не трогаем работающий стенд браузерных проверок."""
+    db = testclient_db_session
+    db.add(Project(id="p", key="E2E", jira_project_id="jp", name="Test"))
+    db.flush()
+    db.add(Issue(key="E2E-1", jira_issue_id="j1", summary="Test", issue_type="Task",
+                 project_id="p", status="Open", category="initiatives_rfa"))
+    db.commit()
+    return db
 
 
 @pytest.mark.asyncio
@@ -90,6 +55,6 @@ async def test_pipeline_normal_mode_writes_sync_run(e2e_db_session):
         repo.finalize(run.id, status=result["status"], stages=result["stages"])
 
     e2e_db_session.refresh(run)
-    assert run.status == "ok"
+    assert run.status == "ok", result
     # calendar + projects + issues + stale_fields + paused_days + worklogs + mapping
     assert len(run.stages_json) == 7

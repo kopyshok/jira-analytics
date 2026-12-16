@@ -25,7 +25,7 @@ def _seed_backlog_item(db):
                    sort_order=1, is_system=True)
     proj = Project(id="proj-1", jira_project_id="p1", key="P", name="P", is_active=True)
     issue = Issue(id="iss-1", jira_issue_id="i1", key="P-1", summary="S",
-                  issue_type="Epic", status="Open", project_id="proj-1",
+                  issue_type="Task", status="Open", project_id="proj-1",
                   category="initiatives_rfa")
     item = BacklogItem(id="bi-1", title="Item 1", issue_id="iss-1",
                        estimate_hours=10)
@@ -96,7 +96,7 @@ def test_patch_allocation_assignee_publishes_planning(testclient_db_session):
     finally:
         _teardown()
     mock_bus.publish_nowait.assert_called_once_with(
-        {"type": "entity_changed", "entities": ["planning"]}
+        {"type": "entity_changed", "entities": ["planning", "backlog", "resource_planning"]}
     )
 
 

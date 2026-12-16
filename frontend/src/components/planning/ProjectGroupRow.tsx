@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Checkbox, Popconfirm, Tag } from 'antd';
+import { Checkbox, Popconfirm } from 'antd';
 import BacklogRoleCell from './BacklogRoleCell';
 import { effectiveEstimate } from '../../utils/allocationEstimates';
 import { getRoleColor } from '../../utils/roles';
@@ -72,7 +72,7 @@ export default function ProjectGroupRow({ projectKey, title, items, roles, opoOf
       <strong style={{ textAlign: 'center' }}>{t.priority ?? '—'}</strong>
       <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         <div style={{ fontWeight: 600, color: DARK_THEME.textPrimary }}>
-          {title} <Tag color="blue" style={{ marginLeft: 6 }}>проект</Tag>
+          {title}
         </div>
         <div style={{ fontSize: 11, fontFamily: FONTS.mono, color: DARK_THEME.cyanSecondary }}>{projectKey}</div>
       </div>

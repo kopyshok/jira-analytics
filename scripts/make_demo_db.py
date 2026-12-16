@@ -172,6 +172,17 @@ def anonymize(db: sqlite3.Connection, demo_password: str) -> None:
     cur.execute("UPDATE worklogs SET comment_text=NULL")
 
     # --- бэклог, сценарии, планы -----------------------------------------
+    for table, fields in (
+        ("scenario_allocations", ("quarter_result",)),
+        ("scenario_allocation_snapshots", ("quarter_result", "project_people")),
+        ("team_project_people", ("assignee_name", "customer")),
+        ("team_project_quarters", ("assignee_name", "customer")),
+        ("teams", ("stage_rules",)),
+    ):
+        existing = {c[1] for c in cur.execute(f"PRAGMA table_info({table})")}
+        clear = [f"{field}=NULL" for field in fields if field in existing]
+        if clear:
+            cur.execute(f"UPDATE {table} SET {', '.join(clear)}")
     for i, (bid,) in enumerate(cur.execute("SELECT id FROM backlog_items ORDER BY id").fetchall(), 1):
         cur.execute(
             "UPDATE backlog_items SET title=?, customer=NULL, impact=NULL, risk=NULL WHERE id=?",

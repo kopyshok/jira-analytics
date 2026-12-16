@@ -15,7 +15,7 @@ export function useCategories() {
 
   const labels = useMemo<Record<string, string>>(() => {
     if (query.data && query.data.length > 0) {
-      return Object.fromEntries(query.data.map(c => [c.code, ({initiatives_rfa:'Проекты',archive_target:'Архив проектов и этапов'} as Record<string,string>)[c.code] ?? c.label]));
+      return Object.fromEntries(query.data.map(c => [c.code, c.label]));
     }
     return CATEGORY_LABELS;
   }, [query.data]);

@@ -38,7 +38,7 @@ def _seed_epic(db, key="PRJ-1"):
     db.add(Project(id="p1", jira_project_id="10001", key="PRJ", name="P"))
     db.add(Issue(id="i1", jira_issue_id="1", key=key, summary="Test",
                  issue_type="Epic", status="Done", project_id="p1",
-                 category="quarterly_tasks", include_in_analysis=True))
+                 category="initiatives_rfa", include_in_analysis=True))
     db.commit()
 
 

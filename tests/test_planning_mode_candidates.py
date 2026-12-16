@@ -40,7 +40,7 @@ def client(db_session):
 
 
 def _seed_rfa_with_child(db):
-    """RFA-родитель + дочерний Эпик в бэклоге (Эпик.parent_id == RFA.id)."""
+    """Прежняя группа с обычной дочерней работой. Этапы инициатив планируются целиком."""
     p = Project(id="p1", key="PRJ", jira_project_id="jp1", name="Project")
     db.add(p)
     parent = Issue(
@@ -49,7 +49,7 @@ def _seed_rfa_with_child(db):
     )
     child = Issue(
         id="i-epic", key="EPIC-1", jira_issue_id="j-epic", summary="Child epic",
-        issue_type="Epic", status="Open", project_id="p1", parent_id="i-rfa",
+        issue_type="Task", status="Open", project_id="p1", parent_id="i-rfa",
         category="initiatives_rfa",
     )
     db.add_all([parent, child])
@@ -73,6 +73,14 @@ def _alloc_item_ids(client, sid) -> set:
     r = client.get(f"/api/v1/planning/scenarios/{sid}/allocations")
     assert r.status_code == 200, r.text
     return {a["backlog_item_id"] for a in r.json()}
+
+
+def test_epic_without_initiative_cannot_be_chosen_separately(client, db_session):
+    _, child = _seed_rfa_with_child(db_session)
+    child.issue.issue_type = "Epic"
+    db_session.commit()
+    assert client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"}).is_success
+    assert "bi-epic" not in _alloc_item_ids(client, _create_scenario(client))
 
 
 def test_whole_mode_keeps_parent_candidate(client, db_session):

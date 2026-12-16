@@ -1,6 +1,8 @@
 import './BacklogTree.css';
 import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
 import { useTeamEstimate } from '../components/TeamEstimate';
+import { ResultButton } from '../components/planning/QuarterResults';
+import { useApprovedDeliveries } from '../hooks/usePlanning';
 import { groupStages, projectColumns } from '../components/PreviewProjects';
 import { StageEditor, StageManager } from '../components/ProjectStages';
 import { labels as stageLabels, useProjectStages, type Stage } from '../hooks/useProjectStages';
@@ -10,7 +12,7 @@ import {
   App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
 import {
-  RightOutlined, ArrowRightOutlined, CloseOutlined, DeleteOutlined, EditOutlined,
+  RightOutlined, ArrowRightOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined,
   InboxOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, UndoOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -24,6 +26,8 @@ import InPlanSwitch from '../components/backlog/InPlanSwitch';
 import MinorChangesCard from '../components/backlog/MinorChangesCard';
 import EstimateDisputePopover from '../components/backlog/EstimateDisputePopover';
 import MultiTeamProgressTag from '../components/shared/MultiTeamProgressTag';
+import CustomerSelect from '../components/shared/CustomerSelect';
+import { customerOptions } from '../utils/customerOptions';
 import { inPlanRole, isOffPlan } from '../utils/inPlan';
 import { countDisputed, filterDisputed, hasDispute } from '../utils/estimateDisputes';
 import { statusTagColor } from '../utils/status';
@@ -92,7 +96,8 @@ function FilterTag({ checked, onChange, ...rest }: FilterTagProps) {
       onChange(!checked);
     },
   };
-  return <Tag.CheckableTag {...a11y} {...rest} checked={checked} onChange={onChange} />;
+  return <Tag.CheckableTag className="backlog-filter" {...a11y} {...rest}
+    icon={checked ? <CheckOutlined aria-hidden /> : rest.icon} checked={checked} onChange={onChange} />;
 }
 
 function groupByQuarterLabel(items: BacklogItemResponse[]): [string, BacklogItemResponse[]][] {
@@ -138,7 +143,7 @@ export default function BacklogPage() {
   const setPriority = useSetProjectPriority(inclusionError);
   const setPerson = useSetProjectPerson(inclusionError);
   const includedPending = useBacklogIncludedPending();
-  const [onlyOffPlan, setOnlyOffPlan] = useState(false);
+  const [onlyInPlan, setOnlyInPlan] = useState(false);
   const [onlyDisputed, setOnlyDisputed] = useState(false);
   // Переключатель «Минорные изменения» живёт в адресе, как вкладка.
   const showMinor = searchParams.get('minor') === '1';
@@ -248,6 +253,12 @@ export default function BacklogPage() {
   const { opoOffNow } = useOpoCutoff();
   const estimateTeam = stageTeams.length === 1 ? stageTeam : '';
   const budget = useTeamEstimate(estimateTeam, view==='active', opoOffNow);
+  const deliveries = useApprovedDeliveries(estimateTeam, view === 'archived' ? undefined : quarterly.data);
+  function deliveryButton(row: BacklogItemResponse) {
+    const result = row.jira_key && deliveries.get(row.jira_key);
+    if (!result || row.has_parent_in_backlog) return null;
+    return <ResultButton key={result.scenarioId + result.allocId} {...result} team={estimateTeam} draft={false} linksOnly />;
+  }
   const missing = stages.data?.missing ?? [];
   const isProject = (r: BacklogItemResponse) => !!r.project_priorities || r.id.startsWith('project:') || !!r.children?.length ||
     missing.some(item => item.key === r.jira_key) || (!!r.jira_key && stages.groups.has(r.jira_key));
@@ -267,6 +278,7 @@ export default function BacklogPage() {
   const rowOffPlan = (r: BacklogItemResponse) => isProject(r)
     ? r.project_included === false
     : !isStage(r) && isOffPlan(inPlanRole(r), r.included_in_planning);
+  const inPlanRows = activeRows?.filter(r => !isStage(r) && (isProject(r) ? r.project_included : r.included_in_planning));
   const treeRowClass = (r: BacklogItemResponse) =>
     ['backlog-tree', isProject(r) ? 'backlog-project' : '', r.children?.length ? 'backlog-expandable' : '', view === 'active' && rowOffPlan(r) ? 'backlog-row-off-plan' : ''].join(' ');
   const matches = (row: BacklogItemResponse) =>
@@ -274,12 +286,12 @@ export default function BacklogPage() {
       (item.jira_key + ' ' + item.title).toLowerCase().includes(query.trim().toLowerCase()));
   const activeShown = (() => {
     // Учитываем исключение проекта целиком, даже если спорная оценка есть только у этапа.
-    const available = onlyOffPlan ? activeRows?.filter(rowOffPlan) : activeRows;
+    const available = onlyInPlan ? inPlanRows : activeRows;
     const rows = (onlyDisputed ? filterDisputed(available) : available)?.map(budget.apply);
     if (missingOnly && stageTeam) {
       const keys = new Set(missing.map(item => item.key));
       const found = (rows ?? []).filter(r => keys.has(r.jira_key ?? ''));
-      if (!onlyDisputed && !onlyOffPlan) {
+      if (!onlyDisputed && !onlyInPlan) {
         for (const item of missing) if (!found.some(r => r.jira_key === item.key)) {
           found.push({id: 'project:' + item.key, jira_key: item.key, title: item.title,
             included_in_planning: true} as BacklogItemResponse);
@@ -291,7 +303,6 @@ export default function BacklogPage() {
   })();
   const quarterlyShown = (onlyDisputed ? filterDisputed(quarterlyRows) : quarterlyRows)?.filter(matches);
   const viewRows = view === 'quarterly' ? quarterlyRows : view === 'active' ? activeRows : undefined;
-  const offPlanCount = activeRows?.filter(rowOffPlan).length ?? 0;
   const disputedCount = countDisputed(viewRows);
 
   const { data: employees = [] } = useEmployees();
@@ -300,6 +311,7 @@ export default function BacklogPage() {
     () => employees.filter((e) => e.is_active),
     [employees],
   );
+  const customers = useMemo(() => customerOptions(employees, viewRows), [employees, viewRows]);
 
   const totalHoursAll = (activeRows ?? []).map(budget.apply).reduce((sum, r) => {
     const an = r.estimate_analyst_hours ?? 0;
@@ -371,9 +383,9 @@ export default function BacklogPage() {
 
   const cancelRefresh = () => refreshAbortRef.current?.abort();
 
-  const baseColumns = (editable: boolean) => [
+  const baseColumns = (editable: boolean, approved = false) => [
     {
-      title: 'Проект и этапы', dataIndex: 'title', width: 380, className: 'backlog-name', fixed: 'left' as const,
+      title: 'Проект и этапы', dataIndex: 'title', width: approved ? 270 : 380, className: 'backlog-name', fixed: 'left' as const,
       render: (v: string, r: BacklogItemResponse) => (
         <div className="backlog-name-wrap">
         {r.children?.length ? (() => {
@@ -387,7 +399,7 @@ export default function BacklogPage() {
           );
         })() : isProject(r) && <span className="backlog-arrow-gap" />}
         <Space orientation="vertical" size={3}>
-          <Typography.Text className="backlog-title">{v}</Typography.Text>
+          <Typography.Text className="backlog-title" title={v}>{v}</Typography.Text>
           {r.parent_context && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               в составе {r.parent_context.key}
@@ -419,6 +431,7 @@ export default function BacklogPage() {
               <span className="backlog-missing" title="У команды пока нет этапа в Jira">Без этапов</span>
             )}
             {editable && budget.button(r)}
+            {(editable || approved) && deliveryButton(r)}
             {editable && estimateTeam && r.id.startsWith('project:') && !r.children?.length &&
               <ContextProject team={estimateTeam} issueKey={r.jira_key ?? ''} />}
             {r.has_parent_in_backlog && selectedTeams.length !== 1 && r.team && <span className="backlog-count">{r.team}</span>}
@@ -462,7 +475,7 @@ export default function BacklogPage() {
       ),
     },
     {
-      title: 'Приоритет', dataIndex: 'priority', className: 'backlog-priority', width: 104, align: 'center' as const, fixed: 'left' as const,
+      title: 'Приоритет', dataIndex: 'priority', className: 'backlog-priority', width: approved ? 90 : 104, align: 'center' as const, fixed: 'left' as const,
       onHeaderCell: () => ({ 'data-tour': 'backlog-col-prio' } as HTMLAttributes<HTMLElement>),
       render: (v: number | null, r: BacklogItemResponse) => {
         if (isStage(r)) return null;
@@ -507,7 +520,7 @@ export default function BacklogPage() {
       },
     },
     ...(stageTeam ? [{
-      title: 'Тип этапа', key: 'stage', width: 136,
+      title: 'Тип этапа', key: 'stage', width: approved ? 94 : 136,
       render: (_: unknown, r: BacklogItemResponse) => {
         const item = r.jira_key && stages.byKey.get(r.jira_key);
         if (!item) return null;
@@ -521,7 +534,7 @@ export default function BacklogPage() {
     {
       title: 'Аналитик',
       key: 'assignee',
-      width: 140,
+      width: approved ? 104 : 140,
       render: (_: unknown, r: BacklogItemResponse) => {
         if (isProject(r) ? !canAssignProject(r) : r.issue_id && !isStage(r)) {
           return <span className="backlog-person" title={peopleHint(r)}>{r.assignee_display_name ?? '—'}</span>;
@@ -552,7 +565,7 @@ export default function BacklogPage() {
     {
       title: 'Разработчик',
       key: 'developer',
-      width: 140,
+      width: approved ? 110 : 140,
       render: (_: unknown, r: BacklogItemResponse) => isProject(r) && !canAssignProject(r) ? (
         <span className="backlog-person" title={peopleHint(r)}>{r.developer_display_name ?? '—'}</span>
       ) : (
@@ -580,40 +593,18 @@ export default function BacklogPage() {
     {
       title: 'Заказчик',
       key: 'customer',
-      width: 120,
+      width: approved ? 104 : 120,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (isProject(r) ? !canAssignProject(r) : r.issue_id && !isStage(r)) {
+        if (isProject(r) ? !canAssignProject(r) : !editable && r.issue_id && !isStage(r)) {
           return <span className="backlog-person" title={peopleHint(r)}>{r.customer ?? '—'}</span>;
         }
         return (
-          <input
-            key={r.customer}
-            aria-label={'Заказчик ' + (r.jira_key ?? r.title)}
+          <CustomerSelect
+            label={r.jira_key ?? r.title}
             title={peopleHint(r)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              borderBottom: '1px dashed #1e3a5f',
-              color: 'var(--text-muted, #8faec8)',
-              fontSize: 12,
-              padding: '2px 4px',
-              width: '100%',
-              outline: 'none',
-            }}
-            defaultValue={r.customer ?? ''}
-            maxLength={500}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') e.currentTarget.value = r.customer ?? '';
-              if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
-            }}
-            placeholder="Заказчик…"
-            onBlur={(e) => {
-              const next = e.target.value.trim() || null;
-              if (next !== (r.customer ?? null)) {
-                e.target.value = r.customer ?? '';
-                changePerson(r, 'customer', next);
-              }
-            }}
+            value={r.customer}
+            options={customers}
+            onChange={next => changePerson(r, 'customer', next)}
           />
         );
       },
@@ -666,7 +657,8 @@ export default function BacklogPage() {
       },
     }] : []),
     {
-      title: 'Статус', dataIndex: 'jira_status', width: 150,
+      title: 'Статус', dataIndex: 'jira_status', width: approved ? 114 : 150,
+      className: approved ? 'backlog-approved-status' : undefined,
       sorter: (a: BacklogItemResponse, b: BacklogItemResponse) => {
         const ta = a.jira_status_changed_at ? new Date(a.jira_status_changed_at).getTime() : 0;
         const tb = b.jira_status_changed_at ? new Date(b.jira_status_changed_at).getTime() : 0;
@@ -699,7 +691,7 @@ export default function BacklogPage() {
     {
       title: opoOffNow ? 'АН / ПР / ТС' : 'АН / ПР / ТС / ОПЭ',
       key: 'roles', className: 'backlog-hours',
-      width: opoOffNow ? 210 : 280,
+      width: opoOffNow ? 210 : approved ? 264 : 280,
       onHeaderCell: () => ({ 'data-tour': 'backlog-col-roles' } as HTMLAttributes<HTMLElement>),
       render: (_: unknown, r: BacklogItemResponse) => {
         if (budget.missing(r)) return <Typography.Text type="secondary">Нет оценки на квартал</Typography.Text>;
@@ -810,7 +802,7 @@ export default function BacklogPage() {
       },
     },
     {
-      title: 'ОПЭ→АН', dataIndex: 'opo_analyst_ratio', width: 90,
+      title: 'ОПЭ→АН', dataIndex: 'opo_analyst_ratio', width: approved ? 76 : 90,
       hidden: opoOffNow,
       render: (v: number | null, r: BacklogItemResponse) => {
         if (!editable || projectReadOnly(r)) {
@@ -840,7 +832,7 @@ export default function BacklogPage() {
     {
       title: 'Всего, ч',
       key: 'total_hours', className: 'backlog-hours',
-      width: 90,
+      width: approved ? 82 : 90,
       align: 'right' as const,
       render: (_: unknown, r: BacklogItemResponse) => {
         if (budget.missing(r)) return '—';
@@ -1019,12 +1011,12 @@ export default function BacklogPage() {
   };
 
   const quarterlyColumns = projectColumns([
-    ...baseColumns(false),
+    ...baseColumns(false, true),
     {
       title: 'Цели',
       dataIndex: 'goals',
       key: 'goals',
-      width: 140,
+      width: 76,
       sorter: (a: BacklogItemResponse, b: BacklogItemResponse) =>
         (a.goals ?? '').localeCompare(b.goals ?? ''),
       render: (v: string | null) => {
@@ -1041,7 +1033,7 @@ export default function BacklogPage() {
     {
       title: 'Сценарий',
       key: 'scenario',
-      width: 180,
+      width: 106,
       render: (_: unknown, r: BacklogItemResponse) => {
         if (!r.approved_scenarios?.length)
           return <span style={{ color: 'var(--text-muted, #8faec8)' }}>—</span>;
@@ -1059,7 +1051,7 @@ export default function BacklogPage() {
     {
       title: 'Действия',
       key: 'actions',
-      width: 80,
+      width: 86,
       fixed: 'right' as const,
       render: (_: unknown, r: BacklogItemResponse) => (
         <Tooltip title="Параметры планирования">
@@ -1326,7 +1318,7 @@ export default function BacklogPage() {
             <Space size={8}>
               <Input className="backlog-search" size="small" allowClear placeholder="Ключ или название" style={{ width: 180 }}
                 value={query} onChange={e => setQuery(e.target.value)} />
-              {view === 'active' && stageTeam && missing.length > 0 && (
+              {view === 'active' && stageTeam && (missing.length > 0 || missingOnly) && (
                 <FilterTag checked={missingOnly} onChange={setMissingOnly}>Без этапов · {missing.length}</FilterTag>
               )}
               {(disputedCount > 0 || onlyDisputed) && (
@@ -1339,9 +1331,9 @@ export default function BacklogPage() {
                   Только спорные · {disputedCount}
                 </FilterTag>
               )}
-              {view === 'active' && (offPlanCount > 0 || onlyOffPlan) && (
-                <FilterTag checked={onlyOffPlan} onChange={setOnlyOffPlan}>
-                  Не в плане · {offPlanCount}
+              {view === 'active' && (
+                <FilterTag checked={onlyInPlan} onChange={setOnlyInPlan}>
+                  В плане · {inPlanRows?.length ?? 0}
                 </FilterTag>
               )}
               <FilterTag checked={showMinor} onChange={setShowMinor}>

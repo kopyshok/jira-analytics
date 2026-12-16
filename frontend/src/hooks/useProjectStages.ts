@@ -51,18 +51,9 @@ export function suggestion(row: Stage, group: Stage[]) {
   return plausible;
 }
 
-export function stageWarning(row: Stage, group: Stage[], period: string, included?: Set<string>) {
+export function stageWarning(row: Stage, group: Stage[], period: string) {
   if (row.standalone) return '';
-  const peer = group.find(s => s.key === row.peer);
-  if (peer) {
-    if (row.kind === 'delivery' && !peer.done && included) {
-      return included.has(peer.key) ? 'Проверьте порядок этапов в квартале' : 'Discovery ещё не завершён';
-    }
-    if (row.kind === 'discovery' && included && !included.has(peer.key) && !peer.plans.length && !peer.done) {
-      return 'Delivery пока без утверждённого квартала';
-    }
-    return '';
-  }
+  if (group.some(s => s.key === row.peer)) return '';
   if (row.expected && row.expected > period) return '';
   const options = suggestion(row, group);
   if (options.length) return 'Возможная связь · ' + options.map(s => s.key).join(', ');
