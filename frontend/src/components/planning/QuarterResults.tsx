@@ -91,18 +91,18 @@ function Editor({ scenarioId, team, allocId, draft, row, close }: Props & { clos
     cancelText={editable ? 'Отмена' : 'Закрыть'} okText={draft ? 'Сохранить' : 'Связать Delivery'}
     confirmLoading={save.isPending}
     okButtonProps={{ style: editable ? undefined : { display: 'none' },
-      disabled: changed || (deliver && (!goal.trim() || !!missing.length)) || (!draft && ids.length === initial.ids.length) }}>
+      disabled: changed || (deliver && ((!goal.trim() && !ids.length) || !!missing.length)) || (!draft && ids.length === initial.ids.length) }}>
     <Space orientation="vertical" size={14} style={{ width: '100%' }}>
       <div><b>{row.key} · {row.title}</b><div>{team} · до {date(row.end)} включительно</div></div>
       {draft ? <Radio.Group optionType="button" buttonStyle="solid" value={mode}
         options={[{ value: 'deliver', label: 'Сдать в квартале' }, { value: 'work', label: 'Только работы' }]}
         onChange={e => setMode(e.target.value)} /> : <Tag>{resultLabel(row)}</Tag>}
       {!deliver ? <div>Часы остаются в плане команды. Сдача в этом квартале не требуется.</div> : <>
-        {draft ? <label>Что будет готово к концу квартала
+        {draft ? <label>{ids.length ? 'Что будет готово к концу квартала (необязательно)' : 'Что будет готово к концу квартала'}
           <Input.TextArea value={goal} maxLength={500} autoSize={{ minRows: 2, maxRows: 5 }}
             placeholder="Например, бухгалтер видит расхождения по оплатам за день" onChange={e => setGoal(e.target.value)} />
-        </label> : <div style={{ overflowWrap: 'anywhere' }}>{initial.goal}</div>}
-        {editable && <div>{draft ? 'Выберите Delivery команды, необходимые для сдачи.' :
+        </label> : initial.goal && <div style={{ overflowWrap: 'anywhere' }}>{initial.goal}</div>}
+        {editable && <div>{draft ? 'Выберите Delivery команды, необходимые для сдачи, или опишите результат.' :
           'Можно добавить Delivery без изменения часов. Для сдачи нужны все отмеченные эпики. Снять связь можно только в черновике.'}</div>}
         {row.options.map(e => <div key={e.id}>
           <Checkbox checked={ids.includes(e.id)} disabled={!draft && initial.ids.includes(e.id)}

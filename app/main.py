@@ -27,6 +27,7 @@ from app.services.jira_migration.state import SyncBlockedError
 from app.repositories.sync_schedule import SyncScheduleRepository
 from app.services.scheduler import SchedulerService, close_interrupted_runs, scheduled_pipeline_runner
 from app.jobs.aggregate_usage import aggregate_usage_job
+from app.jobs.refresh_inherited_categories import refresh_inherited_categories_once
 from app.jobs.regenerate_summaries import regenerate_outdated_summaries_blocking
 from app.services.token_renewal import renew_tokens_job
 from apscheduler.triggers.cron import CronTrigger
@@ -99,6 +100,16 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
         max_instances=1,
         next_run_time=datetime.now() + timedelta(minutes=1),
+    )
+    # Разовая доработка данных при обновлении: один раз на базу, при сбое — повтор через час.
+    sched_svc.scheduler.add_job(
+        refresh_inherited_categories_once,
+        trigger=IntervalTrigger(hours=1),
+        id="refresh_inherited_categories",
+        replace_existing=True,
+        max_instances=1,
+        misfire_grace_time=None,
+        next_run_time=datetime.now() + timedelta(seconds=15),
     )
     app.state.scheduler = sched_svc
 
