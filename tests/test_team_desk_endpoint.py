@@ -129,17 +129,6 @@ def test_settings_disabled_flags_roundtrip(client):
     assert client.get("/api/v1/team-desk/settings").json()["disabled_flags"] == ["decomp"]
 
 
-def test_flag_dictionary(client):
-    resp = client.get("/api/v1/team-desk/flags")
-    assert resp.status_code == 200
-    codes = [item["code"] for item in resp.json()]
-    assert codes[0] == "over"
-    assert "stale" in codes
-    by_code = {item["code"]: item["threshold"] for item in resp.json()}
-    assert by_code["decomp"] == "decomposition_hours"
-    assert by_code["orphan"] is None
-
-
 def test_mark_and_unmark(client, testclient_db_session):
     issue = _issue(testclient_db_session)
 

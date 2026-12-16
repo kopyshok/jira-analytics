@@ -380,10 +380,12 @@ def role_breakdown(
     fact_until: date,
     team_ids: set[str] | Mapping[str, set[str]],
     member_windows: Optional[Mapping[str, Mapping[str, list]]] = None,
+    all_quarters: bool = False,
 ) -> Dict[str, dict]:
     """План/факт по видам работ для каждой задачи-корня.
 
-    План — плановые часы всех фаз проекта во всех переданных планах.
+    План — утверждённые часы проекта. Ресурсный план берём только там, где
+    сценарий его квартала не утверждён: до пересчёта он хранит прежние часы.
     Факт — накопительно по всему поддереву до ``fact_until``, разнесённый по
     роли автора ворклога; роль РП засчитывается в Анализ.
 
@@ -395,6 +397,9 @@ def role_breakdown(
     проектов с разным составом команды за один вызов, без цикла с отдельным
     запросом на каждый (см. ``ProjectPlanService.get_portfolio``).
 
+    ``all_quarters`` — искать утверждения во всех кварталах, даже если
+    ресурсного плана ещё нет. Иначе берём только кварталы ``plan_ids``.
+
     ``member_windows`` — «корень → сотрудник → отрезки участия в команде».
     Часы сотрудника засчитываются своими только за дни внутри его отрезков:
     переведённый в другую команду перестаёт быть своим со дня перевода, его
@@ -404,7 +409,10 @@ def role_breakdown(
 
     Возвращает {root_issue_id: {"plan": {role: ч}, "fact": {role: ч}, "info": ч}}.
     """
-    from app.models import BacklogItem, Employee, ResourcePlanAssignment, Worklog
+    from app.models import (
+        BacklogItem, Employee, PlanningScenario, ResourcePlan, ResourcePlanAssignment, Worklog,
+    )
+    from app.services.project_quarters import approved_by_issue
 
     ids = [i for i in root_ids if i]
     out: Dict[str, dict] = {
@@ -415,6 +423,28 @@ def role_breakdown(
         return out
 
     ratios: Dict[str, float] = {}
+    plan_buckets = {
+        p.id: _plan_bucket(p)
+        for p in db.query(ResourcePlan).filter(ResourcePlan.id.in_(list(plan_ids)))
+    }
+    approved_ids: Dict[tuple, set] = {}
+    for scenario in db.query(PlanningScenario).filter(PlanningScenario.status == "approved"):
+        bucket = _plan_bucket(scenario)
+        if not all_quarters and bucket not in plan_buckets.values():
+            continue
+        hours = approved_by_issue(db, scenario)
+        for iid in out.keys() & hours.keys():
+            if not sum(hours[iid].values()):
+                continue
+            for role, value in hours[iid].items():
+                out[iid]["plan"][role] += value
+            approved_ids.setdefault(bucket, set()).add(iid)
+    if approved_ids:
+        ratios = {
+            iid: 0.5 if ratio is None else float(ratio)
+            for iid, ratio in db.query(BacklogItem.issue_id, BacklogItem.opo_analyst_ratio)
+            .filter(BacklogItem.issue_id.in_(ids))
+        }
     if plan_ids:
         arows = (
             db.query(
@@ -430,6 +460,8 @@ def role_breakdown(
             .all()
         )
         for a, issue_id, opo_ratio in arows:
+            if issue_id in approved_ids.get(plan_buckets[a.plan_id], ()):
+                continue
             if a.phase in ROLES and issue_id in out:
                 out[issue_id]["plan"][a.phase] += assignment_norm(a)
                 ratios[issue_id] = 0.5 if opo_ratio is None else float(opo_ratio)

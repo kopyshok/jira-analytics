@@ -1,4 +1,4 @@
-"""PATCH /backlog/{id}/planning-mode + /included."""
+"""PATCH /backlog/{id}/included."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -41,37 +41,6 @@ def client(testclient_db_session):
     app.dependency_overrides.pop(get_db, None)
 
 
-def test_set_planning_mode_to_by_epics(client, testclient_db_session):
-    db = testclient_db_session
-    p = _project(db)
-    issue = _issue(db, p, "BPM-1", issue_type="RFA")
-    bi = _backlog_item(db, issue)
-    db.commit()
-
-    r = client.patch(f"/api/v1/backlog/{bi.id}/planning-mode", json={"mode": "by_epics"})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["planning_mode"] == "by_epics"
-
-    db.expire_all()
-    refreshed = db.query(BacklogItem).filter_by(id=bi.id).one()
-    assert refreshed.planning_mode == "by_epics"
-
-
-def test_set_planning_mode_back_to_whole(client, testclient_db_session):
-    db = testclient_db_session
-    p = _project(db)
-    issue = _issue(db, p, "BPM-2", issue_type="RFA")
-    bi = _backlog_item(db, issue, planning_mode="by_epics")
-    db.commit()
-
-    r = client.patch(f"/api/v1/backlog/{bi.id}/planning-mode", json={"mode": "whole"})
-    assert r.status_code == 200
-    db.expire_all()
-    refreshed = db.query(BacklogItem).filter_by(id=bi.id).one()
-    assert refreshed.planning_mode == "whole"
-
-
 def test_set_included_false(client, testclient_db_session):
     db = testclient_db_session
     p = _project(db)
@@ -87,22 +56,6 @@ def test_set_included_false(client, testclient_db_session):
     db.expire_all()
     refreshed = db.query(BacklogItem).filter_by(id=bi.id).one()
     assert refreshed.included_in_planning is False
-
-
-def test_invalid_mode_rejected(client, testclient_db_session):
-    db = testclient_db_session
-    p = _project(db)
-    issue = _issue(db, p, "BPM-4")
-    bi = _backlog_item(db, issue)
-    db.commit()
-
-    r = client.patch(f"/api/v1/backlog/{bi.id}/planning-mode", json={"mode": "bogus"})
-    assert r.status_code == 422
-
-
-def test_planning_mode_404(client):
-    r = client.patch("/api/v1/backlog/nonexistent/planning-mode", json={"mode": "whole"})
-    assert r.status_code == 404
 
 
 def test_included_404(client):

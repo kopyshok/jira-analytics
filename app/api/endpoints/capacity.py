@@ -4,7 +4,7 @@
 расчёт доступной ёмкости сотрудников на месяц/квартал.
 """
 
-from datetime import date, datetime
+from datetime import date
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,9 +13,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.endpoints.absence_import import router as import_router
 from app.database import get_db
-from app.models import Absence, Employee, EmployeeTeam
+from app.models import Absence
 from app.repositories.base import BaseRepository
-from app.services import team_membership
 from app.services.capacity_service import (
     CapacityService,
     MonthlyCapacity,
@@ -238,44 +237,6 @@ def delete_absence(
 
 # === Capacity reports ===
 
-@router.get(
-    "/monthly/{employee_id}",
-    response_model=MonthlyCapacityResponse,
-)
-def get_monthly_capacity(
-    employee_id: str,
-    year: int = Query(...),
-    month: int = Query(..., ge=1, le=12),
-    db: Session = Depends(get_db),
-):
-    """Ёмкость сотрудника на месяц."""
-    service = CapacityService(db)
-    try:
-        result = service.monthly_capacity(employee_id, year, month)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return MonthlyCapacityResponse.from_dataclass(result)
-
-
-@router.get(
-    "/quarter/{employee_id}",
-    response_model=QuarterCapacityResponse,
-)
-def get_quarter_capacity(
-    employee_id: str,
-    year: int = Query(...),
-    quarter: int = Query(..., ge=1, le=4),
-    db: Session = Depends(get_db),
-):
-    """Ёмкость сотрудника на квартал."""
-    service = CapacityService(db)
-    try:
-        result = service.quarter_capacity(employee_id, year, quarter)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    return QuarterCapacityResponse.from_dataclass(result)
-
-
 def _resolve_teams(team: Optional[str], teams: Optional[str]) -> Optional[List[str]]:
     """Разрешает параметры фильтра команд в список.
 
@@ -308,35 +269,3 @@ def get_team_quarter_capacity(
         include_inactive=include_inactive,
     )
     return [QuarterCapacityResponse.from_dataclass(r) for r in results]
-
-
-@router.post("/team/recalc")
-def recalc_team(
-    year: int = Query(...),
-    quarter: int = Query(..., ge=1, le=4),
-    team: str = Query(...),
-    db: Session = Depends(get_db),
-):
-    """Сигнал «пересчитать часы по команде».
-
-    Capacity вычисляется on-demand — этот endpoint возвращает счётчик
-    затронутых сотрудников и отметку времени, чтобы фронтенд мог
-    инвалидировать кэш и подтвердить обновление.
-    """
-    emp_count = (
-        db.query(Employee)
-        .join(EmployeeTeam, EmployeeTeam.employee_id == Employee.id)
-        .filter(
-            EmployeeTeam.team == team,
-            Employee.is_active == True,
-            *team_membership.active_on_clause(date.today()),
-        )
-        .count()
-    )
-    return {
-        "updated_employees": emp_count,
-        "year": year,
-        "quarter": quarter,
-        "team": team,
-        "recalculated_at": datetime.utcnow().isoformat(),
-    }

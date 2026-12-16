@@ -287,3 +287,23 @@ async def test_update_v2_skips_worklogs_started_before_started_from(db_session, 
     await SyncService(db_session, jira).update_worklogs_v2(date(2025, 12, 31), started_from=date(2026, 1, 1))
 
     assert [w.jira_worklog_id for w in db_session.query(Worklog).all()] == ["2"]
+
+
+def test_sync_does_not_write_parent_that_closes_ring(db_session, project, caplog):
+    """Кольцо собирается в конце пачки: последняя связь не записывается."""
+    for n in (1, 2, 3):
+        db_session.add(Issue(
+            id=f"r-{n}", jira_issue_id=f"3000{n}", key=f"PRJ-{n}0", project_id=project.id,
+            summary="s", issue_type="Task", status="Open", synced_at=datetime.utcnow(),
+        ))
+    db_session.commit()
+    svc = SyncService(db_session, MagicMock())
+
+    # 1 -> 2 -> 3 разрешены, 3 -> 1 замкнёт кольцо.
+    for child, parent in (("r-1", "r-2"), ("r-2", "r-3")):
+        assert svc._ring_safe_parent(child, parent) == parent
+        db_session.get(Issue, child).parent_id = parent
+        svc._parent_links[child] = parent
+    with caplog.at_level("WARNING", logger="jira_analytics.sync"):
+        assert svc._ring_safe_parent("r-3", "r-1") is None
+    assert "PRJ-30" in caplog.text and "PRJ-10" in caplog.text

@@ -217,9 +217,6 @@ def test_layout_crud(client, setup):
     r = client.get(f"/api/v1/work-type-report/layouts?work_type_id={setup['wt'].id}")
     layouts = r.json()
     assert len(layouts) == 1 and layouts[0]["is_default"] is True
-    # Update
-    r = client.patch(f"/api/v1/work-type-report/layouts/{lid}", json={"name": "Renamed"})
-    assert r.status_code == 200 and r.json()["name"] == "Renamed"
     # Delete
     r = client.delete(f"/api/v1/work-type-report/layouts/{lid}")
     assert r.status_code == 200

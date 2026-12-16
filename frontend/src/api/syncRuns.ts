@@ -28,6 +28,3 @@ export type SyncRunOut = {
 
 export const getSyncRuns = (limit = 20) =>
   api.get<SyncRunOut[]>('/sync/runs', { limit: String(limit) });
-
-export const getSyncRun = (runId: string) =>
-  api.get<SyncRunOut>(`/sync/runs/${runId}`);

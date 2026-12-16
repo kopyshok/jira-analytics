@@ -30,7 +30,7 @@ class PlanningService:
     def _team_capacity_hours(self, year: int, quarter: int) -> float:
         """Суммарная per-role ёмкость активной команды за квартал.
 
-        Используется ExportService для шапки scenario.xlsx / pptx.
+        Используется ExportService для шапки scenario.xlsx.
         """
         caps = CapacityService(self.db).team_role_capacity(year, quarter)
         return sum(caps.values())

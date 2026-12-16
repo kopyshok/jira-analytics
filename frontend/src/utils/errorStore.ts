@@ -68,10 +68,6 @@ export function getNetworkErrors(): readonly NetworkErrorEntry[] {
   return networkErrors;
 }
 
-export function getConsoleErrors(): readonly ConsoleErrorEntry[] {
-  return consoleErrors;
-}
-
 export function getErrorCount(): number {
   return networkErrors.length + consoleErrors.length;
 }

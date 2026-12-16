@@ -67,7 +67,8 @@ def _worklog(db, issue, started: date, hours: float, employee: Employee):
 def _approve_in_scenario(db, issue, year, quarter):
     """Утвердить issue в сценарии (year, Qquarter) со статусом approved."""
     quarter_str = f"Q{quarter}"
-    bi = BacklogItem(id=f"bi-{issue.key}", issue_id=issue.id, title=issue.summary)
+    bi = BacklogItem(id=f"bi-{issue.key}", issue_id=issue.id, title=issue.summary,
+                     estimate_dev_hours=issue.planned_dev_hours_jira)
     db.add(bi)
     sc = PlanningScenario(
         id=f"sc-{year}-{quarter_str}-{issue.key}",

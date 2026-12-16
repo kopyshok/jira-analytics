@@ -156,26 +156,3 @@ def test_custom_predecessor_overrides_chain(db_session, sample_plan):
     assert dev2.end_date is not None
     # qa параллельна dev: стартует не позже окончания dev.
     assert qa2.start_date <= dev2.end_date
-
-
-def test_cycle_rejected(db_session, sample_plan):
-    """Добавление ребра, замыкающего цикл, бросает ValueError."""
-    svc = ResourcePlanningService(db_session)
-    svc.compute_schedule(sample_plan.id)
-
-    rows = (
-        db_session.execute(
-            select(ResourcePlanAssignment).where(
-                ResourcePlanAssignment.plan_id == sample_plan.id
-            )
-        )
-        .scalars()
-        .all()
-    )
-    analyst = next(a for a in rows if a.phase == "analyst")
-    dev = next(a for a in rows if a.phase == "dev")
-
-    # Дефолтная цепочка содержит analyst→dev (succ=dev, pred=analyst).
-    # Добавление succ=analyst, pred=dev создаст цикл analyst→dev→analyst.
-    with pytest.raises(ValueError, match="cycle"):
-        svc.add_predecessor(successor_id=analyst.id, predecessor_id=dev.id)

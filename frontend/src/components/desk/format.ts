@@ -39,11 +39,6 @@ export function fmtDayWithWeekday(iso: string): string {
 
 const ROMAN: Record<number, string> = { 1: 'I', 2: 'II', 3: 'III', 4: 'IV' };
 
-/** Метка квартала: «II квартал 2026». */
-export function fmtQuarter(year: number, quarter: number): string {
-  return `${ROMAN[quarter] ?? quarter} квартал ${year}`;
-}
-
 /** Короткая подпись квартала для переключателя: «IV кв. 2026». */
 export function fmtQuarterShort(year: number, quarter: number): string {
   return `${ROMAN[quarter] ?? quarter} кв. ${year}`;

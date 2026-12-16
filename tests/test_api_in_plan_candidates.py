@@ -124,8 +124,9 @@ def test_by_epics_child_off_is_not_candidate(client, testclient_db_session):
         BacklogItem(id="bi-p", issue_id="i-p", title="RFA", priority=1),
         BacklogItem(id="bi-c", issue_id="i-c", title="Эпик", priority=2),
     ])
+    db.flush()
+    db.get(BacklogItem, "bi-p").planning_mode = "by_epics"
     db.commit()
-    assert client.patch("/api/v1/backlog/bi-p/planning-mode", json={"mode": "by_epics"}).status_code == 200
     assert client.patch("/api/v1/backlog/bi-c/included", json={"included": False}).status_code == 200
     sid = _create_scenario(client)
     assert "bi-c" not in _alloc_ids(client, sid)

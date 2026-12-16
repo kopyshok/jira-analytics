@@ -1,4 +1,4 @@
-"""Сервис экспортов отчётов в xlsx / pdf / pptx.
+"""Сервис экспортов отчётов в xlsx / pdf.
 
 Генерит байты готовых файлов. Эндпоинты оборачивают результат в
 StreamingResponse с нужным MIME-типом.
@@ -9,39 +9,16 @@ StreamingResponse с нужным MIME-типом.
 - **Аналитика (pdf)** — сводный отчёт с теми же таблицами, простой layout.
 - **Сценарий (xlsx)** — один лист со сводкой сценария и таблицей
   раскладок.
-- **Сценарий (pptx)** — несколько слайдов: титул, ключевые метрики,
-  таблица включённых задач, пропущенные задачи.
 
 Все модули импортируются лениво внутри методов, чтобы отсутствие одной
 из библиотек не ломало импорт остального проекта.
 """
 
-from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from typing import Optional
 
 from sqlalchemy.orm import Session
-
-from app.models import (
-    BacklogItem,
-    PlanningScenario,
-    ScenarioAllocation,
-)
-from app.services.planning_service import PlanningService
-from app.services.project_stages import project_period, team_priorities
-from app.services.project_people import approved_projects
-
-
-@dataclass
-class ScenarioExportRow:
-    """Строка экспорта сценария (одна запись раскладки)."""
-
-    title: str
-    priority: Optional[int]
-    estimate_hours: float
-    planned_hours: float
-    included: bool
 
 
 class ExportService:
@@ -60,84 +37,10 @@ class ExportService:
         e = end.strftime("%Y-%m-%d") if end else "…"
         return f"{s} — {e}"
 
-    def _collect_analytics(
-        self,
-        start: Optional[datetime],
-        end: Optional[datetime],
-        teams: Optional[list[str]] = None,
-        match_employees: bool = True,
-        match_issues: bool = True,
-    ) -> dict:
-        """Собрать все аналитические отчёты за период."""
-        analytics = AnalyticsService(self.db)
-        kw = dict(
-            teams=teams,
-            match_employees=match_employees,
-            match_issues=match_issues,
-        )
-        return {
-            "by_employee": analytics.hours_by_employee(start, end, **kw),
-            "by_project": analytics.hours_by_project(start, end, **kw),
-            "by_category": analytics.hours_by_category(start, end, **kw),
-            "by_period": analytics.hours_by_period("month", start, end, **kw),
-            "switching": analytics.context_switching(start, end, **kw),
-        }
-
-    def _load_scenario_rows(
-        self, scenario_id: str
-    ) -> tuple[PlanningScenario, list[ScenarioExportRow], dict]:
-        """Загрузить сценарий и его раскладки, склеив с BacklogItem.
-
-        Возвращает (сценарий, строки_для_экспорта, сводка).
-        """
-        scenario = self.db.get(PlanningScenario, scenario_id)
-        if scenario is None:
-            raise ValueError(f"Scenario {scenario_id} not found")
-
-        allocations = (
-            self.db.query(ScenarioAllocation, BacklogItem)
-            .join(BacklogItem, ScenarioAllocation.backlog_item_id == BacklogItem.id)
-            .filter(ScenarioAllocation.scenario_id == scenario_id)
-            .all()
-        )
-
-        ranks = team_priorities(self.db, [item.issue_id for _, item in allocations if item.issue_id],
-                                scenario.team, project_period(scenario))
-        frozen = approved_projects(self.db, scenario.id, scenario.team) if scenario.status == "approved" else {}
-        rows = [
-            ScenarioExportRow(
-                title=item.title,
-                priority=frozen[item.id].priority if item.id in frozen else ranks.get(item.issue_id, item.priority),
-                estimate_hours=float(item.estimate_hours or 0.0),
-                planned_hours=float(alloc.planned_hours or 0.0),
-                included=bool(alloc.included_flag),
-            )
-            for alloc, item in allocations
-        ]
-        rows.sort(
-            key=lambda r: (
-                not r.included,
-                r.priority is None,
-                r.priority if r.priority is not None else 0,
-                r.title,
-            )
-        )
-
-        total_planned = sum(r.planned_hours for r in rows if r.included)
-        included = [r for r in rows if r.included]
-        skipped = [r for r in rows if not r.included]
-        summary = {
-            "total_planned_hours": total_planned,
-            "included_count": len(included),
-            "skipped_count": len(skipped),
-        }
-        return scenario, rows, summary
-
     # === Capacity: Excel ===
 
     def export_capacity_xlsx(self, year: int, quarter: int) -> bytes:
         """Excel-выгрузка квартальной ёмкости команды с группировкой по команде."""
-        from io import BytesIO
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill, Alignment
 
@@ -235,7 +138,6 @@ class ExportService:
         В режиме «Иерархия» задачи идут деревом: ключ сдвигается отступом по
         уровню вложенности, строки собираются в складные группы Excel.
         """
-        from io import BytesIO
         from openpyxl import Workbook
 
         wb = Workbook()
@@ -344,144 +246,3 @@ class ExportService:
         from app.services.scenario_xlsx_export import ScenarioXlsxExporter
 
         return ScenarioXlsxExporter(self.db, scenario_id).build()
-
-    # === Scenario: PPTX ===
-
-    def build_scenario_pptx(self, scenario_id: str) -> bytes:
-        """Собрать презентацию со сводкой сценария."""
-        from pptx import Presentation
-        from pptx.util import Inches, Pt
-
-        scenario, rows, summary = self._load_scenario_rows(scenario_id)
-
-        quarter_num = int(scenario.quarter.replace("Q", "")) if scenario.quarter else 0
-        total_capacity = 0.0
-        if scenario.year and quarter_num:
-            total_capacity = PlanningService(self.db)._team_capacity_hours(
-                scenario.year, quarter_num
-            )
-        leftover = max(0.0, total_capacity - summary["total_planned_hours"])
-
-        prs = Presentation()
-        blank = prs.slide_layouts[6]
-
-        # --- Slide 1: title ---
-        slide = prs.slides.add_slide(blank)
-        tb = slide.shapes.add_textbox(Inches(0.5), Inches(1.5), Inches(9), Inches(2))
-        frame = tb.text_frame
-        p = frame.paragraphs[0]
-        p.text = f"Сценарий: {scenario.name}"
-        p.font.size = Pt(36)
-        p.font.bold = True
-        p2 = frame.add_paragraph()
-        p2.text = f"{scenario.quarter or ''} {scenario.year or ''}".strip()
-        p2.font.size = Pt(20)
-
-        # --- Slide 2: summary metrics ---
-        slide = prs.slides.add_slide(blank)
-        tb = slide.shapes.add_textbox(Inches(0.5), Inches(0.4), Inches(9), Inches(0.6))
-        tb.text_frame.text = "Ключевые метрики"
-        tb.text_frame.paragraphs[0].font.size = Pt(28)
-        tb.text_frame.paragraphs[0].font.bold = True
-
-        metrics = [
-            ("Ёмкость команды, ч", f"{total_capacity:.1f}"),
-            ("Запланировано, ч", f"{summary['total_planned_hours']:.1f}"),
-            ("Остаток, ч", f"{leftover:.1f}"),
-            ("Включено задач", str(summary["included_count"])),
-            ("Пропущено задач", str(summary["skipped_count"])),
-        ]
-        self._pptx_table(
-            slide,
-            ["Показатель", "Значение"],
-            [list(m) for m in metrics],
-            top=Inches(1.3),
-            width=Inches(6),
-        )
-
-        # --- Slide 3: included items ---
-        included_rows = [r for r in rows if r.included]
-        slide = prs.slides.add_slide(blank)
-        tb = slide.shapes.add_textbox(Inches(0.5), Inches(0.4), Inches(9), Inches(0.6))
-        tb.text_frame.text = f"Включено в квартал ({len(included_rows)})"
-        tb.text_frame.paragraphs[0].font.size = Pt(24)
-        tb.text_frame.paragraphs[0].font.bold = True
-        self._pptx_table(
-            slide,
-            ["Задача", "Приоритет", "План, ч"],
-            [
-                [
-                    r.title[:60],
-                    str(r.priority) if r.priority is not None else "—",
-                    f"{r.planned_hours:.1f}",
-                ]
-                for r in included_rows
-            ]
-            or [["(нет задач)", "", ""]],
-            top=Inches(1.2),
-            width=Inches(9),
-        )
-
-        # --- Slide 4: skipped items ---
-        skipped_rows = [r for r in rows if not r.included]
-        slide = prs.slides.add_slide(blank)
-        tb = slide.shapes.add_textbox(Inches(0.5), Inches(0.4), Inches(9), Inches(0.6))
-        tb.text_frame.text = f"Не вошло в квартал ({len(skipped_rows)})"
-        tb.text_frame.paragraphs[0].font.size = Pt(24)
-        tb.text_frame.paragraphs[0].font.bold = True
-        self._pptx_table(
-            slide,
-            ["Задача", "Приоритет", "Оценка, ч"],
-            [
-                [
-                    r.title[:60],
-                    str(r.priority) if r.priority is not None else "—",
-                    f"{r.estimate_hours:.1f}",
-                ]
-                for r in skipped_rows
-            ]
-            or [["(нет задач)", "", ""]],
-            top=Inches(1.2),
-            width=Inches(9),
-        )
-
-        buf = BytesIO()
-        prs.save(buf)
-        return buf.getvalue()
-
-    @staticmethod
-    def _pptx_table(
-        slide, headers: list[str], rows: list[list[str]], *, top, width
-    ) -> None:
-        from pptx.util import Inches, Pt
-
-        n_rows = len(rows) + 1
-        n_cols = len(headers)
-        max_rows_on_slide = 15
-        n_rows = min(n_rows, max_rows_on_slide + 1)
-
-        table_shape = slide.shapes.add_table(
-            n_rows,
-            n_cols,
-            Inches(0.5),
-            top,
-            width,
-            Inches(0.4 * n_rows),
-        )
-        table = table_shape.table
-
-        for j, h in enumerate(headers):
-            cell = table.cell(0, j)
-            cell.text = h
-            for p in cell.text_frame.paragraphs:
-                for run in p.runs:
-                    run.font.bold = True
-                    run.font.size = Pt(12)
-
-        for i, row in enumerate(rows[: max_rows_on_slide], start=1):
-            for j, value in enumerate(row):
-                cell = table.cell(i, j)
-                cell.text = str(value)
-                for p in cell.text_frame.paragraphs:
-                    for run in p.runs:
-                        run.font.size = Pt(11)

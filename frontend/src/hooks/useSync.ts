@@ -1,19 +1,14 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  testConnection, syncProjects, syncIssues, syncWorklogs, syncComments, syncFull,
-  refreshIssuesByKeys, syncTeams,
   reloadWorklogsStream, type WorklogReloadProgress, type WorklogReloadDone,
   updateWorklogsStream, type WorklogUpdateProgress, type WorklogUpdateDone,
   reloadIssuesStream, type IssuesReloadProgress, type IssuesReloadDone,
-  getSyncStatus, getJiraProjects, getJiraEpics, getJiraFields, getJiraTeams,
+  getSyncStatus, getJiraProjects, getJiraFields, getJiraTeams,
   getTeams, getJiraIssueTypes, getReloadDates,
 } from '../api/sync';
 import { batchScopeProjects } from '../api/scope';
 import { recalculateAll } from '../api/mapping';
 import type { WorklogReloadRequest, IssuesReloadRequest } from '../types/api';
-
-export const useConnectionTest = () =>
-  useQuery({ queryKey: ['sync', 'connection'], queryFn: testConnection, retry: false, enabled: false });
 
 export const useSyncStatus = () =>
   useQuery({ queryKey: ['sync', 'status'], queryFn: getSyncStatus });
@@ -22,55 +17,6 @@ export const useSyncStatus = () =>
 const RELOAD_DATES_KEY = ['sync', 'reload-dates'];
 export const useReloadDates = () =>
   useQuery({ queryKey: RELOAD_DATES_KEY, queryFn: getReloadDates });
-
-type SyncBody = { project_keys?: string[]; incremental?: boolean } | undefined;
-
-// Все sync-мутации принимают опциональный signal: AbortSignal — его прокидываем
-// в fetch, чтобы кнопка «Прервать» на фронте могла оборвать HTTP-запрос;
-// backend ловит disconnect и поднимает CancelledError → 499.
-type SyncInput = { body?: SyncBody; signal?: AbortSignal };
-
-export const useSyncMutation = (type: 'projects' | 'issues' | 'worklogs' | 'comments' | 'full') => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input?: SyncInput) => {
-      const body = input?.body;
-      const signal = input?.signal;
-      switch (type) {
-        case 'issues': return syncIssues(body, signal);
-        case 'full': return syncFull(body, signal);
-        case 'projects': return syncProjects(signal);
-        case 'worklogs': return syncWorklogs(signal);
-        case 'comments': return syncComments(signal);
-      }
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['sync', 'status'] }),
-  });
-};
-
-export const useRefreshIssuesByKeys = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ jiraKeys, signal }: { jiraKeys: string[]; signal?: AbortSignal }) =>
-      refreshIssuesByKeys(jiraKeys, signal),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['issues', 'tree'] });
-      qc.invalidateQueries({ queryKey: ['sync', 'status'] });
-    },
-  });
-};
-
-export const useSyncTeams = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ teams, signal }: { teams: string[]; signal?: AbortSignal }) =>
-      syncTeams(teams, signal),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['issues', 'tree'] });
-      qc.invalidateQueries({ queryKey: ['sync', 'status'] });
-    },
-  });
-};
 
 type ReloadInput = {
   req: WorklogReloadRequest;
@@ -177,14 +123,6 @@ export const useJiraIssueTypes = () =>
     queryFn: getJiraIssueTypes,
     retry: false,
     staleTime: 300_000,
-  });
-
-export const useJiraEpics = (projectKey: string, search?: string) =>
-  useQuery({
-    queryKey: ['jira', 'epics', projectKey, search],
-    queryFn: () => getJiraEpics(projectKey, search),
-    enabled: !!projectKey,
-    retry: false,
   });
 
 // Batch scope

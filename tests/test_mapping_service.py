@@ -407,3 +407,36 @@ def test_excluded_issue_not_flagged(db_session, project):
     child.parent_id = b.id; db_session.flush()
     svc.recalculate_issues()
     assert child.parent_changed is False
+
+
+def _archived_issue_with_card(db_session, project, key="PRJ-ARC"):
+    issue = Issue(
+        jira_issue_id=f"j-{key}", key=key, summary="s", issue_type="Epic", status="Won't Do",
+        project_id=project.id, assigned_category="archive", category="archive",
+    )
+    db_session.add(issue)
+    db_session.flush()
+    card = BacklogItem(issue_id=issue.id, project_id=project.id, title="s")
+    db_session.add(card)
+    db_session.flush()
+    return issue, card
+
+
+def test_archived_without_category_change_closes_open_card(db_session, project):
+    """Отмена в Jira: категория уже «архив», но открытая карточка закрывается."""
+    issue, card = _archived_issue_with_card(db_session, project)
+    MappingService(db_session).recalculate_for_issues([issue.id])
+    assert card.archived_at is not None
+
+
+def test_archived_issue_in_approved_scenario_keeps_card(db_session, project):
+    from app.models import PlanningScenario, ScenarioAllocation
+
+    issue, card = _archived_issue_with_card(db_session, project, key="PRJ-APR")
+    sc = PlanningScenario(name="Утверждённый", year=2026, quarter="Q4", status="approved")
+    db_session.add(sc)
+    db_session.flush()
+    db_session.add(ScenarioAllocation(scenario_id=sc.id, backlog_item_id=card.id, included_flag=True))
+    db_session.flush()
+    MappingService(db_session).recalculate_for_issues([issue.id])
+    assert card.archived_at is None

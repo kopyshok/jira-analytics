@@ -36,16 +36,6 @@ def test_list_runs_returns_recent_first(client, db_session):
     assert body[1]["id"] == older.id
 
 
-def test_get_run_returns_stages(client, db_session):
-    repo = SyncRunRepository(db_session)
-    run = repo.create(mode="normal", trigger="manual")
-    repo.finalize(run.id, status="ok", stages=[{"stage": "issues", "status": "ok"}])
-
-    resp = client.get(f"/api/v1/sync/runs/{run.id}")
-    assert resp.status_code == 200
-    assert resp.json()["stages_json"] == [{"stage": "issues", "status": "ok"}]
-
-
 def test_get_run_404_for_unknown(client, db_session):
     # Prime db_session connection so TestClient thread reuses it
     from app.models.sync_run import SyncRun

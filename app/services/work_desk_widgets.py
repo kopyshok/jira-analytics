@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.models.work_desk import WorkDesk
+from app.services.project_stages import EPICS, team_priorities
 from app.services.stage_rules import project_only
 from app.services.plan_common import (
     DISPLAY_ROLES as _DISPLAY_ROLES,
@@ -353,6 +354,11 @@ def _adapter_my_tasks(db: Session, desk: WorkDesk, year: int, quarter: int) -> d
         _assignment_projects(db, plan.id, desk.employee_id, q_start, q_end)
     )
     issue_ids = [p.get("issue_id") for p in projects if p.get("issue_id")]
+    # Приоритет проекта — команды на квартал (как в «Целевых задачах»); у самостоятельных задач остаётся прежний.
+    ranks = team_priorities(db, issue_ids, plan.team, (year, quarter))
+    for p in projects:
+        if p.get("issue_id") in ranks:
+            p["priority"] = ranks[p["issue_id"]]
 
     # Члены команды стола (+ QA как общий ресурс) — их часы идут в план/факт,
     # часы остальных авторов уходят в «прочее» (внешняя помощь, информационно).
@@ -1102,8 +1108,9 @@ def _remaining_workdays_month(db: Session, today: date) -> int:
 def _projects_in_progress(db: Session, desk: WorkDesk, year: int, quarter: int) -> int:
     """Проекты сотрудника в работе на свежем плане квартала.
 
-    Считаем уникальные задачи назначений сотрудника, чья связанная Issue
-    не завершена (status_category != 'done'). Без плана / без задач → 0.
+    Считаем уникальные проекты назначений сотрудника (этапы сворачиваются
+    в инициативу), чья связанная Issue не завершена (status_category != 'done').
+    Без плана / без задач → 0.
     """
     from app.models import ResourcePlanAssignment
 
@@ -1128,7 +1135,9 @@ def _projects_in_progress(db: Session, desk: WorkDesk, year: int, quarter: int) 
         if issue is None:
             continue
         if (getattr(issue, "status_category", None) or "").lower() != "done":
-            in_progress.add(issue.id)
+            # Этапы одного проекта — один проект: считаем по инициативе.
+            is_stage = issue.issue_type in EPICS and issue.parent_id
+            in_progress.add(issue.parent_id if is_stage else issue.id)
     return len(in_progress)
 
 

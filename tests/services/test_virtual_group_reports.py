@@ -134,7 +134,8 @@ def test_legacy_plan_has_one_owner_but_other_groups_keep_actual_hours(db_session
     whole = svc.get_dashboard_projects(2026, 4, teams=["A"])
     parts = [svc.get_dashboard_projects(2026, 4, teams=["A"], subgroups=[gid])
              for gid in [x, y, sf.NO_SUBGROUP_TOKEN]]
-    assert sum(r.total_plan_hours for r in parts) == whole.total_plan_hours == 24
+    # У P-1 утверждено 16 ч, хотя в карточке сейчас 8: план берём из утверждённой версии.
+    assert sum(r.total_plan_hours for r in parts) == whole.total_plan_hours == 32
     assert sum(r.total_fact_hours for r in parts) == whole.total_fact_hours == 4
     assert [(p.plan_hours, p.fact_hours) for p in parts[1].projects if p.issue_key == "P-1"] == [(0, 2)]
 

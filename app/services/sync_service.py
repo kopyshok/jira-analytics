@@ -43,6 +43,7 @@ from app.models import (
 from app.models.app_setting import AppSetting
 from app.services.jira_migration.state import CLOUD_PREFIX, ensure_sync_allowed
 from app.services.backlog_service import is_cancel_like, switch_off_if_became_service_epic
+from app.services.mapping_service import close_open_card_of_archived
 from app.services.plan_sources import (
     PLAN_HOURS_SETTING_KEYS,
     ROLE_SETTING_KEYS,
@@ -319,15 +320,18 @@ def _parse_jira_datetime(raw: Optional[str]) -> Optional[datetime]:
 PAUSED_STATUSES = ("Приостановлено", "Hold")
 
 
-def _auto_archive_cancelled(issue: Issue) -> None:
+def _auto_archive_cancelled(issue: Issue) -> bool:
     """Отменённая задача без явной категории сразу уходит в архив — PM не
     разбирает её вручную. Категорию, назначенную PM, не трогаем. Статусы
-    отмены — общий список бэклога (там и «Won't Do» новой Jira)."""
+    отмены — общий список бэклога (там и «Won't Do» новой Jira).
+    Возвращает True, если задача только что отправлена в архив."""
     if is_cancel_like(issue) and issue.assigned_category is None:
         issue.assigned_category = "archive"
         issue.category = "archive"
         issue.include_in_analysis = False
         issue.category_verified = True
+        return True
+    return False
 
 
 def paused_days_from_changes(
@@ -543,7 +547,7 @@ def _author_as_user(author: JiraUserSchema) -> JiraUserSchema:
     """Автор ворклога/комментария как пользователь Jira для upsert сотрудника.
 
     Активным считаем всегда, как и раньше: признак активности сотрудника
-    пересчитывается отдельно (``/employees/recalc-active``). Аватар переносим,
+    пересчитывается отдельно. Аватар переносим,
     чтобы проход по ворклогам не стирал его у сотрудника.
     """
     return JiraUserSchema(
@@ -1152,10 +1156,6 @@ class SyncService:
         """Get local project by Jira project ID."""
         return self.project_repo.get_by_field("jira_project_id", jira_project_id)
     
-    def _get_issue_by_jira_id(self, jira_issue_id: str) -> Optional[Issue]:
-        """Get local issue by Jira issue ID."""
-        return self.issue_repo.get_by_field("jira_issue_id", jira_issue_id)
-    
     def _switch_off_new_service_epic(
         self,
         issue_id: str,
@@ -1174,6 +1174,44 @@ class SyncService:
             (_key(before[0]), before[1] or "", before[2]),
             (_key(after[0]), after[1] or "", after[2]),
         )
+
+    #: Родитель каждой задачи (id → parent_id) — чтобы за один проход без запросов
+    #: на каждую задачу отсечь родителя, который замкнёт кольцо. Читается лениво.
+    _parent_links: Optional[dict[str, Optional[str]]] = None
+
+    def _ring_safe_parent(self, issue_id: str, parent_id: Optional[str]) -> Optional[str]:
+        """Родитель, который не замыкает кольцо; иначе None и предупреждение.
+
+        Кольцо (A → B → C → A) у дерева не имеет верха, и обход по родителям
+        на нём не заканчивается. Jira такие связи иногда присылает, а собирается
+        оно порой в конце пачки — поэтому проверка идёт по уже записанным в этом
+        проходе связям, а не по состоянию базы на старте.
+        """
+        if parent_id is None:
+            return None
+        if self._parent_links is None:
+            self.db.flush()
+            self._parent_links = dict(self.db.query(Issue.id, Issue.parent_id).all())
+        seen: set[str] = set()
+        cur: Optional[str] = parent_id
+        while cur is not None and cur not in seen:
+            if cur == issue_id:
+                keys = dict(
+                    self.db.query(Issue.id, Issue.key)
+                    .filter(Issue.id.in_([issue_id, parent_id])).all()
+                )
+                logger.warning(
+                    "Родитель %s замкнул бы кольцо у задачи %s — задача оставлена без родителя",
+                    keys.get(parent_id), keys.get(issue_id),
+                )
+                return None
+            seen.add(cur)
+            cur = self._parent_links.get(cur)
+        return parent_id
+
+    def _remember_parent(self, issue: Issue) -> None:
+        if self._parent_links is not None:
+            self._parent_links[issue.id] = issue.parent_id
 
     def _upsert_issue(
         self,
@@ -1345,12 +1383,14 @@ class SyncService:
         before: Optional[tuple[Optional[str], Optional[str], bool]] = None
         if existing is not None:
             before = (existing.project_id, existing.issue_type, existing.parent_id is not None)
+            data["parent_id"] = self._ring_safe_parent(existing.id, parent_id)
             issue, created = self.issue_repo.update(existing, data), False
         else:
             # Новая задача с неполной историей: сохранённого значения нет —
             # дата создания, а не пусто.
             data.setdefault("status_changed_at", data["jira_created_at"])
             issue, created = self.issue_repo.create(data), True
+        self._remember_parent(issue)
         _record_plan_changes(
             self.db, issue, _apply_plan_sources(issue, extra, planned_ids)
         )
@@ -1376,7 +1416,9 @@ class SyncService:
             self.db.flush()
             for epic in self.db.query(Issue).filter(Issue.parent_id==issue.id, Issue.issue_type.in_(EPICS)):
                 on_import(self.db, epic, epic.team)
-        _auto_archive_cancelled(issue)
+        if _auto_archive_cancelled(issue):
+            # Категория уже «архив», так что пересчёт категорий карточку не закроет.
+            close_open_card_of_archived(self.db, issue)
         return issue, created
     
     async def sync_issues(
@@ -1613,7 +1655,11 @@ class SyncService:
                     continue
                 child = self.issue_repo.get(child_id)
                 if child and child.parent_id != parent_id:
+                    parent_id = self._ring_safe_parent(child.id, parent_id)
+                    if parent_id is None:
+                        continue
                     child.parent_id = parent_id
+                    self._remember_parent(child)
                     from app.services.stage_rules import on_import
                     on_import(self.db, child, child.team)
                     resolved += 1
@@ -1857,165 +1903,6 @@ class SyncService:
         logger.info(f"Refresh complete: {matched} of {total} updated")
         return matched, total
 
-    async def sync_team_issues(self, teams: List[str]) -> dict:
-        """Подтянуть новые/изменённые задачи выбранных команд за день.
-
-        Для каждой команды строим JQL вида
-        ``project in (scope) AND (cf[X]="team" OR cf[Y]="team")
-        AND updated >= "<team-cursor>"`` и идём по страницам Jira.
-        Курсор хранится в ``sync_state(entity_name="issues", scope=<team>)``
-        и обновляется только на успех. Новые задачи создаются, изменённые —
-        апдейтятся через штатный ``_upsert_issue``.
-
-        Returns dict ``{team_name: {"matched": N, "created": M, "since": iso|null}}``.
-        """
-        if not teams:
-            return {}
-
-        await self._ensure_auto_field_ids()
-        await self._ensure_status_categories()
-        product_field_id = self._get_setting("jira_team_field_id")
-        participating_field_id = self._get_setting("jira_participating_teams_field_id")
-        goals_field_id = self._get_setting("jira_goals_field_id")
-        goal_field_id = self._get_setting("jira_goal_field_id")
-        behavior_field_id = self._get_setting("jira_current_behavior_field_id")
-        extra_fields = [
-            fid for fid in (
-                product_field_id, participating_field_id, goals_field_id,
-                goal_field_id, behavior_field_id,
-            ) if fid
-        ]
-        for fid in self._configured_planned_field_ids():
-            if fid not in extra_fields:
-                extra_fields.append(fid)
-        planned_field_ids = self._resolve_planned_field_ids()
-
-        # Dedupe field ids when product/participating point to the same column
-        # (common in this tenant — both = customfield_11526).
-        team_field_ids: list[str] = []
-        for fid in (product_field_id, participating_field_id):
-            if fid and fid not in team_field_ids:
-                team_field_ids.append(fid)
-        if not team_field_ids:
-            raise ValueError(
-                "Не настроены поля команды в AppSetting "
-                "('jira_team_field_id' / 'jira_participating_teams_field_id')"
-            )
-
-        scope_keys = self._get_scope_project_keys()
-        if not scope_keys:
-            raise ValueError("Scope проектов пуст — нечего синхронизировать")
-
-        base_fields = [
-            "summary", "description", "issuetype", "status",
-            "priority", "project", "parent", "creator", "reporter",
-            "assignee", "created", "updated",
-            "duedate", "resolution", "resolutiondate",
-        ]
-        request_fields = base_fields + list(extra_fields)
-
-        projects_jql = ", ".join(jql_quote(k) for k in scope_keys)
-
-        report: dict = {}
-        for team in teams:
-            await self._check_cancelled()
-            state = self._get_sync_state("issues", scope=team)
-            since = state.last_success_at if state else None
-            run_start = datetime.utcnow()
-
-            cf_clauses = [self._team_jql_clause(fid, team) for fid in team_field_ids]
-            team_clause = cf_clauses[0] if len(cf_clauses) == 1 else "(" + " OR ".join(cf_clauses) + ")"
-            jql = f"project in ({projects_jql}) AND {team_clause}"
-            if since:
-                jql += f' AND updated >= "{since.strftime("%Y-%m-%d %H:%M")}"'
-            jql += " ORDER BY key ASC"
-
-            logger.info(f"Team sync [{team}]: JQL={jql!r}")
-            matched = 0
-            created = 0
-            try:
-                async for jira_issue in self.jira.iter_issues(
-                    jql=jql,
-                    max_results=100,
-                    fields=request_fields,
-                    expand="changelog",
-                ):
-                    await self._check_cancelled()
-                    project = self._get_project_by_jira_id(jira_issue.fields.project.id)
-                    if not project:
-                        continue
-
-                    parent_id = None
-                    parent_key = _parent_key_of(jira_issue.fields, planned_field_ids)
-                    if parent_key:
-                        parent = self.issue_repo.get_by_field("key", parent_key)
-                        if parent:
-                            parent_id = parent.id
-
-                    if jira_issue.fields.creator:
-                        self._ensure_employee(jira_issue.fields.creator)
-
-                    extra_kwargs: dict[str, Any] = {}
-                    extra = jira_issue.fields._extra
-                    if product_field_id:
-                        prod = _extract_team_values(extra, product_field_id)
-                        extra_kwargs["team"] = prod[0] if prod else None
-                    if participating_field_id:
-                        extra_kwargs["participating_teams"] = _extract_team_values(
-                            extra, participating_field_id
-                        )
-                    if goals_field_id:
-                        goals_list = _extract_team_values(extra, goals_field_id)
-                        extra_kwargs["goals"] = ", ".join(goals_list) if goals_list else ""
-                    if goal_field_id:
-                        extra_kwargs["goal_text"] = _extract_text_field(extra, goal_field_id)
-                    if behavior_field_id:
-                        extra_kwargs["current_behavior"] = _extract_text_field(extra, behavior_field_id)
-
-                    await self._complete_changelog(jira_issue)
-                    _, was_created = self._upsert_issue(
-                        jira_issue, project.id, parent_id,
-                        planned_field_ids=planned_field_ids,
-                        **extra_kwargs,
-                    )
-                    matched += 1
-                    if was_created:
-                        created += 1
-
-                    if matched % 50 == 0:
-                        self.db.commit()
-                # Successful run — move cursor forward. Buffer by 1 minute to
-                # cover any issue whose `updated` lands in the same minute as
-                # run_start (Jira JQL compares at minute granularity).
-                buffered = run_start.replace(second=0, microsecond=0)
-                # subtract 60s
-                from datetime import timedelta
-                cursor = buffered - timedelta(minutes=1)
-                self._update_sync_state(
-                    "issues", cursor, scope=team, error=None,
-                )
-                self.db.commit()
-                report[team] = {
-                    "matched": matched,
-                    "created": created,
-                    "since": since.isoformat() if since else None,
-                }
-            except Exception as exc:  # keep running for other teams
-                logger.exception(f"Team sync [{team}] failed")
-                self.db.rollback()
-                # Record the error on the team's cursor row (don't move it).
-                prev_since = state.last_success_at if state else None
-                self._update_sync_state(
-                    "issues",
-                    prev_since or datetime.utcfromtimestamp(0),
-                    scope=team,
-                    error=str(exc)[:2000],
-                )
-                self.db.commit()
-                report[team] = {"matched": matched, "created": created, "error": str(exc)}
-
-        return report
-
     @staticmethod
     def _team_jql_clause(field_id: str, team_value: str) -> str:
         """Build a JQL equality clause for a Jira custom team field.
@@ -2030,10 +1917,6 @@ class SyncService:
         return f'"{field_id}" = {jql_quote(team_value)}'
 
     # === Worklog sync ===
-    
-    def _get_employee_by_jira_id(self, jira_account_id: str) -> Optional[Employee]:
-        """Get local employee by Jira account ID."""
-        return self.employee_repo.get_by_field("jira_account_id", jira_account_id)
     
     def _upsert_worklog(
         self,

@@ -520,3 +520,23 @@ def test_sync_does_not_create_for_cancel_like_status(db_session, proj):
 
     assert result is None
     assert db_session.query(BacklogItem).filter_by(issue_id=issue.id).count() == 0
+
+
+def test_manual_archive_survives_sync_for_any_type(db_session, proj):
+    """Ручной архив не снимается синхронизацией; при возврате категории — снимается."""
+    from app.services.backlog_service import BacklogService
+
+    issue = _make_issue(db_session, proj, "ITL-MAN", "initiatives_rfa")
+    svc = BacklogService(db_session)
+    item = svc.sync_from_issue(issue)
+    item.archived_at = datetime.utcnow()
+    item.archived_manually = True
+    db_session.commit()
+
+    svc.sync_from_issue(issue)
+    db_session.commit()
+    assert item.archived_at is not None
+
+    svc.sync_from_issue(issue, restore_project=True)
+    db_session.commit()
+    assert item.archived_at is None and item.archived_manually is False

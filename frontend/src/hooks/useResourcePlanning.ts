@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   computeResourcePlan, createResourcePlan, createScheduledBlock,
-  deleteResourcePlan, deleteScheduledBlock, getGanttProjection,
+  deleteScheduledBlock, getGanttProjection,
   getResourcePlans, getScheduledBlocks, updateScheduledBlock,
   patchAssignment, type AssignmentPatch,
   patchConflict, type ConflictOut,
@@ -10,7 +10,7 @@ import {
   getAssignmentCandidates, type AssignmentCandidateGroup, type AssignmentOut,
   forkPlan, getPlanDiff,
   getPlanQuality,
-  createDependency, patchDependency, deleteDependency,
+  createDependency, deleteDependency,
   type DependencyOut,
   bulkClearAssignments, type BulkClearMode,
   putWorkTypeOverride, type WorkTypeOverrideInput,
@@ -73,14 +73,6 @@ export const useCreateResourcePlan = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: createResourcePlan,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['resource-plans'] }),
-  });
-};
-
-export const useDeleteResourcePlan = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: deleteResourcePlan,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['resource-plans'] }),
   });
 };
@@ -286,22 +278,6 @@ export function useCreateDependency() {
       dep_type: depType,
       lag_days: lagDays,
     }),
-    onSuccess: (_, { planId }) => {
-      qc.invalidateQueries({ queryKey: ['gantt', planId] });
-    },
-  });
-}
-
-export function usePatchDependency() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      planId, depId, data,
-    }: {
-      planId: string;
-      depId: string;
-      data: { dep_type?: DependencyOut['dep_type']; lag_days?: number };
-    }) => patchDependency(planId, depId, data),
     onSuccess: (_, { planId }) => {
       qc.invalidateQueries({ queryKey: ['gantt', planId] });
     },

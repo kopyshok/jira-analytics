@@ -272,3 +272,10 @@ it('показывает ответственных на утверждённо�
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/delivery', { customer: 'Новый заказчик' }));
   expect(api.patch).toHaveBeenCalledTimes(1);
 });
+
+it('у строки из Jira нет кнопки удаления, остаётся архив', async () => {
+  await screen.findByText('I-1');
+  const row = document.querySelector('tr[data-row-key="plain"]')!;
+  expect(row.querySelector('.anticon-inbox')).not.toBeNull();
+  expect(row.querySelector('.anticon-delete')).toBeNull();
+});

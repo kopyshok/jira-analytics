@@ -14,7 +14,7 @@ from app.core.loop_guard import db_on_loop_allowed
 from app.models import Employee, Issue, TeamDeskDailyRate, User
 from app.schemas.team_desk import DailyRateRequest, DeskSettings, MarkRequest
 from app.services.team_desk.config import DeskConfig, load_config, save_config
-from app.services.team_desk.flags import FLAG_LABELS, FLAG_ORDER, FLAG_THRESHOLDS
+from app.services.team_desk.flags import FLAG_ORDER
 from app.services.team_desk.marks import mark_reviewed, unmark
 from app.services.team_desk.query import build_overview
 from app.services.team_desk.workload import queue_for_developers
@@ -69,19 +69,6 @@ def put_settings(
         ),
     )
     return load_config(db).to_dict()
-
-
-@router.get("/flags")
-def get_flag_dictionary(_: User = Depends(get_current_user)):
-    """Справочник признаков — подписи и порог, который обслуживает признак."""
-    return [
-        {
-            "code": code,
-            "label": FLAG_LABELS[code],
-            "threshold": FLAG_THRESHOLDS.get(code),
-        }
-        for code in FLAG_ORDER
-    ]
 
 
 @router.get("/overview")

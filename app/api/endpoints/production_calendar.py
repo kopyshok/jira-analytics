@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.auth_deps import require_admin
 from app.database import get_db
 from app.services.production_calendar_service import ProductionCalendarService
 
@@ -45,7 +46,7 @@ def list_year(year: int = Query(...), db: Session = Depends(get_db)):
     return [CalendarDayResponse.model_validate(r) for r in rows]
 
 
-@router.put("", response_model=CalendarDayResponse)
+@router.put("", response_model=CalendarDayResponse, dependencies=[Depends(require_admin)])
 def upsert_manual(
     req: CalendarDayUpsertRequest, db: Session = Depends(get_db)
 ):
@@ -56,7 +57,7 @@ def upsert_manual(
     return CalendarDayResponse.model_validate(row)
 
 
-@router.delete("/{d}")
+@router.delete("/{d}", dependencies=[Depends(require_admin)])
 def delete_manual(d: date, db: Session = Depends(get_db)):
     svc = ProductionCalendarService(db)
     ok = svc.delete_manual(d)
@@ -68,7 +69,7 @@ def delete_manual(d: date, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-@router.post("/sync", response_model=CalendarSyncResponse)
+@router.post("/sync", response_model=CalendarSyncResponse, dependencies=[Depends(require_admin)])
 async def sync_year(
     year: int = Query(...),
     overwrite_manual: bool = Query(False),

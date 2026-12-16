@@ -10,7 +10,6 @@ from sqlalchemy import select
 
 from app.api.endpoints.categories import CategoryCreate
 from app.api.endpoints.issue_config import BatchCategoryRequest, SetCategoryRequest, VerifyRequest
-from app.api.endpoints.scope import CategoryOverrideCreate, ScopeRootCreate
 from app.models import Category, CategoryMapping, CategoryOverride, Issue, MandatoryWorkType, Project, ScopeRoot
 from app.services.category_resolver import CategoryResolver
 
@@ -104,8 +103,6 @@ def test_merge_failure_rolls_back_category_changes(db_session):
     (SetCategoryRequest, dict(category_code=OLD)),
     (BatchCategoryRequest, dict(category_code=OLD, issue_ids=["i"])),
     (VerifyRequest, dict(category_code=OLD, has_category_code=True)),
-    (ScopeRootCreate, dict(category_code=OLD, jira_issue_key="T-1")),
-    (CategoryOverrideCreate, dict(category_code=OLD, jira_issue_key="T-1")),
 ])
 def test_stale_client_cannot_restore_old_code(model, values):
     with pytest.raises(ValidationError, match="Проекты"):

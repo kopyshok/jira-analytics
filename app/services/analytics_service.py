@@ -117,14 +117,6 @@ class AnalyticsService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _apply_date_filter(self, query, start: Optional[datetime], end: Optional[datetime]):
-        """Применить фильтр по периоду к запросу Worklog."""
-        if start:
-            query = query.filter(Worklog.started_at >= start)
-        if end:
-            query = query.filter(Worklog.started_at <= end)
-        return query
-
     def _apply_team_filter(
         self,
         query,
@@ -252,6 +244,7 @@ class AnalyticsService:
             return empty_response
 
         from app.services.allocation_estimates import effective_estimate_hours
+        from app.services.project_quarters import plan_view
 
         alloc_objs = (
             self.db.query(ScenarioAllocation)
@@ -270,11 +263,11 @@ class AnalyticsService:
         results = dashboard_results(
             self.db, [a for a in alloc_objs if a.id in selected], scenario_teams, year, quarter,
         )
-        # Несколько планов на один проект по-прежнему объединяем по максимуму.
+        # Один проект могут утвердить несколько команд, у каждой свои часы: складываем.
         # Под чужой инициативой тоже могут быть фактические работы группы.
         issues_by_id: dict[str, Issue] = {}
         plan_by_issue: dict[str, float] = {}
-        for a in alloc_objs:
+        for a in plan_view(self.db, alloc_objs):
             bi = a.backlog_item
             if bi is None or bi.issue is None:
                 continue
@@ -283,8 +276,8 @@ class AnalyticsService:
             if full or total or bi.issue_id in results:
                 issues_by_id[bi.issue.id] = bi.issue
                 if a.id in selected:
-                    plan_by_issue[bi.issue.id] = max(
-                        plan_by_issue.get(bi.issue.id, 0.0), full if total is None else total,
+                    plan_by_issue[bi.issue.id] = plan_by_issue.get(bi.issue.id, 0.0) + (
+                        full if total is None else total
                     )
 
         if not issues_by_id:
@@ -357,7 +350,7 @@ class AnalyticsService:
             chain: list[str] = []
             cur = nid
             root: str | None = None
-            while cur in node_parent:
+            while cur in node_parent and cur not in chain:
                 chain.append(cur)
                 parent = node_parent[cur]
                 if parent in issues_by_id:

@@ -10,9 +10,9 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.models import Issue, Worklog, CategoryMapping
+from app.models import BacklogItem, Issue, Worklog, CategoryMapping
 from app.repositories.base import BaseRepository
-from app.services.backlog_service import BacklogService, TRACKED_CATEGORIES
+from app.services.backlog_service import BacklogService, TRACKED_CATEGORIES, approved_included_backlog_ids
 from app.services.category_resolver import CategoryResolver
 from app.services.subgroup_resolver import SubgroupResolver
 
@@ -23,6 +23,31 @@ logger = logging.getLogger("jira_analytics.mapping")
 # подстановок на запрос; берём с запасом, чтобы условие с запасом влезало
 # вместе с остальными параметрами.
 _IN_CHUNK = 5000
+
+_ARCHIVE_CODES = ("archive", "archive_target")
+
+
+def _closable_card_issue_ids(db: Session) -> set[str]:
+    """Задачи с открытой карточкой планирования, которую можно закрыть.
+
+    Карточки, входящие в утверждённые сценарии, не трогаем: состав
+    утверждённого плана зафиксирован.
+    """
+    approved = approved_included_backlog_ids(db)
+    return {
+        issue_id
+        for issue_id, card_id in db.query(BacklogItem.issue_id, BacklogItem.id)
+        .filter(BacklogItem.archived_at.is_(None), BacklogItem.issue_id.isnot(None))
+        .all()
+        if card_id not in approved
+    }
+
+
+def close_open_card_of_archived(db: Session, issue: Issue) -> None:
+    """Задача ушла в архив (например, отменена в Jira) — закрыть её карточку
+    тем же путём, что и ручное архивирование."""
+    if issue.id in _closable_card_issue_ids(db):
+        BacklogService(db).sync_from_issue(issue)
 
 
 class MappingStats:
@@ -137,6 +162,7 @@ class MappingService:
         }
         count = 0
         backlog = BacklogService(self.db)
+        closable = _closable_card_issue_ids(self.db)
 
         for issue in issues:
             resolution = self.resolver.resolve_for_issue(issue)
@@ -161,7 +187,12 @@ class MappingService:
             #    (часы, involvement, длительности, приоритет) доезжали до
             #    реестра инициатив при каждом синке, а не только при первом
             #    попадании в категорию.
-            if category_changed or resolution.category_code in TRACKED_CATEGORIES:
+            # Архив без смены категории (отмена в Jira) — карточку закрываем тоже.
+            if (
+                category_changed
+                or resolution.category_code in TRACKED_CATEGORIES
+                or (resolution.category_code in _ARCHIVE_CODES and issue.id in closable)
+            ):
                 backlog.sync_from_issue(issue, restore_project=category_changed)
 
             # Детект значимого переезда к другому родителю (смена категории
@@ -251,6 +282,7 @@ class MappingService:
             issues.extend(self.db.query(Issue).filter(Issue.id.in_(chunk)).all())
         affected = 0
         backlog = BacklogService(self.db)
+        closable = _closable_card_issue_ids(self.db)
         for issue in issues:
             resolution = self.resolver.resolve_for_issue(issue)
             category_changed = issue.category != resolution.category_code
@@ -260,7 +292,11 @@ class MappingService:
             # Тот же расширенный триггер sync_from_issue, что и в
             # recalculate_issues: при смене категории И для уже включённых
             # в реестр TRACKED-задач — чтобы Jira-поля доезжали до реестра.
-            if category_changed or resolution.category_code in TRACKED_CATEGORIES:
+            if (
+                category_changed
+                or resolution.category_code in TRACKED_CATEGORIES
+                or (resolution.category_code in _ARCHIVE_CODES and issue.id in closable)
+            ):
                 backlog.sync_from_issue(issue, restore_project=category_changed)
             self._upsert_mapping(
                 entity_type="issue",

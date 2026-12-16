@@ -961,13 +961,15 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                 >
                   Экспорт
                 </Button>
-                <Popconfirm
-                  title="Удалить сценарий?"
-                  description="Вместе с раскладками. Отменить нельзя."
-                  onConfirm={handleDelete}
-                >
-                  <Button danger size="small" icon={<DeleteOutlined />} />
-                </Popconfirm>
+                {isDraft && (
+                  <Popconfirm
+                    title="Удалить сценарий?"
+                    description="Вместе с раскладками. Отменить нельзя."
+                    onConfirm={handleDelete}
+                  >
+                    <Button danger size="small" icon={<DeleteOutlined />} />
+                  </Popconfirm>
+                )}
               </Space>
             </div>
             {isApproved && scenarioId && (

@@ -150,7 +150,7 @@ def test_plan_fact_by_role_uses_scenario_estimates(db_session):
     )
     db_session.add(bi)
     scen = PlanningScenario(
-        id="s1", name="Q2 plan", year=2026, quarter="Q2", status="approved",
+        id="s1", name="Q2 plan", year=2026, quarter="Q2", status="approved", team="T1",
     )
     db_session.add(scen)
     db_session.flush()
@@ -221,7 +221,7 @@ def test_consultant_hours_not_in_ope(db_session):
     )
     db_session.add(bi)
     scen = PlanningScenario(
-        id="s1", name="Q2", year=2026, quarter="Q2", status="approved",
+        id="s1", name="Q2", year=2026, quarter="Q2", status="approved", team="T1",
     )
     db_session.add(scen)
     db_session.flush()
@@ -259,7 +259,7 @@ def test_scenario_plan_fact_only_counts_scenario_issues(db_session):
     )
     db_session.add(bi)
     scen = PlanningScenario(
-        id="s1", name="Q2 plan", year=2026, quarter="Q2", status="approved",
+        id="s1", name="Q2 plan", year=2026, quarter="Q2", status="approved", team="T1",
     )
     db_session.add(scen)
     db_session.flush()
@@ -315,7 +315,7 @@ def test_ope_row_folded_into_roles_from_cutoff(db_session):
     )
     db_session.add(bi)
     scen = PlanningScenario(
-        id="s9", name="Q2 plan", year=2026, quarter="Q2", status="approved",
+        id="s9", name="Q2 plan", year=2026, quarter="Q2", status="approved", team="T1",
     )
     db_session.add(scen)
     db_session.flush()

@@ -86,3 +86,27 @@ def test_auto_colors_do_not_repeat_until_palette_exhausted(client):
         assert resp.status_code == 201
         seen.append(resp.json()["color"])
     assert sorted(seen) == sorted(_AUTO_COLOR_PALETTE)
+
+
+def test_delete_category_protected_or_in_use(db):
+    from app.models import Issue, Project
+
+    db.add_all([Category(code="initiatives_rfa", label="П", color="#111111"),
+                Category(code="custom", label="К", color="#222222"),
+                Category(code="free", label="С", color="#333333"),
+                Project(id="p1", key="P", jira_project_id="jp1", name="P")])
+    db.flush()
+    db.add(Issue(id="i1", key="P-1", jira_issue_id="j1", summary="s", issue_type="Task",
+                 status="Open", project_id="p1", category="custom"))
+    db.commit()
+    ids = {c.code: c.id for c in db.query(Category)}
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        client = TestClient(app)
+        r = client.delete(f"/api/v1/categories/{ids['initiatives_rfa']}")
+        assert r.status_code == 409
+        r = client.delete(f"/api/v1/categories/{ids['custom']}")
+        assert r.status_code == 409 and "задач 1" in r.json()["detail"]
+        assert client.delete(f"/api/v1/categories/{ids['free']}").status_code == 200
+    finally:
+        app.dependency_overrides.clear()

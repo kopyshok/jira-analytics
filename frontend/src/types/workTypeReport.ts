@@ -130,17 +130,6 @@ export interface WorkTypeReportData {
   is_fallback_narrative: boolean;
 }
 
-// ---- Report request / response ----
-
-export interface WorkTypeReportRequest {
-  work_type_id: string;
-  year: number;
-  quarter: number;
-  month?: number | null;
-  teams?: string[];
-  force_refresh?: boolean;
-}
-
 export interface WorkTypeReportResponse {
   snapshot_id: string;
   work_type_id: string;

@@ -3,7 +3,6 @@ import {
   getTreeRoots,
   getTreeCounts,
   getIssueChildrenByTab,
-  getEpicCandidates,
 } from '../api/issues';
 import type { RootsQuery, TriageTab } from '../utils/categoryTriage';
 
@@ -30,16 +29,6 @@ export function useIssueTreeCounts(params: CountsParams) {
   return useQuery({
     queryKey: ['issues', 'tree', 'counts', params],
     queryFn: ({ signal }) => getTreeCounts(params, signal),
-    enabled: !!(params.teams || params.project_keys),
-    retry: false,
-    staleTime: 30_000,
-  });
-}
-
-export function useEpicCandidates(params: CountsParams) {
-  return useQuery({
-    queryKey: ['issues', 'tree', 'epic-candidates', params],
-    queryFn: ({ signal }) => getEpicCandidates(params, signal),
     enabled: !!(params.teams || params.project_keys),
     retry: false,
     staleTime: 30_000,

@@ -132,13 +132,6 @@ class LayoutCreateRequest(LayoutBase):
     work_type_id: str
 
 
-class LayoutUpdateRequest(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=120)
-    grouping_dims: Optional[list[Literal["theme", "team", "role", "employee", "project", "issue"]]] = None
-    visible_columns: Optional[list[str]] = None
-    is_default: Optional[bool] = None
-
-
 class LayoutOut(LayoutBase):
     model_config = ConfigDict(from_attributes=True)
     id: str

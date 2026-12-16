@@ -257,19 +257,3 @@ def test_diff_capacity_per_emp_month(db: Session):
     assert cap[0]["employee_id"] == "e"
     assert cap[0]["month"] == 4
     assert cap[0]["available_hours"] == {"before": 160.0, "after": 120.0}
-
-
-def test_diff_endpoint(client: TestClient, db: Session, two_revs_with_snapshots):
-    resp = client.get("/api/v1/planning/scenarios/s-1/revisions/r-2/diff")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "allocations" in data
-    assert "team" in data
-    assert "rules" in data
-    # default against = parent_revision_id (r-1)
-    assert any(a["allocation_id"] == "c" for a in data["allocations"]["added"])
-
-
-def test_diff_endpoint_explicit_against(client: TestClient, db: Session, two_revs_with_snapshots):
-    resp = client.get("/api/v1/planning/scenarios/s-1/revisions/r-2/diff?against=r-1")
-    assert resp.status_code == 200

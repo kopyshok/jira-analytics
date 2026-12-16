@@ -217,23 +217,22 @@ def export_rows(db, scenario, allocations):
 
     available = {i.id: i for i in candidates(db, scenario)}
     rows = {a.backlog_item_id: a for a in allocations if a.included_flag or a.backlog_item_id in available}
-    from app.services.project_quarters import approved_items, view_hours
+    from app.services.project_quarters import plan_view, view_hours
     if scenario.status != "draft":
         from app.services.allocation_estimates import has_override
         from app.services.backlog_service import is_initiative_type
         from app.services.team_estimates import ROLES
 
-        frozen = approved_items(db, scenario.id)
-        for bid, alloc in rows.items():
-            if bid in frozen:
-                rows[bid] = view_hours(alloc, frozen[bid][2])
-            elif not alloc.included_flag and not has_override(alloc):
-                # Как на экране, на лист «Не вошло» не переносим оценку
-                # Jira за все кварталы, если своей оценки у проекта нет.
-                issue = alloc.backlog_item.issue
-                if issue and is_initiative_type(issue.issue_type):
-                    rows[bid] = view_hours(alloc, dict.fromkeys(ROLES, 0.0))
-        return list(rows.values())
+        out = []
+        for alloc in plan_view(db, rows.values()):
+            # Как на экране, на лист «Не вошло» не переносим оценку
+            # Jira за все кварталы, если своей оценки у проекта нет.
+            issue = alloc.backlog_item.issue
+            if (not alloc.included_flag and not has_override(alloc)
+                    and issue and is_initiative_type(issue.issue_type)):
+                alloc = view_hours(alloc, dict.fromkeys(ROLES, 0.0))
+            out.append(alloc)
+        return out
 
     estimates = scenario_estimates(db, scenario)
 

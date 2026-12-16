@@ -351,3 +351,31 @@ def test_active_view_hides_children_of_approved_initiative(testclient_db_session
         )
     finally:
         _teardown()
+
+
+def test_project_in_plan_with_several_teams(testclient_db_session):
+    """Фильтр «В плане»: при нескольких командах и без выбора проект считается, если включён хотя бы у одной."""
+    from app.models import BacklogItem, Issue, Project
+    from app.models.project_stage import TeamProjectPlanning
+
+    db = testclient_db_session
+    db.add(Project(id="p-ms", key="MS", jira_project_id="jp-ms", name="MS"))
+    db.add(Issue(id="i-ms", key="MS-1", jira_issue_id="j-ms", summary="Проект", issue_type="Инициатива",
+                 status="Open", project_id="p-ms", category="initiatives_rfa", team="Ал",
+                 participating_teams='["Бе"]'))
+    db.flush()
+    db.add(BacklogItem(id="bi-ms", issue_id="i-ms", title="Проект", included_in_planning=False))
+    db.add_all([TeamProjectPlanning(team="Ал", project_id="i-ms", included=False),
+                TeamProjectPlanning(team="Бе", project_id="i-ms", included=True)])
+    db.commit()
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        client = TestClient(app)
+        for query in ("teams=Ал,Бе", ""):
+            rows = client.get(f"/api/v1/backlog?view=active&{query}").json()
+            row = next(r for r in rows if r["id"] == "bi-ms")
+            assert row["project_included"] is True, query
+        row = next(r for r in client.get("/api/v1/backlog?view=active&teams=Ал").json() if r["id"] == "bi-ms")
+        assert row["project_included"] is False
+    finally:
+        app.dependency_overrides.pop(get_db, None)

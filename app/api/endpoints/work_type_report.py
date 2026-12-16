@@ -23,7 +23,7 @@ from app.schemas.work_type_report import (
     WorkTypeReportRequest, WorkTypeReportResponse,
     CandidateAcceptRequest, CandidateMergeRequest, CandidateIgnoreRequest,
     ManualClassifyRequest,
-    LayoutCreateRequest, LayoutUpdateRequest, LayoutOut,
+    LayoutCreateRequest, LayoutOut,
     AliasAddRequest, ThemeAliasResponse,
 )
 from app.services.work_type_report_service import WorkTypeReportService
@@ -414,42 +414,6 @@ def create_layout(
         is_default=payload.is_default,
     )
     db.add(row)
-    db.commit()
-    db.refresh(row)
-    return _layout_to_out(row)
-
-
-@router.patch("/layouts/{layout_id}", response_model=LayoutOut)
-def update_layout(
-    layout_id: str,
-    payload: LayoutUpdateRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    row = db.get(WorkTypeReportLayout, layout_id)
-    if not row or row.user_id != current_user.id:
-        raise HTTPException(404, "Layout not found")
-    if payload.name is not None:
-        row.name = payload.name
-    if payload.grouping_dims is not None:
-        row.grouping_dims_json = json.dumps(payload.grouping_dims, ensure_ascii=False)
-    if payload.visible_columns is not None:
-        row.visible_columns_json = json.dumps(payload.visible_columns, ensure_ascii=False)
-    if payload.is_default is True:
-        # Clear other defaults
-        db.execute(
-            update(WorkTypeReportLayout)
-            .where(
-                WorkTypeReportLayout.user_id == current_user.id,
-                WorkTypeReportLayout.work_type_id == row.work_type_id,
-                WorkTypeReportLayout.is_default.is_(True),
-                WorkTypeReportLayout.id != row.id,
-            )
-            .values(is_default=False)
-        )
-        row.is_default = True
-    elif payload.is_default is False:
-        row.is_default = False
     db.commit()
     db.refresh(row)
     return _layout_to_out(row)

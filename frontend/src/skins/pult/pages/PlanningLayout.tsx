@@ -255,9 +255,11 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
               >
                 Экспорт
               </Button>
-              <Popconfirm title="Удалить сценарий?" description="Вместе с раскладками. Отменить нельзя." onConfirm={handleDelete}>
-                <Button className="is-key" icon={<DeleteOutlined />} aria-label="Удалить сценарий" />
-              </Popconfirm>
+              {isDraft && (
+                <Popconfirm title="Удалить сценарий?" description="Вместе с раскладками. Отменить нельзя." onConfirm={handleDelete}>
+                  <Button className="is-key" icon={<DeleteOutlined />} aria-label="Удалить сценарий" />
+                </Popconfirm>
+              )}
             </span>
           </>
         }

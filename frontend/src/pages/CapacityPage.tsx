@@ -16,7 +16,6 @@ import AbsenceHeatmap from '../components/capacity/AbsenceHeatmap';
 import RolesTab from '../components/capacity/RolesTab';
 import WorkDesksTab from '../components/capacity/WorkDesksTab';
 import EmployeeDrawer from '../components/capacity/EmployeeDrawer';
-import { useGenericSetting, useSaveGenericSetting } from '../hooks/useSettings';
 import { useGlobalTeamFilter } from '../hooks/useGlobalTeamFilter';
 import { useGlobalPeriod } from '../hooks/useGlobalPeriod';
 import { formatHours } from '../utils/format';
@@ -28,10 +27,14 @@ dayjs.extend(minMax);
 
 const { Text } = Typography;
 
+const VIEW_PREFIX = 'capacity-view-';
+const readView = (key: string) => localStorage.getItem(VIEW_PREFIX + key) ?? '';
+const persist = (key: string, value: string) => localStorage.setItem(VIEW_PREFIX + key, value);
+
 function TeamTab({ year, quarter }: { year: string; quarter: string }) {
   const { notification } = App.useApp();
   const { queryParams, selectedTeams } = useGlobalTeamFilter();
-  const [showInactive, setShowInactive] = useState(false);
+  const [showInactive, setShowInactive] = useState(() => readView('show_inactive') === '1');
   const { data, isLoading } = useTeamCapacity(year, quarter, queryParams.teams, showInactive);
   const { data: teamRegistry = [] } = useTeamRegistry();
   const setEmployeeSubgroup = useSetEmployeeSubgroup();
@@ -71,17 +74,13 @@ function TeamTab({ year, quarter }: { year: string; quarter: string }) {
 
   const teamOptions = (jiraTeams.data ?? []).map(t => ({ value: t, label: t }));
 
-  const storedEmp = useGenericSetting('ui_capacity_team_filter');
-  const storedShowFact = useGenericSetting('ui_capacity_show_fact');
-  const storedShowPct  = useGenericSetting('ui_capacity_show_pct');
-  const storedShowDeparted = useGenericSetting('ui_capacity_show_departed');
-  const saveStored = useSaveGenericSetting();
-  const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
-  const [showFact, setShowFact] = useState(false);
-  const [showDeparted, setShowDeparted] = useState(false);
-  const storedShowInactive = useGenericSetting('ui_capacity_show_inactive');
-  const [showPct,  setShowPct]  = useState(false);
-  const [hydrated, setHydrated] = useState(false);
+  // Вид страницы личный: хранится в браузере, а не в общих настройках (они закрыты для не-админов).
+  const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>(
+    () => readView('team_filter').split(',').filter(Boolean),
+  );
+  const [showFact, setShowFact] = useState(() => readView('show_fact') === '1');
+  const [showDeparted, setShowDeparted] = useState(() => readView('show_departed') === '1');
+  const [showPct,  setShowPct]  = useState(() => readView('show_pct') === '1');
 
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
@@ -113,35 +112,17 @@ function TeamTab({ year, quarter }: { year: string; quarter: string }) {
     });
   };
 
-  useEffect(() => {
-    if (hydrated) return;
-    if (storedEmp.data === undefined
-        || storedShowFact.data === undefined || storedShowPct.data === undefined
-        || storedShowDeparted.data === undefined
-        || storedShowInactive.data === undefined) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setSelectedEmpIds((storedEmp.data?.value || '').split(',').filter(Boolean));
-    setShowFact(storedShowFact.data?.value === '1');
-    setShowPct(storedShowPct.data?.value === '1');
-    setShowDeparted(storedShowDeparted.data?.value === '1');
-    setShowInactive(storedShowInactive.data?.value === '1');
-    setHydrated(true);
-  }, [hydrated, storedEmp.data, storedShowFact.data, storedShowPct.data, storedShowDeparted.data,
-      storedShowInactive.data]);
-
   // Drop removed employees from selection (parity with old code).
   useEffect(() => {
-    if (!hydrated || !employees || selectedEmpIds.length === 0) return;
+    if (!employees || selectedEmpIds.length === 0) return;
     const activeIds = new Set(employees.filter(e => e.is_active).map(e => e.id));
     const filtered = selectedEmpIds.filter(id => activeIds.has(id));
     if (filtered.length !== selectedEmpIds.length) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedEmpIds(filtered);
-      saveStored.mutate({ key: 'ui_capacity_team_filter', value: filtered.join(',') });
+      persist('team_filter', filtered.join(','));
     }
-  }, [hydrated, employees, selectedEmpIds, saveStored]);
-
-  const persist = (key: string, value: string) => saveStored.mutate({ key, value });
+  }, [employees, selectedEmpIds]);
 
   // Выбывший — все периоды участия закрыты датой в прошлом.
   const today = dayjs();
@@ -429,19 +410,19 @@ function TeamTab({ year, quarter }: { year: string; quarter: string }) {
         <Select mode="multiple" allowClear placeholder="Фильтр по сотруднику"
           style={{ minWidth: 260 }}
           value={selectedEmpIds}
-          onChange={(v) => { setSelectedEmpIds(v); persist('ui_capacity_team_filter', v.join(',')); }}
+          onChange={(v) => { setSelectedEmpIds(v); persist('team_filter', v.join(',')); }}
           options={(employees ?? []).filter(e => e.is_active)
             .map(e => ({ value: e.id, label: e.display_name }))}
           showSearch optionFilterProp="label"
         />
         <Space>
-          <Switch checked={showFact} onChange={(v) => { setShowFact(v); persist('ui_capacity_show_fact', v ? '1' : '0'); }} />
+          <Switch checked={showFact} onChange={(v) => { setShowFact(v); persist('show_fact', v ? '1' : '0'); }} />
           <Text>Факт</Text>
-          <Switch checked={showPct} onChange={(v) => { setShowPct(v); persist('ui_capacity_show_pct', v ? '1' : '0'); }} />
+          <Switch checked={showPct} onChange={(v) => { setShowPct(v); persist('show_pct', v ? '1' : '0'); }} />
           <Text>%</Text>
-          <Switch checked={showDeparted} onChange={(v) => { setShowDeparted(v); persist('ui_capacity_show_departed', v ? '1' : '0'); }} />
+          <Switch checked={showDeparted} onChange={(v) => { setShowDeparted(v); persist('show_departed', v ? '1' : '0'); }} />
           <Text>Показывать выбывших</Text>
-          <Switch checked={showInactive} onChange={(v) => { setShowInactive(v); persist('ui_capacity_show_inactive', v ? '1' : '0'); }} />
+          <Switch checked={showInactive} onChange={(v) => { setShowInactive(v); persist('show_inactive', v ? '1' : '0'); }} />
           <Text>Показывать выключенных</Text>
         </Space>
         <Button icon={<PlusOutlined />} onClick={() => setAddOpen(true)} data-tour="capacity-add-employee">Добавить сотрудника</Button>

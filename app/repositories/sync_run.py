@@ -61,12 +61,3 @@ class SyncRunRepository:
 
     def get(self, run_id: str) -> Optional[SyncRun]:
         return self.db.get(SyncRun, run_id)
-
-    def latest_successful_finished_at(self) -> Optional[datetime]:
-        run = (
-            self.db.query(SyncRun)
-            .filter(SyncRun.status.in_(("ok", "partial")))
-            .order_by(SyncRun.finished_at.desc())
-            .first()
-        )
-        return run.finished_at if run else None

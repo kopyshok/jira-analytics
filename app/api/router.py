@@ -32,7 +32,6 @@ from app.api.endpoints import (
     feedback as feedback_endpoints,
     hierarchy_rules as hierarchy_rules_endpoints,
     involvement_defaults as involvement_defaults_endpoints,
-    issue_bulk,
     issue_config,
     kpi as kpi_endpoints,
     kpi_settings as kpi_settings_endpoints,
@@ -81,6 +80,8 @@ def _notify_on_change(*entities: str):
 
 # Состав команд, роли, активность и группы сотрудников.
 _employees_changed = [Depends(_notify_on_change("employees"))]
+# Календарь, причины отсутствий и правила ёмкости: запись — событие для открытых страниц других пользователей.
+_capacity_changed = [Depends(_notify_on_change("capacity"))]
 
 
 @api_router.get("/")
@@ -175,13 +176,10 @@ api_router.include_router(
     issue_config.router, prefix="/issues", tags=["issues"], dependencies=_auth_dep,
 )
 api_router.include_router(
-    issue_bulk.router, prefix="/issues", tags=["issues"], dependencies=_auth_dep,
-)
-api_router.include_router(
     production_calendar.router,
     prefix="/production-calendar",
     tags=["production_calendar"],
-    dependencies=_auth_dep,
+    dependencies=_auth_dep + _capacity_changed,
 )
 api_router.include_router(
     mandatory_work_types.router,
@@ -190,22 +188,10 @@ api_router.include_router(
     dependencies=_auth_dep,
 )
 api_router.include_router(
-    capacity_rules.role_rules_router,
-    prefix="/capacity/role-rules",
-    tags=["capacity-rules"],
-    dependencies=_auth_dep,
-)
-api_router.include_router(
-    capacity_rules.employee_overrides_router,
-    prefix="/capacity/employee-overrides",
-    tags=["capacity-rules"],
-    dependencies=_auth_dep,
-)
-api_router.include_router(
     capacity_rules.absence_reasons_router,
     prefix="/capacity/absence-reasons",
     tags=["capacity-rules"],
-    dependencies=_auth_dep,
+    dependencies=_auth_dep + _capacity_changed,
 )
 api_router.include_router(
     roles_endpoints.router, prefix="/roles", tags=["roles"], dependencies=_auth_dep,

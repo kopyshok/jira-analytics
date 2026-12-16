@@ -70,6 +70,8 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
           qc.invalidateQueries({ queryKey: ['backlog', 'team-estimates'], predicate: q => q.queryKey[5] === scenario_id });
           qc.invalidateQueries({ queryKey: ['project-plan'] });
         }
+        // Отметка впервые сделала ресурсный план устаревшим: это видно и автору.
+        if (event.entities?.includes('resource_planning')) invalidateForEntity('resource_planning', qc);
         break;
       }
       const entities = event.entities ?? (event.entity ? [event.entity] : []);
@@ -94,7 +96,11 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
   switch (entity) {
     case 'issues':
       qc.invalidateQueries({ queryKey: ['planning', 'results'] });
-      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] });
+      // Открытые сценарий, ресурсный план и диаграмма строятся из задач; весь ['planning'] не трогаем — шторм после синхронизации.
+      for (const key of ['scenario', 'allocations']) {
+        qc.invalidateQueries({ queryKey: ['planning', key] });
+      }
+      qc.invalidateQueries({ queryKey: ['resource-plans'] });
       qc.invalidateQueries({ queryKey: ['gantt'] });
       for (const key of ['projects', 'projects-portfolio', 'project-detail', 'dashboard-categories', 'dashboard-norm-work']) {
         qc.invalidateQueries({ queryKey: [key] });
@@ -134,6 +140,8 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
       qc.invalidateQueries({ queryKey: ['capacity'] });
       qc.invalidateQueries({ queryKey: ['capacity-diff'] });
       qc.invalidateQueries({ queryKey: ['planning'] });
+      qc.invalidateQueries({ queryKey: ['resource-plans'] });
+      qc.invalidateQueries({ queryKey: ['gantt'] });
       qc.invalidateQueries({ queryKey: ['dashboard-norm-work'] });
       break;
     case 'analytics':

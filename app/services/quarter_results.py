@@ -24,11 +24,16 @@ class ResultInput(BaseModel):
     ids: list[str]
 
 
+def require_team(user, team: str | None) -> None:
+    """Руководитель одной команды меняет только её данные."""
+    if user.role == "manager" and (not user.default_team or user.default_team != team):
+        raise HTTPException(403, "Нет доступа к данным другой команды")
+
+
 def check_team(plan: PlanningScenario | None, user) -> None:
     if not plan:
         raise HTTPException(404, "Сценарий не найден")
-    if user.role == "manager" and (not user.default_team or user.default_team != plan.team):
-        raise HTTPException(403, "Нет доступа к результатам другой команды")
+    require_team(user, plan.team)
 
 
 def _rows(db: Session, plan: PlanningScenario) -> list:

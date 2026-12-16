@@ -96,12 +96,6 @@ class EmployeeFromJiraRequest(BaseModel):
     avatar_url: Optional[str] = None
 
 
-class RecalcActiveResponse(BaseModel):
-    activated: int
-    deactivated: int
-    total_active: int
-
-
 @router.get("", response_model=List[EmployeeResponse])
 def list_employees(
     is_active: Optional[bool] = Query(None),
@@ -201,19 +195,6 @@ def employee_from_jira(
     return response
 
 
-@router.post("/recalc-active", response_model=RecalcActiveResponse)
-def recalc_active(db: Session = Depends(get_db)):
-    """Пересчитать активность по списаниям с учётом проектов и без категории «Архив»."""
-    from app.services.employee_service import EmployeeService
-
-    stats = EmployeeService(db).recalc_active_by_categories()
-    return RecalcActiveResponse(
-        activated=stats.activated,
-        deactivated=stats.deactivated,
-        total_active=stats.total_active,
-    )
-
-
 class AutoDetectResponse(BaseModel):
     assigned: int
     skipped: int
@@ -269,37 +250,6 @@ def patch_employee(
 
 
 # ─── Legacy single-team endpoint (deprecated, kept for compat) ───
-
-class TeamUpdateRequest(BaseModel):
-    team: Optional[str] = None
-
-
-@router.put(
-    "/{employee_id}/team",
-    response_model=EmployeeResponse,
-    deprecated=True,
-    description="Deprecated — используйте /teams endpoints для multi-team",
-)
-def set_team_legacy(
-    employee_id: str,
-    req: TeamUpdateRequest,
-    db: Session = Depends(get_db),
-):
-    """Заменяет все membership одной командой и делает её primary.
-    Пустое значение = очистить все membership."""
-    emp = db.query(Employee).filter(Employee.id == employee_id).one_or_none()
-    if emp is None:
-        raise HTTPException(status_code=404, detail="Employee not found")
-    svc = EmployeeTeamService(db)
-    if req.team:
-        svc.replace_teams(employee_id, [req.team], primary=req.team)
-    else:
-        svc.replace_teams(employee_id, [])
-    db.refresh(emp)
-    response = EmployeeResponse.model_validate(emp)
-    response.teams = None  # legacy endpoint does not expose multi-team
-    return response
-
 
 # ─── New M:N team endpoints ───
 

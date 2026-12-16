@@ -157,35 +157,3 @@ class TestScenarioXlsx:
     def test_unknown_scenario_raises(self, db_session):
         with pytest.raises(ValueError, match="not found"):
             ExportService(db_session).build_scenario_xlsx("nope")
-
-
-class TestScenarioPptx:
-    def test_presentation_has_four_slides(self, db_session, scenario_seed):
-        from pptx import Presentation
-
-        data = ExportService(db_session).build_scenario_pptx(
-            scenario_seed.scenario_id
-        )
-        prs = Presentation(BytesIO(data))
-        assert len(prs.slides) == 4
-
-    def test_title_slide_contains_name(self, db_session, scenario_seed):
-        from pptx import Presentation
-
-        data = ExportService(db_session).build_scenario_pptx(
-            scenario_seed.scenario_id
-        )
-        prs = Presentation(BytesIO(data))
-
-        title_texts = []
-        for shape in prs.slides[0].shapes:
-            if shape.has_text_frame:
-                title_texts.append(shape.text_frame.text)
-        joined = "\n".join(title_texts)
-        assert "Q1 baseline" in joined
-        assert "Q1" in joined
-        assert "2026" in joined
-
-    def test_unknown_scenario_raises(self, db_session):
-        with pytest.raises(ValueError, match="not found"):
-            ExportService(db_session).build_scenario_pptx("nope")

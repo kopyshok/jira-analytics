@@ -10,6 +10,7 @@ import {
   useReloadWorklogs, useUpdateWorklogs, useReloadIssues, useReloadDates,
 } from '../../hooks/useSync';
 import { useGenericSetting, useSyncBlocked } from '../../hooks/useSettings';
+import { useAuth } from '../../hooks/useAuth';
 import { SYNC_BLOCKED_TEXT } from '../../utils/syncBlocked';
 import type { WorklogReloadProgress, WorklogUpdateProgress, IssuesReloadProgress } from '../../api/sync';
 import { DARK_THEME } from '../../utils/constants';
@@ -22,6 +23,7 @@ const { Text } = Typography;
 export default function SyncAdvanced() {
   const { notification } = App.useApp();
   const syncBlocked = useSyncBlocked();
+  const isAdmin = useAuth().user?.role === 'admin';
 
   // Даты последних прогонов запоминает сервер после успеха операции.
   const reloadDates = useReloadDates();
@@ -35,7 +37,7 @@ export default function SyncAdvanced() {
   const sinceDate = selectedSinceDate ?? storedSinceDate;
 
   // ─── Worklogs team filter ────────────────────────────────
-  const storedCategoryTeams = useGenericSetting('ui_teams_categories');
+  const storedCategoryTeams = useGenericSetting('ui_teams_categories', isAdmin);
   const categoryTeams = useMemo(
     () => (storedCategoryTeams.data?.value ?? '').split(',').filter(Boolean),
     [storedCategoryTeams.data],

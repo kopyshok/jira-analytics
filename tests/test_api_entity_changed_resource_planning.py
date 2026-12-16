@@ -99,12 +99,6 @@ def test_missing_plan_publishes_nothing(testclient_db_session):
     bus.publish_nowait.assert_not_called()
 
 
-def test_delete_plan(seeded):
-    r, bus = _send(seeded["db"], "DELETE", f"{BASE}/{seeded['plan']}")
-    assert r.status_code == 204, r.text
-    bus.publish_nowait.assert_called_once_with(WITH_BOOKINGS)
-
-
 def test_fork_plan(seeded):
     r, bus = _send(seeded["db"], "POST", f"{BASE}/{seeded['plan']}/fork", json={})
     assert r.status_code == 201, r.text
@@ -169,23 +163,6 @@ def test_conflict_status(seeded):
     r, bus = _send(db, "PATCH", f"{BASE}/{seeded['plan']}/conflicts/{c.id}",
                    json={"status": "muted"})
     assert r.status_code == 200, r.text
-    bus.publish_nowait.assert_called_once_with(PLAN_ONLY)
-
-
-def test_dependencies(seeded):
-    db, url = seeded["db"], f"{BASE}/{seeded['plan']}/dependencies"
-    r, bus = _send(db, "POST", url,
-                   json={"from_item_id": seeded["item"], "to_item_id": seeded["second"]})
-    assert r.status_code == 201, r.text
-    bus.publish_nowait.assert_called_once_with(PLAN_ONLY)
-    dep_id = r.json()["id"]
-
-    r, bus = _send(db, "PATCH", f"{url}/{dep_id}", json={"lag_days": 2})
-    assert r.status_code == 200, r.text
-    bus.publish_nowait.assert_called_once_with(PLAN_ONLY)
-
-    r, bus = _send(db, "DELETE", f"{url}/{dep_id}")
-    assert r.status_code == 204, r.text
     bus.publish_nowait.assert_called_once_with(PLAN_ONLY)
 
 

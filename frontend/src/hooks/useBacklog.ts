@@ -5,7 +5,6 @@ import {
   updateBacklogItem,
   deleteBacklogItem,
   linkJira,
-  unlinkJira,
   refreshFromJiraStream,
   type BacklogRefreshProgress,
   type BacklogRefreshDone,
@@ -89,14 +88,6 @@ export const useLinkJira = () => {
   return useMutation({
     mutationFn: ({ id, jira_key }: { id: string; jira_key: string }) =>
       linkJira(id, jira_key),
-    onSuccess: () => invalidateAllBacklog(qc),
-  });
-};
-
-export const useUnlinkJira = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => unlinkJira(id),
     onSuccess: () => invalidateAllBacklog(qc),
   });
 };

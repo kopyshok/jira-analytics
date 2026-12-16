@@ -70,6 +70,12 @@ class BacklogItem(Base, TimestampMixin):
     archived_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, index=False
     )
+    # Архив поставил человек кнопкой: синхронизация его не снимает, пока категория
+    # в Jira не менялась. Автоматический архив (категория ушла, задача отменена)
+    # признака не ставит и снимается сам.
+    archived_manually: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(),
+    )
 
     # Режим планирования группы RFA: 'whole' (RFA целиком в сценарии) | 'by_epics'
     # (дочерние Эпики идут в сценарий, RFA-родитель — отдельной галочкой). Используется

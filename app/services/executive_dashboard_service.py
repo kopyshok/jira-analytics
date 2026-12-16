@@ -21,16 +21,16 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from app.models.backlog_item import BacklogItem
 from app.models.employee import Employee
 from app.models.issue import Issue
-from app.models.planning_scenario import PlanningScenario
 from app.models.scenario_allocation import ScenarioAllocation
 from app.models.worklog import Worklog
 from app.services import opo_policy, team_membership as tm
 from app.services.allocation_estimates import effective_estimate_hours
+from app.services.plan_common import approved_period
+from app.services.project_quarters import plan_view
 from app.services.work_type_outlier_detector import detect_outliers_for_theme
 
 logger = logging.getLogger("jira_analytics.executive")
@@ -345,37 +345,25 @@ class ExecutiveDashboardService:
     def _plan_fact_by_role(self, year: int, quarter: int, teams: list[str]) -> list[dict]:
         """Сценарий план vs worklog факт по 4 ролям.
 
-        План: BacklogItem.estimate_*_hours по аллокациям сценария (included_flag=True).
-        Сценарий ищется по году + quarter='Q{N}' (PlanningScenario.quarter — строка),
-        приоритет approved → draft, последний по updated_at.
+        План: часы утверждённых сценариев выбранных команд за квартал.
+        Черновики не берём.
         """
-        q_label = f"Q{quarter}"
-        scen = self.db.execute(
-            select(PlanningScenario)
-            .where(
-                PlanningScenario.year == year,
-                PlanningScenario.quarter == q_label,
-                PlanningScenario.status.in_(("approved", "draft")),
-            )
-            .order_by(
-                PlanningScenario.status.desc(),
-                PlanningScenario.updated_at.desc(),
-            )
-        ).scalars().first()
+        scen_ids = [s.id for s in approved_period(self.db, year, quarter, teams)]
 
         plan: dict[str, float] = defaultdict(float)
         scenario_issue_ids: list[str] = []
         opo_off = opo_policy.is_off(self.db, year, quarter)
-        if scen:
+        if scen_ids:
             rows = self.db.execute(
-                select(ScenarioAllocation, BacklogItem)
-                .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
+                select(ScenarioAllocation)
+                .options(joinedload(ScenarioAllocation.backlog_item))
                 .where(
-                    ScenarioAllocation.scenario_id == scen.id,
+                    ScenarioAllocation.scenario_id.in_(scen_ids),
                     ScenarioAllocation.included_flag.is_(True),
                 )
-            ).all()
-            for alloc, bi in rows:
+            ).scalars().all()
+            for alloc in plan_view(self.db, rows):
+                bi = alloc.backlog_item
                 coef = (
                     float(alloc.involvement_coefficient)
                     if alloc.involvement_coefficient is not None else 1.0

@@ -35,3 +35,19 @@ describe('invalidateForEntity — кандидаты', () => {
     expect(call?.[0]?.refetchType).toBe('none');
   });
 });
+
+describe('invalidateForEntity — сценарии, ресурсный план и диаграмма', () => {
+  it('задачи обновляют открытый сценарий и диаграмму, но не весь planning', () => {
+    const keys = invalidatedKeys('issues');
+    expect(keys).toContainEqual(['planning', 'scenario']);
+    expect(keys).toContainEqual(['gantt']);
+    expect(keys).toContainEqual(['resource-plans']);
+    expect(keys).not.toContainEqual(['planning']);
+  });
+
+  it('ёмкость обновляет ресурсный план и диаграмму', () => {
+    const keys = invalidatedKeys('capacity');
+    expect(keys).toContainEqual(['gantt']);
+    expect(keys).toContainEqual(['resource-plans']);
+  });
+});

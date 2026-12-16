@@ -178,7 +178,8 @@ def test_deleting_plan_clears_its_watch_list(client, db_session):
     _types, p, _s, _erp_plan, sklad = _setup(db_session)
     _add(client, sklad.id, p.id)
 
-    assert client.delete(f"{BASE}/{sklad.id}").status_code == 204
+    db_session.delete(sklad)
+    db_session.commit()
 
     assert db_session.execute(select(ResourcePlanWatch)).scalars().all() == []
 

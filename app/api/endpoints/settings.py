@@ -125,8 +125,6 @@ LLM_KEYS = (
     "llm_omniroute_base_url",
     "llm_omniroute_api_key",
     "llm_omniroute_model",
-    "llm_anthropic_api_key",
-    "llm_openai_api_key",
     "llm_project_summary_system_prompt",
 )
 
@@ -414,12 +412,21 @@ def save_sso_settings(
 
     Отключить пароль всем можно только из сессии, открытой корпоративным входом:
     так видно, что администратор сможет войти и без пароля."""
-    was_password_off = sso.read_settings(db).get(sso.KEY_PASSWORD_OFF) == "true"
-    for key, value in (
+    current = sso.read_settings(db)
+    was_password_off = current.get(sso.KEY_PASSWORD_OFF) == "true"
+    changes = (
         (sso.KEY_ISSUER, body.issuer and _with_scheme(body.issuer).rstrip("/")),
         (sso.KEY_CLIENT_ID, body.client_id),
         (sso.KEY_REDIRECT_URI, body.redirect_uri),
-    ):
+    )
+    # Пока пароль выключен для всех, испорченный адрес или секрет запер бы и администраторов.
+    if was_password_off and body.enabled is not False and body.password_login_off is not False:
+        edits_connection = bool(body.client_secret) or any(
+            value is not None and (value.strip() or None) != current.get(key) for key, value in changes
+        )
+        if edits_connection:
+            raise HTTPException(status_code=409, detail="Сначала верните вход по паролю")
+    for key, value in changes:
         if value is not None:
             _set_setting(db, key, value.strip() or None)
     if body.client_secret:  # пустое поле — секрет не менять

@@ -211,3 +211,36 @@ def test_focus_returns_page_with_branch_of_found_issue(client, db, make_project)
     }).json()
     assert miss["focus_found"] is False
     assert miss["offset"] == 0
+
+
+def test_parent_ring_does_not_crash_and_stays_visible(client, db, make_project):
+    """Кольцо A -> B -> C -> A не роняет маршрут: задачи кольца и потомки видны."""
+    p = make_project("RNG")
+    _issue(db, p, "RNG-1", parent_id="i-RNG-3")
+    _issue(db, p, "RNG-2", parent_id="i-RNG-1")
+    _issue(db, p, "RNG-3", parent_id="i-RNG-2")
+    _issue(db, p, "RNG-4", parent_id="i-RNG-2")
+    db.commit()
+
+    resp = client.get(ROOTS, params={"project_keys": "RNG", "tab": "stack"})
+    assert _keys(resp) == ["RNG-1"]
+    root = resp.json()["items"][0]
+    # Все остальные задачи ниже единственной верхней строки
+    assert root["descendant_count"] == root["descendant_match_count"] == 3
+
+    # Потомки раскрываются по цепочке и замыкания в дереве нет
+    seen = ["RNG-1"]
+    frontier = ["i-RNG-1"]
+    while frontier:
+        children = client.get(
+            f"/api/v1/issues/{frontier.pop()}/children",
+            params={"tab": "stack", "project_keys": "RNG"},
+        ).json()
+        for ch in children:
+            seen.append(ch["key"])
+            frontier.append(ch["id"])
+    assert sorted(seen) == ["RNG-1", "RNG-2", "RNG-3", "RNG-4"]
+
+    # Прыжок к задаче кольца тоже находит верхнюю строку
+    found = client.get(ROOTS, params={"project_keys": "RNG", "tab": "stack", "focus_id": "i-RNG-3"})
+    assert found.json()["focus_found"] is True
