@@ -59,21 +59,24 @@ test.describe('Capacity v2', () => {
       await request.delete(`${API}/capacity/absences/${a.id}`);
     }
 
+    // День текущего квартала: экран показывает его по умолчанию.
+    const now = new Date();
+    const month = String(Math.floor(now.getMonth() / 3) * 3 + 1).padStart(2, '0');
     const reasons = await (await request.get(`${API}/capacity/absence-reasons`)).json();
     const sick = reasons.find((r: { code: string }) => r.code === 'sick');
     const created = await request.post(`${API}/capacity/absences`, {
       data: {
         employee_id: empId,
-        start_date: '2026-04-20',
-        end_date: '2026-04-22',
+        start_date: `${now.getFullYear()}-${month}-20`,
+        end_date: `${now.getFullYear()}-${month}-22`,
         reason_id: sick.id,
       },
     });
     expect(created.status()).toBe(201);
 
-    await page.goto('/capacity?year=2026&quarter=2');
+    await page.goto('/capacity');
     await page.getByRole('tab', { name: 'Отсутствия' }).click();
-    await expectVisible(page.getByText(/20\.04/).first());
+    await expectVisible(page.getByRole('row', { name: /E2E Analyst/ }).getByText(new RegExp(`20\\.${month}`)).first());
 
     // Cleanup.
     const id = (await created.json()).id;

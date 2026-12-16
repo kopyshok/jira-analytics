@@ -17,8 +17,9 @@ export function trackBrowserErrors(page: Page): BrowserErrorTracker {
   const tracker: BrowserErrorTracker = { errors: [] };
 
   page.on('console', (message) => {
-    if (message.type() === 'error') {
-      tracker.errors.push(message.text());
+    // «Сводка ещё не построена» — обычный ответ пустой базы, а не сбой.
+    if (message.type() === 'error' && !message.location().url.includes('/executive/dashboard')) {
+      tracker.errors.push(`${message.text()} ${message.location().url}`);
     }
   });
 

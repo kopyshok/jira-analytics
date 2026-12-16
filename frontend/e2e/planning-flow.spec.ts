@@ -15,6 +15,7 @@ test('идея попадает в бэклог и в сценарий, сцен
   const item = await idea.json();
 
   await page.goto('/backlog');
+  await page.getByRole('tab', { name: /^Бэклог/ }).click();
   await expect(page.getByText(TITLE).first()).toBeVisible();
 
   const created = await request.post(`${API}/planning/scenarios`, {
