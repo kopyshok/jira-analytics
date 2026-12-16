@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
 
 const pythonCmd = process.env.PYTHON_CMD ?? 'py -3.10';
 const backendPort = Number(process.env.E2E_BACKEND_PORT ?? 8010);
@@ -12,10 +13,13 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   fullyParallel: false,
   workers: 1,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
+  globalSetup: './e2e/global-setup.ts',
+  metadata: { backendUrl },
   use: {
     baseURL: frontendUrl,
+    storageState: fileURLToPath(new URL('../data/e2e.auth.json', import.meta.url)),
     trace: 'retain-on-failure',
   },
   webServer: [
@@ -34,6 +38,8 @@ export default defineConfig({
         DATABASE_URL: 'sqlite:///./data/e2e.db',
         DEBUG: 'false',
         CORS_ORIGINS: frontendUrl,
+        // По http браузер не передаёт cookie с флагом secure.
+        AUTH_COOKIE_SECURE: 'false',
         JWT_SECRET_KEY: 'e2e-test-secret-not-for-production-32-chars-long-please-yes',
       },
     },

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { expectVisible } from './helpers';
 
-const API = 'http://localhost:8010/api/v1';
+const API = 'http://127.0.0.1:8010/api/v1';
 
 test.describe('Capacity v2', () => {
   test('Команда tab renders team group row and child employee', async ({ page }) => {

@@ -1,12 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { E2E_EMAIL, E2E_PASSWORD, expectNoBrowserErrors, trackBrowserErrors } from './helpers';
+import { expectNoBrowserErrors, loginAs, trackBrowserErrors } from './helpers';
 
 test('task categories page exposes the triage workflow', async ({ page }) => {
-  await page.goto('/login');
-  await page.fill('input[type=email]', E2E_EMAIL);
-  await page.fill('input[type=password]', E2E_PASSWORD);
-  await page.click('button[type=submit]');
-  await page.waitForURL((url) => url.pathname !== '/login');
+  await loginAs(page);
 
   const browserErrors = trackBrowserErrors(page);
   await page.goto('/categories');
