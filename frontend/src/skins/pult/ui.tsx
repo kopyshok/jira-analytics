@@ -96,8 +96,3 @@ export function PModule({ title, extra, children, className, style, as = 'sectio
     </Tag>
   );
 }
-
-/** Индикатор статуса 8px — круг. */
-export function PDot({ color, title }: { color: string; title?: string }) {
-  return <i className="p-dot" style={{ background: color }} title={title} aria-hidden={title ? undefined : true} />;
-}

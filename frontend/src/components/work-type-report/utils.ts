@@ -29,16 +29,3 @@ export function buildSlices(themes: Theme[], totalHours: number, otherColor: str
   }
   return slices;
 }
-
-/** Reason code → human-readable label */
-export const REASON_LABELS: Record<string, string> = {
-  high_hours: 'Часы выше нормы',
-  many_reopens: 'Часто переоткрывалась',
-  many_workers: 'Много исполнителей',
-  stale: 'Долго без активности',
-  // legacy codes in case snapshot was built with old detector
-  hours_high: 'Часы выше нормы',
-  reopen_count: 'Часто переоткрывалась',
-  workers_many: 'Много исполнителей',
-  stale_dormant: 'Долго без активности',
-};

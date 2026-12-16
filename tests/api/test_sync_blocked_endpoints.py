@@ -25,18 +25,9 @@ from app.services.sync_lock import SyncLock
 
 WRITING_ENDPOINTS = [
     ("/api/v1/sync/pipeline", {"mode": "quick"}),
-    ("/api/v1/sync/team/refresh", {"team": "Команда"}),
-    ("/api/v1/sync/projects", None),
-    ("/api/v1/sync/issues", None),
-    ("/api/v1/sync/issues/refresh", {"jira_keys": ["OS-1"]}),
     ("/api/v1/sync/issues/reload/stream", {"since": "2026-01-01"}),
-    ("/api/v1/sync/teams", {"teams": ["Команда"]}),
-    ("/api/v1/sync/worklogs", None),
-    ("/api/v1/sync/worklogs/reload", {"since": "2026-01-01"}),
     ("/api/v1/sync/worklogs/reload/stream", {"since": "2026-01-01"}),
     ("/api/v1/sync/worklogs/update/stream", {"since": "2026-01-01"}),
-    ("/api/v1/sync/comments", None),
-    ("/api/v1/sync/full", None),
     ("/api/v1/team-desk/refresh-issues", {"keys": ["OS-1"]}),
     ("/api/v1/backlog/refresh-from-jira", None),
     ("/api/v1/backlog/refresh-from-jira/stream", None),
@@ -86,11 +77,11 @@ def test_refresh_allowed_when_done(db_session):
     db_session.commit()
     app.dependency_overrides[get_db] = lambda: db_session
     try:
-        resp = TestClient(app).post("/api/v1/sync/issues/refresh", json={"jira_keys": []})
+        resp = TestClient(app).post("/api/v1/team-desk/refresh-issues", json={"keys": []})
     finally:
         app.dependency_overrides.pop(get_db, None)
     assert resp.status_code == 200
-    assert resp.json()["status"] == "noop"
+    assert resp.json() == {"matched": 0, "total": 0}
 
 
 async def test_scheduler_skips_while_pending(db_session):

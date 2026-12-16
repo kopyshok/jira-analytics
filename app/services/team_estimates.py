@@ -183,6 +183,15 @@ def fold_stages(db, scenario, only=None):
     return True
 
 
+def mark_plans_stale(db, scenario_id) -> int:
+    """Состав или часы сценария изменились: его ресурсные планы ждут пересчёта."""
+    from app.models import ResourcePlan
+    plans = db.query(ResourcePlan).filter(ResourcePlan.scenario_id == scenario_id, ResourcePlan.status != "stale").all()
+    for plan in plans:
+        plan.status = "stale"
+    return len(plans)
+
+
 def apply(db,scenario):
     """Записать оценку проекта в его строку черновика. Один источник для итогов,
     ресурсного плана, снимков утверждения и выгрузок."""
@@ -287,11 +296,12 @@ def save(key:str,body:EstimateInput,db:Session=Depends(get_db),user=Depends(get_
         if scope.startswith("draft:"):
             plans=plans.filter(PlanningScenario.id==scope[6:])
         for plan in plans:
-            fold_stages(db, plan, only={project.id})
-            apply(db,plan)
+            folded = fold_stages(db, plan, only={project.id})
+            if apply(db,plan) or folded:
+                mark_plans_stale(db, plan.id)
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409,"Оценка уже изменена")
-    get_event_bus().publish_nowait({"type":"entity_changed","entities":["backlog","planning"]})
+    get_event_bus().publish_nowait({"type":"entity_changed","entities":["backlog","planning","resource_planning"]})
     return dict(**row.hours,version=row.version)

@@ -33,6 +33,7 @@ from app.services.jira_developer import jira_developers_for_items
 from app.services.involvement_default_service import effective_for_phase, team_defaults
 from app.services.personal_settings import personal_for
 from app.services.plan_common import PHASE_LABEL
+from app.services.project_quarters import plan_view
 from app.services.project_people import People, approved_projects, jira_source, people_for, team_sources
 from app.services.project_stages import EPICS, _initiative, project_period, team_priorities
 from app.services.rcpsp_leveler import RcpspLeveler
@@ -1906,7 +1907,7 @@ class ResourcePlanningService:
             .scalars()
             .all()
         )
-        return {a.backlog_item_id: a for a in rows}
+        return {a.backlog_item_id: a for a in plan_view(self.db, rows)}
 
     def _phase_hours(
         self,
@@ -2805,49 +2806,14 @@ class ResourcePlanningService:
                         self._involvement_for_phase(item_obj, "qa") or 1.0
                         if item_obj else 1.0
                     )
-                    # Загружаем аномалии производственного календаря для окна
-                    # [new_start, q_end]
-                    cal_rows = (
-                        self.db.execute(
-                            select(ProductionCalendarDay).where(
-                                and_(
-                                    ProductionCalendarDay.date >= new_start,
-                                    ProductionCalendarDay.date <= q_end,
-                                )
-                            )
-                        )
-                        .scalars()
-                        .all()
+                    _, daily_json = self._extend_window_for_hours(
+                        new_start, qa_hours, qa_inv, q_end, employee_id=a.employee_id,
                     )
-                    cal_anomalies: Dict[date, float] = {
-                        row.date: row.hours for row in cal_rows
-                    }
-
-                    # TODO(Task 3 of plan 2026-05-20): replace this greedy QA-fill
-                    # with a call to self._extend_window_for_hours(...). Same algorithm, dedupe.
-                    def _cal_hours(d: date) -> float:
-                        h = cal_anomalies.get(d)
-                        if h is None:
-                            return DEFAULT_HOURS_PER_DAY if d.weekday() < 5 else 0.0
-                        return h
-
-                    qa_daily: Dict[date, float] = {}
-                    remaining_h = qa_hours
-                    cursor = new_start
-                    while remaining_h > 0.001 and cursor <= q_end:
-                        avail_h = _cal_hours(cursor) * qa_inv
-                        if avail_h > 0:
-                            take = min(remaining_h, avail_h)
-                            qa_daily[cursor] = take
-                            remaining_h -= take
-                        cursor += timedelta(days=1)
-
-                    if qa_daily:
-                        a.start_date = min(qa_daily.keys())
-                        a.end_date = max(qa_daily.keys())
-                        a.daily_hours_json = json.dumps(
-                            {d.isoformat(): h for d, h in qa_daily.items()}
-                        )
+                    qa_days = sorted(json.loads(daily_json))
+                    if qa_days:
+                        a.start_date = date.fromisoformat(qa_days[0])
+                        a.end_date = date.fromisoformat(qa_days[-1])
+                        a.daily_hours_json = daily_json
                         if unlaid is not None:
                             unlaid.discard(a.id)
                     else:
@@ -3335,31 +3301,6 @@ class ResourcePlanningService:
             plan.status = "stale"
         self.db.commit()
         return first
-
-    def add_predecessor(self, successor_id: str, predecessor_id: str) -> None:
-        """Добавить ребро с проверкой на цикл. ValueError если цикл.
-
-        Коммитит сама. Для bulk-обновления (несколько рёбер одновременно)
-        используй set_predecessors — она атомарна по всему набору.
-        """
-        from app.models import PhasePredecessor
-
-        existing = (
-            self.db.execute(select(PhasePredecessor)).scalars().all()
-        )
-        edges: Dict[str, List[str]] = defaultdict(list)
-        for e in existing:
-            edges[e.successor_assignment_id].append(e.predecessor_assignment_id)
-        edges[successor_id].append(predecessor_id)
-        if self._has_cycle(edges):
-            raise ValueError("cycle")
-        self.db.add(
-            PhasePredecessor(
-                successor_assignment_id=successor_id,
-                predecessor_assignment_id=predecessor_id,
-            )
-        )
-        self.db.commit()
 
     def set_predecessors(
         self, successor_id: str, predecessor_ids: List[str]

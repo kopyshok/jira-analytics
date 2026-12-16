@@ -1,4 +1,4 @@
-"""Tests for /backlog/{id}/link-jira, /unlink-jira, /refresh-from-jira."""
+"""Tests for /backlog/{id}/link-jira, /refresh-from-jira."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -232,50 +232,6 @@ def test_link_jira_already_linked_returns_409(db_session):
         assert r.status_code == 409, r.text
     finally:
         app.dependency_overrides.clear()
-
-
-def test_unlink_jira_nulls_issue_id(db_session):
-    from app.models import BacklogItem, Issue, Project
-
-    proj = Project(
-        id="p2",
-        jira_project_id="p2-jira",
-        key="RFA",
-        name="RFA",
-        is_active=True,
-    )
-    issue = Issue(
-        id="i2",
-        jira_issue_id="i2-jira",
-        key="RFA-100",
-        summary="X",
-        issue_type="RFA",
-        status="Open",
-        project_id=proj.id,
-        category="initiatives_rfa",
-    )
-    item = BacklogItem(
-        id="m3",
-        title="X",
-        issue_id=issue.id,
-        estimate_analyst_hours=10,
-        estimate_hours=10,
-    )
-    db_session.add_all([proj, issue, item])
-    db_session.commit()
-
-    _override(db_session)
-    try:
-        client = TestClient(app)
-        r = client.post(f"/api/v1/backlog/{item.id}/unlink-jira")
-        assert r.status_code == 200
-    finally:
-        app.dependency_overrides.clear()
-
-    db_session.refresh(item)
-    assert item.issue_id is None
-    # estimates retained (user may want to edit afterwards)
-    assert item.estimate_analyst_hours == 10
 
 
 def test_refresh_from_jira_pulls_all_matching(db_session):
@@ -1109,3 +1065,72 @@ def test_backlog_list_active_view_includes_manual_items(db_session):
         assert "bi-manual" not in ids_q
     finally:
         app.dependency_overrides.clear()
+
+
+def test_delete_jira_card_blocked(db_session):
+    """Карточка из Jira не удаляется — только архив."""
+    from app.models import BacklogItem, Issue, Project
+
+    proj = Project(id="p-dj", jira_project_id="p-dj-j", key="DJ", name="DJ", is_active=True)
+    issue = Issue(id="i-dj", jira_issue_id="i-dj-j", key="DJ-1", summary="x",
+                  issue_type="Задача", status="Open", project_id=proj.id)
+    item = BacklogItem(id="bi-dj", title="x", issue_id=issue.id)
+    db_session.add_all([proj, issue, item])
+    db_session.commit()
+
+    _override(db_session)
+    try:
+        r = TestClient(app).delete(f"/api/v1/backlog/{item.id}")
+    finally:
+        app.dependency_overrides.clear()
+    assert r.status_code == 409
+    assert "архив" in r.json()["detail"]
+    assert db_session.query(BacklogItem).filter_by(id=item.id).count() == 1
+
+
+def test_delete_idea_with_resource_plan_phases_blocked(db_session):
+    """Фазы ресурсных планов каскадно не стираем — 409 с названием плана."""
+    from app.models import BacklogItem
+    from app.models.resource_plan import ResourcePlan
+    from app.models.resource_plan_assignment import ResourcePlanAssignment
+
+    item = BacklogItem(id="bi-rp", title="idea")
+    plan = ResourcePlan(id="rp-1", team="A", quarter="Q1", year=2026, label="План Альфа")
+    db_session.add_all([item, plan])
+    db_session.commit()
+    db_session.add(ResourcePlanAssignment(plan_id=plan.id, backlog_item_id=item.id, phase="dev"))
+    db_session.commit()
+
+    _override(db_session)
+    try:
+        r = TestClient(app).delete(f"/api/v1/backlog/{item.id}")
+    finally:
+        app.dependency_overrides.clear()
+    assert r.status_code == 409
+    assert "План Альфа" in r.json()["detail"]
+    assert db_session.query(ResourcePlanAssignment).count() == 1
+
+
+def test_manager_cannot_archive_or_delete_foreign_team_item(db_session):
+    """Руководитель команды работает только со своей командой."""
+    from types import SimpleNamespace
+    from app.core.auth_deps import get_current_user
+    from app.models import BacklogItem
+    from app.models.user import UserRole
+
+    item = BacklogItem(id="bi-ft", title="чужая", team="B")
+    db_session.add(item)
+    db_session.commit()
+    manager = SimpleNamespace(id="m1", role=UserRole.manager, default_team="A")
+
+    _override(db_session)
+    app.dependency_overrides[get_current_user] = lambda: manager
+    try:
+        client = TestClient(app)
+        assert client.post(f"/api/v1/backlog/{item.id}/archive").status_code == 403
+        assert client.post(f"/api/v1/backlog/{item.id}/restore").status_code == 403
+        assert client.patch(f"/api/v1/backlog/{item.id}/included", json={"included": False}).status_code == 403
+        assert client.delete(f"/api/v1/backlog/{item.id}").status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+    assert db_session.query(BacklogItem).filter_by(id=item.id).count() == 1

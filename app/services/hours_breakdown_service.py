@@ -11,6 +11,8 @@ from app.models import (
     Issue, Worklog, Employee, BacklogItem, ScenarioAllocation, PlanningScenario,
 )
 from app.services.backlog_service import CANCEL_STATUSES
+from app.services.plan_common import approved_period
+from app.services.project_quarters import approved_by_issue
 
 ROLES = ("analyst", "dev", "qa", "opo")
 QUARTER_MONTHS = {1: (1, 2, 3), 2: (4, 5, 6), 3: (7, 8, 9), 4: (10, 11, 12)}
@@ -105,6 +107,18 @@ class HoursBreakdownService:
                 out[role] += float(eff or 0)
         return out
 
+    def _approved_hours(
+        self, root_id: str, subtree: Set[str], year: int, quarter: int
+    ) -> Dict[str, float]:
+        """Часы из утверждённых версий команд: проект целиком либо его отдельные задачи."""
+        out: Dict[str, float] = {r: 0.0 for r in ROLES}
+        for plan in approved_period(self.db, year, quarter):
+            hours = approved_by_issue(self.db, plan)
+            for iid in ({root_id} if root_id in hours else subtree & hours.keys()):
+                for role in ROLES:
+                    out[role] += hours[iid][role]
+        return out
+
     def _issue_has_worklog(self, issue_id: str) -> bool:
         return (
             self.db.query(Worklog.id)
@@ -135,7 +149,7 @@ class HoursBreakdownService:
 
         approved_ids = self._approved_subtree_ids(subtree, year, quarter)
         fact_current = self._aggregate_worklog(approved_ids, q_start, q_end)
-        approved = self._aggregate_plan(approved_ids)
+        approved = self._approved_hours(root_issue_id, subtree, year, quarter)
 
         cancelled_ids: Set[str] = set()
         if descendants:

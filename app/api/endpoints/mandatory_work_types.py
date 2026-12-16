@@ -160,25 +160,3 @@ def delete_work_type(wt_id: str, db: Session = Depends(get_db)):
     db.delete(wt)
     db.commit()
     return None
-
-
-@router.post("/reorder", response_model=List[WorkTypeResponse])
-def reorder_work_types(req: ReorderRequest, db: Session = Depends(get_db)):
-    """Переписать sort_order = позиция в списке ids."""
-    by_id = {
-        wt.id: wt
-        for wt in db.query(MandatoryWorkType)
-        .filter(MandatoryWorkType.id.in_(req.ids))
-        .all()
-    }
-    missing = set(req.ids) - set(by_id)
-    if missing:
-        raise HTTPException(status_code=404, detail=f"Unknown ids: {sorted(missing)}")
-    for pos, wt_id in enumerate(req.ids):
-        by_id[wt_id].sort_order = pos
-    db.commit()
-    return (
-        db.query(MandatoryWorkType)
-        .order_by(MandatoryWorkType.sort_order, MandatoryWorkType.label)
-        .all()
-    )

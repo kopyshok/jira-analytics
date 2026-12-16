@@ -10,13 +10,17 @@ from app.models import (
     ScenarioRulesSnapshot,
     ScenarioTeamSnapshot,
 )
+from app.services.allocation_estimates import has_override
 
 
-_ALLOC_COMPARE_FIELDS = (
+# Часы команды лежат в override_*, а estimate_* хранит общую оценку Jira.
+_HOURS_FIELDS = (
     "estimate_analyst_hours",
     "estimate_dev_hours",
     "estimate_qa_hours",
     "estimate_opo_hours",
+)
+_ALLOC_COMPARE_FIELDS = _HOURS_FIELDS + (
     "opo_analyst_ratio",
     "involvement_coefficient",
     "impact",
@@ -29,6 +33,13 @@ _ALLOC_COMPARE_FIELDS = (
     "developer_employee_id",
     "priority",
 )
+
+
+def _value(a: ScenarioAllocationSnapshot, field: str) -> Any:
+    """Действующее значение поля: для часов сначала оценка команды."""
+    if field in _HOURS_FIELDS and has_override(a):
+        return getattr(a, f"override_{field}") or 0.0
+    return getattr(a, field)
 
 
 class SnapshotDiffer:
@@ -71,9 +82,9 @@ class SnapshotDiffer:
                 continue
             diff_fields: dict[str, dict] = {}
             for field in _ALLOC_COMPARE_FIELDS:
-                after_val = getattr(cur[k], field)
-                before_val = getattr(prev[k], field)
-                if after_val != before_val:
+                after_val = _value(cur[k], field)
+                before_val = _value(prev[k], field)
+                if after_val != before_val and not (field in _HOURS_FIELDS and not after_val and not before_val):
                     diff_fields[field] = {"before": before_val, "after": after_val}
             if diff_fields:
                 changed.append({"allocation_id": k, **diff_fields})
@@ -85,10 +96,7 @@ class SnapshotDiffer:
             "allocation_id": a.allocation_id,
             "backlog_item_id": a.backlog_item_id,
             "title": a.title,
-            "estimate_analyst_hours": a.estimate_analyst_hours,
-            "estimate_dev_hours": a.estimate_dev_hours,
-            "estimate_qa_hours": a.estimate_qa_hours,
-            "estimate_opo_hours": a.estimate_opo_hours,
+            **{field: _value(a, field) for field in _HOURS_FIELDS},
         }
 
     def _diff_team(self, rid: str, against: str) -> dict[str, list[dict]]:

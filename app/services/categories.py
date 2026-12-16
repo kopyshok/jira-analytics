@@ -65,16 +65,6 @@ class MappingSource(str, Enum):
 UNFILLED_WORKLOG_CODE = "unfilled_worklog"
 
 
-def get_category_labels(db: Session) -> dict[str, str]:
-    """Загрузить labels из таблицы categories (fallback на хардкод)."""
-    from app.models.category import Category
-
-    rows = db.query(Category).all()
-    if rows:
-        return {r.code: r.label for r in rows}
-    return dict(CATEGORY_LABELS)
-
-
 def get_category_work_types(db: Session) -> dict[str, str]:
     """Код категории → id вида работ; категории без вида работ не попадают.
 
@@ -90,11 +80,3 @@ def get_category_work_types(db: Session) -> dict[str, str]:
         .all()
     )
     return {code: wt_id for code, wt_id in rows}
-
-
-def get_category_colors(db: Session) -> dict[str, str]:
-    """Загрузить colors из таблицы categories."""
-    from app.models.category import Category
-
-    rows = db.query(Category).all()
-    return {r.code: r.color for r in rows if r.color}

@@ -5,24 +5,14 @@ import {
   createMandatoryWorkType,
   updateMandatoryWorkType,
   deleteMandatoryWorkType,
-  reorderMandatoryWorkTypes,
-  getRoleCapacityRules,
-  copyRoleCapacityRulesToQuarter,
-  getEmployeeCapacityOverrides,
-  recalcTeamCapacity,
 } from '../api/capacity';
-import { getEmployees, recalcActiveEmployees, addEmployeeFromJira, replaceEmployeeTeams, setEmployeePrimaryTeam, patchEmployee, updateMembershipJoinedAt, updateMembershipLeftAt, transferEmployeeTeam } from '../api/employees';
+import { getEmployees, addEmployeeFromJira, replaceEmployeeTeams, setEmployeePrimaryTeam, patchEmployee, updateMembershipJoinedAt, updateMembershipLeftAt, transferEmployeeTeam } from '../api/employees';
 import { searchJiraUsers } from '../api/sync';
 import { api } from '../api/client';
 import type {
-  RecalcActiveResponse,
   EmployeeFromJiraRequest,
   EmployeeResponse,
   EmployeeRole,
-  RoleRuleIn,
-  EmployeeRuleIn,
-  RoleCapacityRule,
-  EmployeeCapacityOverride,
 } from '../types/api';
 
 export const useEmployees = (params?: { withTeams?: boolean; isActive?: boolean }) =>
@@ -44,17 +34,6 @@ export const useTeamCapacity = (
     enabled: !!year && !!quarter,
   });
 
-export const useRecalcActiveEmployees = () => {
-  const qc = useQueryClient();
-  return useMutation<RecalcActiveResponse, Error, void>({
-    mutationFn: recalcActiveEmployees,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['employees'] });
-      qc.invalidateQueries({ queryKey: ['capacity'] });
-    },
-  });
-};
-
 export const useSearchJiraUsers = (query: string) =>
   useQuery({
     queryKey: ['jira', 'users', 'search', query],
@@ -67,18 +46,6 @@ export const useAddEmployeeFromJira = () => {
   const qc = useQueryClient();
   return useMutation<EmployeeResponse, Error, EmployeeFromJiraRequest>({
     mutationFn: addEmployeeFromJira,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['employees'] });
-      qc.invalidateQueries({ queryKey: ['capacity'] });
-    },
-  });
-};
-
-export const useSetEmployeeTeam = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, team }: { id: string; team: string | null }) =>
-      api.put(`/employees/${id}/team`, { team }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['employees'] });
       qc.invalidateQueries({ queryKey: ['capacity'] });
@@ -241,89 +208,6 @@ export const useDeleteMandatoryWorkType = () => {
     mutationFn: deleteMandatoryWorkType,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['mandatory-work-types'] });
-      qc.invalidateQueries({ queryKey: ['capacity'] });
-    },
-  });
-};
-
-export const useReorderMandatoryWorkTypes = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: reorderMandatoryWorkTypes,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['mandatory-work-types'] }),
-  });
-};
-
-// ──────────────── Role capacity rules ────────────────
-
-export const useRoleCapacityRules = (year: number, quarter: number) =>
-  useQuery({
-    queryKey: ['role-capacity-rules', year, quarter],
-    queryFn: () => getRoleCapacityRules(year, quarter),
-    enabled: Number.isFinite(year) && quarter >= 1 && quarter <= 4,
-  });
-
-export function useSaveRoleRulesBatch(year: number, quarter: number) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (rules: RoleRuleIn[]) =>
-      api.put<RoleCapacityRule[]>(
-        `/capacity/role-rules/batch?year=${year}&quarter=${quarter}`,
-        { rules },
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['role-capacity-rules', year, quarter] });
-      qc.invalidateQueries({ queryKey: ['team-capacity'] });
-    },
-  });
-}
-
-export const useCopyRoleCapacityRulesToQuarter = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: copyRoleCapacityRulesToQuarter,
-    onSuccess: (_d, v) => {
-      qc.invalidateQueries({ queryKey: ['role-capacity-rules', v.to_year, v.to_quarter] });
-      qc.invalidateQueries({ queryKey: ['capacity', 'team'] });
-    },
-  });
-};
-
-// ──────────────── Employee capacity overrides ────────────────
-
-export const useEmployeeCapacityOverrides = (params: {
-  year: number; quarter: number; employeeId?: string;
-}) =>
-  useQuery({
-    queryKey: ['employee-capacity-overrides', params.year, params.quarter, params.employeeId ?? null],
-    queryFn: () => getEmployeeCapacityOverrides({
-      year: params.year, quarter: params.quarter, employee_id: params.employeeId,
-    }),
-    enabled: Number.isFinite(params.year) && params.quarter >= 1 && params.quarter <= 4,
-  });
-
-export function useSaveEmployeeRulesBatch(year: number, quarter: number) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (employee_rules: { employee_id: string; rules: EmployeeRuleIn[] }[]) =>
-      api.put<EmployeeCapacityOverride[]>(
-        `/capacity/employee-overrides/batch?year=${year}&quarter=${quarter}`,
-        { employee_rules },
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['employee-capacity-overrides', year, quarter] });
-      qc.invalidateQueries({ queryKey: ['team-capacity'] });
-    },
-  });
-}
-
-// ──────────────── Team recalc ────────────────
-
-export const useTeamRecalc = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: recalcTeamCapacity,
-    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['capacity'] });
     },
   });

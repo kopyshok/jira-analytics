@@ -11,7 +11,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Issue, Project, PlanAudit, TeamSubgroup, ProjectStage
+from app.models import Issue, Project, TeamSubgroup, ProjectStage
 from app.services.stage_rules import Choice, choose, resolved, project_epics
 from app.schemas.issue_context import (
     IssueContextAncestor,
@@ -272,162 +272,30 @@ def _apply_subgroups(db: Session, nodes: list, issues: list) -> list:
     return nodes
 
 
-@router.get("/tree", response_model=List[IssueTreeNode])
-def get_issue_tree(
-    project_keys: Optional[str] = None,
-    teams: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    """Иерархическое дерево задач из БД.
+def _ring_breakers(rows) -> set[str]:
+    """Задачи, с которых «открывается» кольцо родителей (A → B → C → A).
 
-    Фильтры:
-    - project_keys — через запятую (PROJ1,PROJ2)
-    - teams — через запятую (Team A,Team B); объединяется через OR.
-      SQL-фильтр по ``Issue.team`` (продуктовая) ИЛИ
-      ``Issue.participating_teams`` (JSON-массив).
+    У кольца нет верха, а дерево строится сверху вниз. Из каждого кольца
+    берём одну задачу — с наименьшим ключом — и считаем её верхней: связь
+    с её родителем при построении дерева игнорируется. Остальные задачи
+    кольца оказываются её потомками и остаются в очереди.
     """
-    query = db.query(Issue).join(Project, Issue.project_id == Project.id)
-
-    if project_keys:
-        scope_keys = [k.strip() for k in project_keys.split(",") if k.strip()]
-        if scope_keys:
-            query = query.filter(Project.key.in_(scope_keys))
-
-    if teams:
-        team_list = [t.strip() for t in teams.split(",") if t.strip()]
-        if team_list:
-            clauses = []
-            for t in team_list:
-                t_json = json.dumps(t, ensure_ascii=False)
-                clauses.append(Issue.team == t)
-                clauses.append(Issue.participating_teams.like(f"%{t_json}%"))
-            query = query.filter(or_(*clauses))
-
-    matched_issues = query.all()
-    matched_ids = {i.id for i in matched_issues}
-
-    # Дотащим предков, которые не попали под фильтр, чтобы иерархия была
-    # читаемой. Такие задачи помечаются ``is_context=True`` — UI отключит
-    # редактирование, но покажет их как якоря дерева.
-    context_ids: set[str] = set()
-    frontier: set[str] = {
-        i.parent_id for i in matched_issues
-        if i.parent_id and i.parent_id not in matched_ids
-    }
-    ancestors: list[Issue] = []
-    while frontier:
-        batch = db.query(Issue).filter(Issue.id.in_(frontier)).all()
-        next_frontier: set[str] = set()
-        for a in batch:
-            if a.id in context_ids or a.id in matched_ids:
-                continue
-            context_ids.add(a.id)
-            ancestors.append(a)
-            if a.parent_id and a.parent_id not in matched_ids and a.parent_id not in context_ids:
-                next_frontier.add(a.parent_id)
-        frontier = next_frontier
-
-    issues = list(matched_issues) + ancestors
-
-    # Preload project keys once to avoid N+1 lookups.
-    project_ids = {i.project_id for i in issues if i.project_id}
-    projects = db.query(Project).filter(Project.id.in_(project_ids)).all() if project_ids else []
-    project_key_by_id = {p.id: p.key for p in projects}
-
-    by_id: dict[str, Issue] = {i.id: i for i in issues}
-
-    # Правила иерархии нужны для классификации узлов на контейнерные
-    # (родительские по типу — Эпик, Main box и т.п.) и прочие. Грузим один
-    # раз, применяем к каждому issue.
-    rules = load_rules(db)
-
-    roots: list[IssueTreeNode] = []
-    orphans: list[IssueTreeNode] = []
-    node_map: dict[str, IssueTreeNode] = {}
-
-    for issue in issues:
-        project_key = project_key_by_id.get(issue.project_id, "")
-        is_container_node = classify(rules, EvaluationInput(
-            project_key=project_key,
-            issue_type=issue.issue_type,
-            has_parent=bool(issue.parent_id),
-        ))
-        node = IssueTreeNode(
-            id=issue.id,
-            key=issue.key,
-            summary=issue.summary,
-            issue_type=issue.issue_type,
-            status=issue.status,
-            status_category=issue.status_category,
-            project_key=project_key,
-            parent_key=by_id[issue.parent_id].key if issue.parent_id and issue.parent_id in by_id else None,
-            assigned_category=issue.assigned_category,
-            category=issue.category,
-            include_in_analysis=issue.include_in_analysis if issue.include_in_analysis is not None else True,
-            status_changed_at=issue.status_changed_at.isoformat() if issue.status_changed_at else None,
-            goals=issue.goals or None,
-            is_context=issue.id in context_ids,
-            is_container=is_container_node,
-            category_verified=issue.category_verified if issue.category_verified is not None else True,
-            require_child_verification=issue.require_child_verification if issue.require_child_verification is not None else False,
-            parent_changed=bool(getattr(issue, "parent_changed", False)),
-            category_context=getattr(issue, "category_context", None),
-            category_context_key=getattr(issue, "category_context_key", None),
-        )
-        node_map[issue.id] = node
-
-    for issue in issues:
-        node = node_map[issue.id]
-        if issue.parent_id and issue.parent_id in node_map:
-            node_map[issue.parent_id].children.append(node)
-        elif issue.parent_id and issue.parent_id not in node_map:
-            # Parent exists in DB but not returned (parent of ancestor we
-            # chose not to climb further). Orphan group — rare edge case.
-            orphans.append(node)
-        else:
-            roots.append(node)
-
-    if orphans:
-        orphan_group = IssueTreeNode(
-            id="__orphans__",
-            key="",
-            summary="Без родителя",
-            issue_type="group",
-            status="",
-            project_key="",
-            children=orphans,
-        )
-        roots.insert(0, orphan_group)
-
-    # Разделяем top-level: контейнеры (по правилам из hierarchy_rules) и всё,
-    # что с детьми — остаются корнями; бездетные не-контейнеры (чистые
-    # оперативные заявки без эпика) уходят в отдельную виртуальную группу.
-    operations: list[IssueTreeNode] = []
-    roots_keep: list[IssueTreeNode] = []
-    for r in roots:
-        if r.issue_type == "group":
-            roots_keep.append(r)
+    by_id = {r.id: r for r in rows}
+    state: dict[str, int] = {}  # id -> номер прохода, в котором узел посещён
+    breakers: set[str] = set()
+    for n, start in enumerate(by_id, 1):
+        if start in state:
             continue
-        has_kids = bool(r.children)
-        if not r.is_container and not has_kids and not r.is_context:
-            operations.append(r)
-        else:
-            roots_keep.append(r)
-
-    if operations:
-        ops_group = IssueTreeNode(
-            id="__operations__",
-            key="",
-            summary="Операционная работа (без эпика)",
-            issue_type="group",
-            status="",
-            project_key="",
-            children=operations,
-        )
-        roots_keep.append(ops_group)
-
-    _apply_subgroups(db, list(node_map.values()), issues)
-    return roots_keep
+        path: list[str] = []
+        cur = start
+        while cur in by_id and cur not in state:
+            state[cur] = n
+            path.append(cur)
+            cur = by_id[cur].parent_id
+        if cur in by_id and state.get(cur) == n:
+            ring = path[path.index(cur):]
+            breakers.add(min(ring, key=lambda i: (by_id[i].key or "", i)))
+    return breakers
 
 
 def _load_context_ancestor_rows(db: Session, matched_ids: set, matched_rows, cols):
@@ -457,6 +325,26 @@ def _load_context_ancestor_rows(db: Session, matched_ids: set, matched_rows, col
                 next_frontier.add(a.parent_id)
         frontier = next_frontier
     return context
+
+
+def _ring_breaker_for(db: Session, issue: Issue) -> Optional[str]:
+    """Если задача лежит в кольце родителей — id задачи, объявленной верхом
+    этого кольца (как в ``_ring_breakers``); иначе None. Идём вверх по
+    родителям от задачи, глубина — число задач цепочки."""
+    chain: list = [issue]
+    seen = {issue.id}
+    cur = issue
+    while cur.parent_id and cur.parent_id not in seen:
+        parent = db.get(Issue, cur.parent_id)
+        if parent is None:
+            return None
+        seen.add(parent.id)
+        chain.append(parent)
+        cur = parent
+    if cur.parent_id != issue.id:
+        return None
+    ring = min(chain, key=lambda i: (i.key or "", i.id))
+    return ring.id
 
 
 @router.get("/tree/counts", response_model=TreeCountsResponse)
@@ -629,38 +517,35 @@ def get_tree_roots(
             and text_matches(r)
         )
 
+    # Кольцо родителей верха не имеет: одна его задача объявляется верхней,
+    # связь с её родителем в дереве не учитывается.
+    breakers = _ring_breakers(by_id.values())
+
+    def is_top_row(r) -> bool:
+        return (not r.parent_id) or (r.parent_id not in by_id) or r.id in breakers
+
     children_by_parent: dict[str, list] = {}
     for r in by_id.values():
-        if r.parent_id:
+        if not is_top_row(r):
             children_by_parent.setdefault(r.parent_id, []).append(r)
 
-    desc_total: dict[str, int] = {}
-    desc_match: dict[str, int] = {}
+    desc_total: dict[str, int] = {r.id: 0 for r in by_id.values()}
+    desc_match: dict[str, int] = {r.id: 0 for r in by_id.values()}
     # Сколько ниже совпавших с вкладкой задач «сменили родителя».
-    desc_moved: dict[str, int] = {}
-    def compute_desc(node_id: str) -> tuple[int, int, int]:
-        if node_id in desc_total:
-            return desc_total[node_id], desc_match[node_id], desc_moved[node_id]
-        t = 0
-        m = 0
-        mv = 0
-        for ch in children_by_parent.get(node_id, []):
-            t += 1
-            if self_match.get(ch.id):
-                m += 1
-                if ch.parent_changed:
-                    mv += 1
-            ct, cm, cmv = compute_desc(ch.id)
-            t += ct
-            m += cm
-            mv += cmv
-        desc_total[node_id] = t
-        desc_match[node_id] = m
-        desc_moved[node_id] = mv
-        return t, m, mv
-
-    for r in by_id.values():
-        compute_desc(r.id)
+    desc_moved: dict[str, int] = {r.id: 0 for r in by_id.values()}
+    # Без рекурсии: глубокая вложенность не должна упираться в предел стека.
+    # Обход сверху вниз, затем суммы собираются от листьев к верху.
+    order = [r for r in by_id.values() if is_top_row(r)]
+    for r in order:
+        order.extend(children_by_parent.get(r.id, []))
+    for r in reversed(order):
+        if is_top_row(r):
+            continue
+        pid = r.parent_id
+        matched_here = bool(self_match.get(r.id))
+        desc_total[pid] += 1 + desc_total[r.id]
+        desc_match[pid] += (1 if matched_here else 0) + desc_match[r.id]
+        desc_moved[pid] += (1 if matched_here and r.parent_changed else 0) + desc_moved[r.id]
 
     hidden = {s.strip() for s in (hidden_statuses or "").split(",") if s.strip()}
     is_archive_tab = tab in ARCHIVE_CATEGORY_CODES
@@ -668,8 +553,7 @@ def get_tree_roots(
     # Верхние строки вкладки после отбора: (строка, контекстная ли).
     candidates: list[tuple] = []
     for r in by_id.values():
-        is_top = (not r.parent_id) or (r.parent_id not in by_id)
-        if not is_top:
+        if not is_top_row(r):
             continue
         node_self_match = self_match.get(r.id, False)
         if not node_self_match and desc_match.get(r.id, 0) == 0:
@@ -700,7 +584,7 @@ def get_tree_roots(
         # Верх ветки задачи — по той же цепочке родителей, что строит дерево.
         top_id: Optional[str] = focus_id if focus_id in by_id else None
         seen: set[str] = set()
-        while top_id and by_id[top_id].parent_id in by_id and top_id not in seen:
+        while top_id and not is_top_row(by_id[top_id]) and top_id not in seen:
             seen.add(top_id)
             top_id = by_id[top_id].parent_id
         index = next((i for i, (r, _) in enumerate(candidates) if r.id == top_id), None)
@@ -800,21 +684,9 @@ def locate_issue(key: str, db: Session = Depends(get_db)):
     return LocateResponse(found=True, id=issue.id, key=issue.key, ancestor_ids=ancestors, tab=tab)
 
 
-def _issue_is_container(db: Session, issue: Issue) -> bool:
-    """True если issue совпал с контейнерным правилом (Эпик, Main box и т.п.).
-
-    Флаг остаётся в ответе дерева для компоновки (контейнер без детей —
-    всё равно корень, а не попадает в ``__operations__``), но категоризацию
-    он больше не блокирует: пользователь может присвоить категорию эпику,
-    и все потомки наследуют её через ``CategoryResolver`` (ancestor chain).
-    """
-    project = db.get(Project, issue.project_id) if issue.project_id else None
-    project_key = project.key if project else ""
-    return classify(load_rules(db), EvaluationInput(
-        project_key=project_key,
-        issue_type=issue.issue_type,
-        has_parent=bool(issue.parent_id),
-    ))
+# Что обновить на экранах, когда меняется категория или группа: от них зависят
+# карточки планирования, сценарии и портфель проектов.
+_CARD_ENTITIES = ["issues", "backlog", "planning", "projects", "analytics"]
 
 
 class ProjectClassification(BaseModel):
@@ -869,12 +741,24 @@ def classify_project(issue_id: str, body: ProjectClassification, db: Session = D
     issue.assigned_category = issue.category = BACKLOG_CATEGORY
     issue.category_verified = True
     reset_parent_context(db, issue, resolver)
-    BacklogService(db).sync_from_issue(issue)
+    backlog = BacklogService(db)
+    backlog.sync_from_issue(issue)
+    _refresh_inheriting_descendants(db, issue, resolver, backlog)
     db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": [
-        "issues", "backlog", "planning", "projects", "analytics",
-    ]})
+    event_bus.publish_nowait({"type": "entity_changed", "entities": list(_CARD_ENTITIES)})
     return {"ok": True}
+
+
+def _refresh_inheriting_descendants(
+    db: Session, issue: Issue, resolver: CategoryResolver, backlog: BacklogService,
+) -> None:
+    """Потомки без своей категории наследуют новую от ``issue``: пересчитать их
+    итоговую категорию и карточки планирования — так же, как в batch-category.
+    Ветка потомка с собственной категорией не трогается."""
+    for d in _walk_subtree_no_assigned(db, issue.id):
+        d.category = resolver.resolve_for_issue(d).category_code
+        reset_parent_context(db, d, resolver)
+        backlog.sync_from_issue(d)
 
 
 def _check_initiative_owner(issue: Issue, user) -> None:
@@ -921,7 +805,9 @@ def set_issue_category(
 
     # Auto-sync BacklogItem (create/update/delete) по эффективной
     # категории. Flush внутри сервиса, commit здесь.
-    BacklogService(db).sync_from_issue(issue, restore_project=True)
+    backlog = BacklogService(db)
+    backlog.sync_from_issue(issue, restore_project=True)
+    _refresh_inheriting_descendants(db, issue, resolver, backlog)
 
     # Snapshot attributes before commit — commit() expires them and a
     # subsequent access would trigger a reload on a potentially rotated
@@ -930,7 +816,7 @@ def set_issue_category(
     assigned_category = issue.assigned_category
     include_in_analysis = issue.include_in_analysis
     db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["issues", "analytics"]})
+    event_bus.publish_nowait({"type": "entity_changed", "entities": list(_CARD_ENTITIES)})
     return {
         "ok": True,
         "key": key,
@@ -969,7 +855,7 @@ def set_issue_subgroup(
     db.commit()
     if team:
         SubgroupResolver(db).recompute_effective(team=team)
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["issues", "analytics"]})
+    event_bus.publish_nowait({"type": "entity_changed", "entities": list(_CARD_ENTITIES)})
     return {
         "ok": True,
         "key": key,
@@ -1005,10 +891,8 @@ def set_issue_include(
 
 def _set_include_recursive(db: Session, parent_id: str, include: bool) -> None:
     """Рекурсивно обновить include_in_analysis для всех потомков."""
-    children = db.query(Issue).filter(Issue.parent_id == parent_id).all()
-    for child in children:
+    for child in _walk_subtree_all(db, parent_id):
         child.include_in_analysis = include
-        _set_include_recursive(db, child.id, include)
 
 
 def _walk_subtree_no_assigned(db: Session, root_id: str) -> list[Issue]:
@@ -1141,10 +1025,14 @@ def _collect_unverified_descendants(db: Session, parent_id: str) -> list[Issue]:
     """BFS — все потомки с category_verified=False."""
     result: list[Issue] = []
     frontier = [parent_id]
+    visited = {parent_id}
     while frontier:
         children = db.query(Issue).filter(Issue.parent_id.in_(frontier)).all()
         frontier = []
         for ch in children:
+            if ch.id in visited:
+                continue
+            visited.add(ch.id)
             if not ch.category_verified:
                 result.append(ch)
             frontier.append(ch.id)
@@ -1366,40 +1254,6 @@ def get_issue_context(
     )
 
 
-class EpicCandidateSchema(BaseModel):
-    id: str
-    key: str
-    summary: str
-    assigned_category: str
-
-
-@router.get("/tree/epic-candidates", response_model=List[EpicCandidateSchema])
-def get_epic_candidates(
-    project_keys: Optional[str] = None,
-    teams: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    """Задачи с assigned_category и хотя бы одним ребёнком — кандидаты на каскад
-    в bulk-drawer. Фильтр scope/teams тот же, что у tree/roots (primary_only).
-    """
-    base = _filter_query_by_tree_params(db.query(Issue), project_keys, teams, db, primary_only=True)
-    base = base.filter(Issue.assigned_category.isnot(None))
-    candidates = base.all()
-    # has_children check
-    ids_with_kids = {
-        cid for (cid,) in db.query(Issue.parent_id)
-        .filter(Issue.parent_id.in_({c.id for c in candidates}))
-        .distinct().all()
-    }
-    return [
-        EpicCandidateSchema(
-            id=c.id, key=c.key, summary=c.summary,
-            assigned_category=c.assigned_category,
-        )
-        for c in candidates if c.id in ids_with_kids
-    ]
-
-
 class PlanEditRequest(BaseModel):
     role_hours: Dict[str, Optional[float]]
     comment: str = Field(..., min_length=1)
@@ -1580,6 +1434,9 @@ def get_issue_children(
         raise HTTPException(status_code=404, detail="Задача не найдена")
 
     rules = load_rules(db)
+    # Раскрывают задачу из кольца родителей: его «верх» (см. _ring_breakers)
+    # в потомки не попадает — иначе дерево закольцуется.
+    ring_top = _ring_breaker_for(db, parent)
 
     team_list = [t.strip() for t in (teams or "").split(",") if t.strip()] if teams else []
     project_key_list = [k.strip() for k in (project_keys or "").split(",") if k.strip()] if project_keys else []
@@ -1598,9 +1455,10 @@ def get_issue_children(
             db.query(Issue)
             .filter(Issue.parent_id == parent_id)
             .order_by(Issue.key)
-            .limit(limit)
+            .limit(limit + 1)
             .all()
         )
+        children = [ch for ch in children if ch.id != ring_top][:limit]
         proj_keys_map = {
             p.id: p.key
             for p in db.query(Project).filter(Project.id.in_({c.project_id for c in children if c.project_id})).all()
@@ -1649,9 +1507,10 @@ def get_issue_children(
     # либо имеют tab-матчащих потомков глубже. Иерархия сохраняется — PM
     # раскрывает intermediate уровни поэтапно. Внуки НЕ всплывают в плоский
     # список (иначе дубликаты при раскрытии разных уровней).
-    direct_children = (
-        db.query(Issue).filter(Issue.parent_id == parent_id).all()
-    )
+    direct_children = [
+        c for c in db.query(Issue).filter(Issue.parent_id == parent_id).all()
+        if c.id != ring_top
+    ]
     if not direct_children:
         return []
 
@@ -1662,7 +1521,7 @@ def get_issue_children(
         batch = db.query(Issue).filter(Issue.parent_id.in_(frontier)).limit(limit * 10).all()
         next_f = []
         for d in batch:
-            if d.id in subtree:
+            if d.id in subtree or d.id == ring_top:
                 continue
             subtree[d.id] = d
             next_f.append(d.id)

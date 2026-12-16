@@ -65,12 +65,6 @@ export interface EmployeeFromJiraRequest {
   avatar_url: string | null;
 }
 
-export interface RecalcActiveResponse {
-  activated: number;
-  deactivated: number;
-  total_active: number;
-}
-
 export interface ProjectResponse {
   id: string;
   key: string;
@@ -143,12 +137,6 @@ export interface ConnectionTestResponse {
   error: string | null;
 }
 
-export interface SyncResponse {
-  status: string;
-  message: string;
-  stats: Record<string, unknown> | null;
-}
-
 export interface SyncStatusResponse {
   entity: string;
   scope: string;
@@ -159,12 +147,6 @@ export interface SyncStatusResponse {
 
 export interface WorklogReloadRequest {
   since: string;   // YYYY-MM-DD
-}
-
-export interface WorklogReloadResponse {
-  deleted: number;
-  issues_scanned: number;
-  worklogs_inserted: number;
 }
 
 export interface IssuesReloadRequest {
@@ -179,13 +161,6 @@ export interface JiraProjectItem {
   name: string;
   project_type: string | null;
   in_scope: boolean;
-}
-
-export interface JiraEpicItem {
-  key: string;
-  summary: string;
-  issue_type: string;
-  status: string;
 }
 
 // === Issue Tree ===
@@ -270,13 +245,6 @@ export interface IssueTreeCounts {
   archive: number;
 }
 
-export interface EpicCandidateApi {
-  id: string;
-  key: string;
-  summary: string;
-  assigned_category: string;
-}
-
 // === Jira Fields ===
 
 export interface JiraFieldItem {
@@ -297,40 +265,6 @@ export interface ScopeProjectResponse {
 export interface ScopeProjectBatchResponse {
   added: number;
   removed: number;
-}
-
-export interface ScopeRootResponse {
-  id: string;
-  category_code: string;
-  jira_issue_key: string;
-  jira_issue_id: string | null;
-  project_key: string | null;
-  is_enabled: boolean;
-}
-
-export interface CategoryOverrideResponse {
-  id: string;
-  jira_issue_key: string;
-  category_code: string;
-  comment: string | null;
-}
-
-// === Analytics ===
-
-export interface AggregateRowResponse {
-  key: string;
-  label: string;
-  total_hours: number;
-  worklog_count: number;
-}
-
-export interface ContextSwitchRowResponse {
-  employee_id: string;
-  employee_name: string;
-  total_worklogs: number;
-  distinct_projects: number;
-  distinct_categories: number;
-  switches: number;
 }
 
 // === Mapping ===
@@ -374,37 +308,6 @@ export interface AbsenceCreateRequest {
   hours_total?: number;
 }
 
-export interface RoleRuleIn {
-  role: string | null;
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface RoleRulesBatchRequest {
-  rules: RoleRuleIn[];
-}
-
-export interface EmployeeRuleIn {
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface EmployeeRulesBatchRequest {
-  employee_rules: { employee_id: string; rules: EmployeeRuleIn[] }[];
-}
-
-export interface RoleRulesValidationError {
-  role: string | null;
-  sum: number;
-  expected: number;
-}
-
-export interface EmployeeRulesValidationError {
-  employee_id: string;
-  sum: number;
-  expected: number;
-}
-
 export interface MandatoryWorkType {
   id: string;
   code: string;
@@ -429,51 +332,6 @@ export interface MandatoryWorkTypeUpdate {
   is_active?: boolean;
   sort_order?: number;
   subtracts_from_pool?: boolean;
-}
-
-export interface RoleCapacityRule {
-  id: string;
-  year: number;
-  quarter: number;
-  role: EmployeeRole | null;
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface RoleCapacityRuleCreate {
-  year: number;
-  quarter: number;
-  role: EmployeeRole | null;
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface EmployeeCapacityOverride {
-  id: string;
-  year: number;
-  quarter: number;
-  employee_id: string;
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface EmployeeCapacityOverrideCreate {
-  year: number;
-  quarter: number;
-  employee_id: string;
-  work_type_id: string;
-  percent_of_norm: number;
-}
-
-export interface CopyRulesRequest {
-  from_year: number;
-  from_quarter: number;
-  to_year: number;
-  to_quarter: number;
-}
-
-export interface CopyRulesResponse {
-  created: number;
 }
 
 export interface MonthlyCapacityResponse {
@@ -1028,13 +886,6 @@ export function periodToParams(p: QuarterPeriod): Record<string, string> {
   return params;
 }
 
-export function currentQuarterPeriod(): QuarterPeriod {
-  const now = new Date();
-  const m = now.getMonth() + 1; // 1-12
-  const q = m <= 3 ? 1 : m <= 6 ? 2 : m <= 9 ? 3 : 4;
-  return { year: now.getFullYear(), quarter: q as 1 | 2 | 3 | 4 };
-}
-
 // ─── Dashboard response types ─────────────────────────────────────────────
 
 export interface ProjectAssignee {
@@ -1320,38 +1171,6 @@ export interface IssueChildNode {
   assigned_category: string | null;
   include_in_analysis: boolean;
 }
-
-// === Bulk triage operations ===
-
-export type BulkFilter = {
-  project_keys?: string[];
-  teams?: string[];
-  statuses?: string[];
-  status_changed_before?: string;
-  only_unverified?: boolean;
-  only_no_assigned?: boolean;
-};
-
-export type BulkPreviewItem = {
-  id: string;
-  key: string;
-  summary: string;
-  status: string;
-  status_changed_at: string | null;
-  category: string | null;
-  assigned_category: string | null;
-  project_key: string;
-};
-
-export type BulkPreviewResponse = {
-  total: number;
-  truncated: boolean;
-  items: BulkPreviewItem[];
-};
-
-export type BulkApplyResponse = { updated: number; archived_ids: string[] };
-export type BulkAcceptResponse = { applied: number; skipped_no_suggestion: number };
-export type BulkCascadeResponse = { applied: number; skipped_ancestors: number };
 
 // === Dashboard Hours Balance ===
 

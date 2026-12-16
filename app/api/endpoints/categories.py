@@ -4,13 +4,22 @@ from typing import Optional, List
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.core.auth_deps import require_admin
 from app.database import get_db
 from app.models.category import Category
+from app.models.category_override import CategoryOverride
+from app.models.issue import Issue
+from app.models.scope_root import ScopeRoot
 from app.services.categories import CategoryInputCode
 
 router = APIRouter()
+
+# Категории, на которые опирается логика сервиса (бэклог, архив, списания без задач).
+# Флаг is_system стоит не у всех, поэтому список зашит здесь.
+PROTECTED_CODES = {"initiatives_rfa", "archive", "archive_target", "unfilled_worklog"}
 
 
 # --- Schemas ---
@@ -111,7 +120,7 @@ def list_categories(db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=CategoryResponse, status_code=201)
-def create_category(body: CategoryCreate, db: Session = Depends(get_db)):
+def create_category(body: CategoryCreate, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     """Создать категорию."""
     existing = db.query(Category).filter(Category.code == body.code).first()
     if existing:
@@ -137,7 +146,9 @@ def create_category(body: CategoryCreate, db: Session = Depends(get_db)):
 
 
 @router.put("/{category_id}", response_model=CategoryResponse)
-def update_category(category_id: str, body: CategoryUpdate, db: Session = Depends(get_db)):
+def update_category(
+    category_id: str, body: CategoryUpdate, db: Session = Depends(get_db), _admin=Depends(require_admin),
+):
     """Обновить категорию."""
     cat = db.get(Category, category_id)
     if not cat:
@@ -165,13 +176,24 @@ def update_category(category_id: str, body: CategoryUpdate, db: Session = Depend
 
 
 @router.delete("/{category_id}")
-def delete_category(category_id: str, db: Session = Depends(get_db)):
+def delete_category(category_id: str, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     """Удалить категорию (системные нельзя)."""
     cat = db.get(Category, category_id)
     if not cat:
         raise HTTPException(status_code=404, detail="Категория не найдена")
     if cat.is_system:
         raise HTTPException(status_code=400, detail="Системную категорию нельзя удалить")
+    if cat.code in PROTECTED_CODES:
+        raise HTTPException(status_code=409, detail="Категория нужна для работы сервиса, удалить её нельзя")
+    tasks = db.query(Issue).filter(or_(Issue.category == cat.code, Issue.assigned_category == cat.code)).count()
+    roots = db.query(ScopeRoot).filter(ScopeRoot.category_code == cat.code).count()
+    overrides = db.query(CategoryOverride).filter(CategoryOverride.category_code == cat.code).count()
+    if tasks or roots or overrides:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Категория используется: задач {tasks}, корней {roots}, переопределений {overrides}. "
+                    "Сначала переназначьте их в другую категорию."),
+        )
     db.delete(cat)
     db.commit()
     return {"ok": True}

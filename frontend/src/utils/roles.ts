@@ -2,9 +2,6 @@ import type { Role } from '../types/api';
 import { currentSkin } from './constants';
 import { readableInk, readablePair, type ReadablePair } from './readableColor';
 
-export const rolesToMap = (roles: Role[]) =>
-  Object.fromEntries(roles.map(r => [r.code, r]));
-
 export const getRoleLabel = (roles: Role[], code: string | null | undefined) =>
   code ? (roles.find(r => r.code === code)?.label ?? code) : '—';
 

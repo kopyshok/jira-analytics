@@ -54,10 +54,12 @@ export function useSaveGenericSetting() {
   });
 }
 
-export function useGenericSetting(key: string) {
+/** Общие настройки читает только админ: на странице для остальных передайте enabled=false. */
+export function useGenericSetting(key: string, enabled = true) {
   return useQuery({
     queryKey: ['settings', 'generic', key],
     queryFn: () => getGenericSetting(key),
+    enabled,
   });
 }
 

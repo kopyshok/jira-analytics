@@ -29,7 +29,6 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Iterable
 
 from sqlalchemy.orm import Session
 
@@ -133,14 +132,6 @@ class ReleaseNoteSeeder:
 def seed_from_files(db: Session, source_dir: Path | None = None) -> dict[str, int]:
     """Helper для одноразового вызова из lifespan / CLI."""
     return ReleaseNoteSeeder(db, source_dir).seed()
-
-
-def known_versions(source_dir: Path | None = None) -> Iterable[str]:
-    """Все версии, для которых есть файлы (по имени файла)."""
-    src = source_dir or _DEFAULT_DIR
-    if not src.is_dir():
-        return []
-    return sorted(p.stem for p in src.glob("v*.json"))
 
 
 def seed_with_retry(

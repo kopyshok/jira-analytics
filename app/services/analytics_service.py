@@ -117,14 +117,6 @@ class AnalyticsService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _apply_date_filter(self, query, start: Optional[datetime], end: Optional[datetime]):
-        """Применить фильтр по периоду к запросу Worklog."""
-        if start:
-            query = query.filter(Worklog.started_at >= start)
-        if end:
-            query = query.filter(Worklog.started_at <= end)
-        return query
-
     def _apply_team_filter(
         self,
         query,
@@ -252,6 +244,7 @@ class AnalyticsService:
             return empty_response
 
         from app.services.allocation_estimates import effective_estimate_hours
+        from app.services.project_quarters import plan_view
 
         alloc_objs = (
             self.db.query(ScenarioAllocation)
@@ -262,21 +255,17 @@ class AnalyticsService:
             )
             .all()
         )
-        # Несколько allocations на один issue (разные approved сценарии) —
-        # берём максимум как «целевой план» по этой инициативе. Override на
-        # allocation приоритетнее BacklogItem.estimate_*.
+        # Один проект могут утвердить несколько команд, у каждой свои часы.
         from app.services.quarter_results import dashboard_results
         results = dashboard_results(self.db, alloc_objs, scenario_teams, year, quarter)
         plan_by_issue: dict[str, float] = {}
-        for a in alloc_objs:
+        for a in plan_view(self.db, alloc_objs):
             bi = a.backlog_item
             if bi is None or bi.issue_id is None:
                 continue
-            eff = effective_estimate_hours(a)
-            total = eff["analyst"] + eff["dev"] + eff["qa"] + eff["opo"]
-            prev = plan_by_issue.get(bi.issue_id, 0.0)
-            if total > prev or bi.issue_id in results and bi.issue_id not in plan_by_issue:
-                plan_by_issue[bi.issue_id] = total
+            total = sum(effective_estimate_hours(a).values())
+            if total > 0 or bi.issue_id in results:
+                plan_by_issue[bi.issue_id] = plan_by_issue.get(bi.issue_id, 0.0) + total
 
         if not plan_by_issue:
             return empty_response
@@ -365,7 +354,7 @@ class AnalyticsService:
             chain: list[str] = []
             cur = nid
             root: str | None = None
-            while cur in node_parent:
+            while cur in node_parent and cur not in chain:
                 chain.append(cur)
                 parent = node_parent[cur]
                 if parent in issue_id_set:

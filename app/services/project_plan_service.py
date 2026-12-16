@@ -71,7 +71,7 @@ class ProjectPlanService:
         windows = dict.fromkeys(ids, member_windows(self._db, project_teams, q_end))
         bd = role_breakdown(
             self._db, plan_ids, ids, subtree, q_end, team_ids,
-            member_windows=windows,
+            member_windows=windows, all_quarters=True,
         )
         _combine_stages(bd, peers)
         bd = bd[root.id]
@@ -114,10 +114,8 @@ class ProjectPlanService:
             mine = [(a, k) for a, t, k in rows if ref and a.scenario_id == ref.id]
             if not mine:
                 continue
-            from app.services.project_quarters import approved_items
-            frozen = approved_items(self._db, ref.id) if ref.status == "approved" else {}
-            hours = [frozen[a.backlog_item_id][2] if a.backlog_item_id in frozen else effective_estimate_hours(a)
-                     for a, _ in mine]
+            from app.services.project_quarters import plan_view
+            hours = [effective_estimate_hours(a) for a in plan_view(self._db, (a for a, _ in mine))]
             out.append({
                 "team": team,
                 "status": ref.status,
@@ -187,7 +185,7 @@ class ProjectPlanService:
             windows_by_root[peer] = windows_by_root[rid]
         per_project = role_breakdown(
             self._db, plan_ids, stage_ids, subtree, q_end, team_ids_by_root,
-            member_windows=windows_by_root,
+            member_windows=windows_by_root, all_quarters=True,
         )
 
         _combine_stages(per_project, peers)

@@ -326,6 +326,13 @@ async def _discover_field_id(jira, db: Session, setting_key: str, field_name: st
     return None
 
 
+def _own_team_only(user, item: BacklogItem) -> None:
+    """Руководитель (manager) правит только строки своей команды; остальные роли без ограничений."""
+    team = item.issue.team if item.issue else item.team
+    if getattr(user, "role", None) == "manager" and team and team != user.default_team:
+        raise HTTPException(403, "Изменять можно только задачи своей команды")
+
+
 def _recompute_total(item: BacklogItem) -> None:
     """Пересчитать denormalized ``estimate_hours`` из per-role часов."""
     total = sum(
@@ -855,6 +862,13 @@ def list_backlog_items(
     }
     ranks = project_priorities(db, backlog_issue_ids | outside_parent_ids, teams_list, period)
     choices = team_choices(db, team)
+    all_choices: dict[str, dict[str, bool]] = {}
+    if not team:
+        # Несколько команд или все: проект в плане, если включён хотя бы у одной из них.
+        for t, pid, included in db.query(
+            TeamProjectPlanning.team, TeamProjectPlanning.project_id, TeamProjectPlanning.included
+        ):
+            all_choices.setdefault(t, {})[pid] = included
     external = {i.issue_id: i for i in db.query(BacklogItem).filter(
         BacklogItem.issue_id.in_(outside_parent_ids & ranks.keys())
     )} if outside_parent_ids else {}
@@ -869,6 +883,10 @@ def list_backlog_items(
             target.subgroup_id = people.subgroup_id
             if team and team in ranks[item.issue_id] and item.archived_at is None:
                 target.project_included = project_available(item, choices, lock_enabled)
+            elif not team and item.archived_at is None:
+                target.project_included = any(
+                    project_available(item, all_choices.get(t, {}), lock_enabled) for t in ranks[item.issue_id]
+                )
 
     parent_context_map: dict[str, ParentContextSchema] = {}
     if outside_parent_ids:
@@ -1306,9 +1324,11 @@ def list_project_stages(team: str = Query(min_length=1, max_length=200), db: Ses
 @router.put("/stages/{key}")
 def set_project_stage(
     key: str, data: StageEdit, db: Session = Depends(get_db),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
+    event_bus: EventBroadcaster = Depends(get_event_bus), current_user=Depends(get_current_user),
 ):
     """Сохранить этапы внутри сервиса без записи в Jira."""
+    if getattr(current_user, "role", None) == "manager" and current_user.default_team != data.team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
     save_stage(db, key, data)
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["issues", "backlog", "planning", "projects"]})
     return {"ok": True}
@@ -1373,8 +1393,7 @@ def update_backlog_item(
     people_fields = {"assignee_employee_id", "developer_employee_id", "customer"}
     if item.issue and _initiative(item.issue) and people_fields.intersection(patch):
         raise HTTPException(409, "Укажите участников проекта для выбранной команды")
-    if item.issue and getattr(current_user, "role", None) == "manager" and item.issue.team != current_user.default_team:
-        raise HTTPException(403, "Изменять можно только задачи своей команды")
+    _own_team_only(current_user, item)
     if not patch:
         return _item_response(db, item)
 
@@ -1420,6 +1439,7 @@ def update_backlog_item(
 def delete_backlog_item(
     item_id: str,
     db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
 ):
     """Удалить элемент бэклога.
 
@@ -1432,6 +1452,22 @@ def delete_backlog_item(
     item = repo.get(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Backlog item not found")
+    _own_team_only(current_user, item)
+    if item.issue_id:
+        raise HTTPException(409, "Задача пришла из Jira: уберите её в архив")
+    # Фазы ресурсных планов уходят вместе со строкой (каскад в базе) — молча стирать их нельзя.
+    from app.models.resource_plan import ResourcePlan
+    from app.models.resource_plan_assignment import ResourcePlanAssignment
+    plans = (
+        db.query(ResourcePlan.label, PlanningScenario.name)
+        .join(ResourcePlanAssignment, ResourcePlanAssignment.plan_id == ResourcePlan.id)
+        .outerjoin(PlanningScenario, PlanningScenario.id == ResourcePlan.scenario_id)
+        .filter(ResourcePlanAssignment.backlog_item_id == item_id)
+        .distinct().all()
+    )
+    if plans:
+        names = ", ".join(sorted({label or name or "ресурсный план" for label, name in plans}))
+        raise HTTPException(409, f"У идеи есть фазы в ресурсных планах ({names}): сначала уберите их из планов")
 
     approved_scenarios = (
         db.query(PlanningScenario)
@@ -1546,42 +1582,12 @@ def link_jira(
     return _item_response(db, item)
 
 
-@router.post("/{item_id}/unlink-jira", response_model=BacklogItemResponse)
-def unlink_jira(
-    item_id: str,
-    db: Session = Depends(get_db),
-):
-    """Сбросить связь BacklogItem с Jira-задачей.
-
-    ``issue_id`` обнуляется, локальные оценки сохраняются — PM может
-    допилить их вручную.
-    """
-    item = (
-        db.query(BacklogItem)
-        .options(
-            joinedload(BacklogItem.issue),
-            joinedload(BacklogItem.assignee),
-            joinedload(BacklogItem.developer),
-        )
-        .filter(BacklogItem.id == item_id)
-        .first()
-    )
-    if item is None:
-        raise HTTPException(status_code=404, detail="Backlog item not found")
-
-    if item.issue is not None:
-        item.team = item.issue.team
-    item.issue_id = None
-    db.commit()
-    db.refresh(item)
-    return _item_response(db, item)
-
-
 @router.post("/{item_id}/archive", response_model=BacklogItemResponse)
 def archive_backlog_item(
     item_id: str,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Архивировать инициативу — скрыть из активного бэклога.
 
@@ -1599,6 +1605,7 @@ def archive_backlog_item(
     )
     if item is None:
         raise HTTPException(status_code=404, detail="Backlog item not found")
+    _own_team_only(current_user, item)
 
     if item.archived_at is None and item.issue and _initiative(item.issue):
         # Утверждение прошлого квартала не блокирует архив. Защищаем также старые этапы.
@@ -1616,6 +1623,7 @@ def archive_backlog_item(
                for s in plans):
             raise HTTPException(409, "Проект выбран в черновике или включён в текущий либо будущий план")
         item.archived_at = datetime.utcnow()
+        item.archived_manually = True
         db.commit()
         event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning", "projects"]})
     elif item.archived_at is None:
@@ -1643,6 +1651,7 @@ def archive_backlog_item(
                 },
             )
         item.archived_at = datetime.utcnow()
+        item.archived_manually = True
         # Убрать из черновиков сразу — иначе элемент остаётся доступным
         # для включения в план до следующего пересчёта маппинга.
         # Утверждённые сценарии уже отсеяны проверкой выше (HTTP 422).
@@ -1661,10 +1670,6 @@ def archive_backlog_item(
         event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning"]})
         db.refresh(item)
     return _item_response(db, item)
-
-
-class PlanningModeRequest(BaseModel):
-    mode: str  # 'whole' | 'by_epics'
 
 
 class IncludedRequest(BaseModel):
@@ -1785,59 +1790,13 @@ def _reconcile_mode(db: Session, item_id: str) -> None:
         svc._ensure_draft_allocations(item_id)
 
 
-@router.patch("/{item_id}/planning-mode")
-def set_planning_mode(
-    item_id: str,
-    payload: PlanningModeRequest,
-    db: Session = Depends(get_db),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
-):
-    """Переключить режим планирования RFA: whole (целиком) или by_epics (по эпикам).
-
-    При переходе в «по эпикам» сам RFA-родитель по умолчанию становится
-    контекстом (исчезает из сценариев) — в план идут дочерние Эпики. Вернуть
-    родителя можно галочкой «Включить саму RFA» (для непокрытых кварталов).
-    """
-    if payload.mode not in ("whole", "by_epics"):
-        raise HTTPException(422, "mode must be 'whole' or 'by_epics'")
-
-    def work() -> dict:
-        bi = db.query(BacklogItem).filter_by(id=item_id).one_or_none()
-        if bi is None:
-            raise HTTPException(404, "BacklogItem not found")
-        if bi.issue and _initiative(bi.issue):
-            raise HTTPException(409, "Планирование проекта настраивается отдельно для каждой команды")
-        if (
-            payload.mode == "whole"
-            and multi_team_lock_enabled(db)
-            and issue_is_multi_team(bi.issue)
-        ):
-            raise HTTPException(
-                409,
-                "Мультикомандную RFA нельзя планировать целиком — только по Эпикам",
-            )
-        bi.planning_mode = payload.mode
-        # by_epics → родитель по умолчанию контекст; whole → флаг участия не нужен.
-        bi.included_in_planning = payload.mode != "by_epics"
-        db.flush()
-        _reconcile_mode(db, item_id)
-        result_mode = bi.planning_mode
-        result_included = bi.included_in_planning
-        db.commit()
-        return {"id": item_id, "planning_mode": result_mode, "included_in_planning": result_included}
-
-    # Выравнивание черновиков перебирает весь бэклог — в пуле потоков.
-    result = work()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning"]})
-    return result
-
-
 @router.patch("/{item_id}/included")
 def set_included(
     item_id: str,
     payload: IncludedRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Галочка «В план» для любой задачи бэклога.
 
@@ -1850,6 +1809,7 @@ def set_included(
         bi = db.query(BacklogItem).filter_by(id=item_id).one_or_none()
         if bi is None:
             raise HTTPException(404, "BacklogItem not found")
+        _own_team_only(current_user, bi)
         if bi.issue and _initiative(bi.issue):
             raise HTTPException(409, "Выберите команду и измените участие проекта в её бэклоге")
         if payload.included and bi.id in _include_locked_ids([bi], multi_team_lock_enabled(db)):
@@ -1875,6 +1835,7 @@ def restore_backlog_item(
     item_id: str,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Восстановить инициативу из архива в активный бэклог.
 
@@ -1894,6 +1855,7 @@ def restore_backlog_item(
     )
     if item is None:
         raise HTTPException(status_code=404, detail="Backlog item not found")
+    _own_team_only(current_user, item)
 
     if item.archived_at is not None:
         if item.issue is not None and item.issue.category not in TRACKED_CATEGORIES and not stage_parent(item.issue):
@@ -1913,27 +1875,8 @@ def restore_backlog_item(
                 ),
             )
         item.archived_at = None
+        item.archived_manually = False
         db.commit()
         event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog"]})
         db.refresh(item)
     return _item_response(db, item)
-
-@router.get("/preview/facts")
-def preview_facts(team: str, year: int = Query(ge=2000, le=2098), quarter: int = Query(ge=1,le=4), db: Session = Depends(get_db)):
-    from datetime import date,timedelta
-    from app.services.plan_common import subtree_ids,chunked
-    from app.services.team_membership import member_intervals,day_in_intervals
-    from app.models import Worklog,Issue
-    start=date(year,3*quarter-2,1)
-    end=date(year+quarter//4,quarter%4*3+1,1)
-    periods=member_intervals(db,[team],start,end-timedelta(days=1))
-    keys=dict(db.query(Issue.id,Issue.key).filter(Issue.team==team,Issue.issue_type.in_(EPICS)).all())
-    from app.services.stage_rules import project_only
-    trees=project_only(db,subtree_ids(db,list(keys)))
-    owners={child:keys[root] for root,children in trees.items() for child in children}
-    result={}
-    for ids in chunked(list(owners)):
-        for iid,emp,when,hours in db.query(Worklog.issue_id,Worklog.employee_id,Worklog.started_at,Worklog.hours).filter(Worklog.issue_id.in_(ids),Worklog.started_at>=start,Worklog.started_at<end):
-            amounts=result.setdefault(owners[iid],[0,0])
-            amounts[0 if day_in_intervals(when.date(),periods.get(emp,[])) else 1]+=hours or 0
-    return result

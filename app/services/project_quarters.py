@@ -71,6 +71,39 @@ def view_hours(alloc, hours):
     return row
 
 
+def plan_view(db: Session, allocations) -> list:
+    """Строки сценариев для расчётов: у утверждённых часы из последней версии.
+
+    Оценки в Jira продолжают меняться после утверждения, поэтому живую карточку
+    берём только у черновиков и у строк, которых в версии нет.
+    """
+    rows = list(allocations)
+    approved = [sid for sid, in db.query(PlanningScenario.id).filter(
+        PlanningScenario.id.in_({a.scenario_id for a in rows}), PlanningScenario.status == "approved")]
+    frozen = {sid: approved_hours(db, sid) for sid in approved}
+    out = []
+    for alloc in rows:
+        hours = frozen.get(alloc.scenario_id, {}).get(alloc.backlog_item_id)
+        same = hours is None or hours == effective_estimate_hours(alloc) and (
+            not alloc.included_flag or alloc.planned_hours == sum(hours.values()))
+        out.append(alloc if same else view_hours(alloc, hours))
+    return out
+
+
+def approved_by_issue(db: Session, plan: PlanningScenario) -> dict:
+    """Утверждённые часы по задачам. У проекта старые строки этапов сложены один раз.
+
+    Сценарий, утверждённый до появления версий, читаем по его строкам.
+    """
+    hours = approved_hours(db, plan.id) or {
+        a.backlog_item_id: effective_estimate_hours(a)
+        for a in db.query(ScenarioAllocation).options(joinedload(ScenarioAllocation.backlog_item))
+        .filter(ScenarioAllocation.scenario_id == plan.id, ScenarioAllocation.included_flag.is_(True))}
+    by_issue = {iid: hours[bid] for bid, iid in db.query(BacklogItem.id, BacklogItem.issue_id)
+                .filter(BacklogItem.id.in_(hours)) if iid}
+    return {**by_issue, **period_hours(db, plan)}
+
+
 def period_hours(db: Session, plan: PlanningScenario) -> dict:
     """Часы для бэклога, в том числе из прежнего сценария без явной оценки."""
     groups = defaultdict(list)

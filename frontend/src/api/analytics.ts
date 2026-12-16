@@ -7,12 +7,6 @@ import type {
 } from '../types/api';
 import { periodToParams } from '../types/api';
 
-export type TeamFilterParams = {
-  teams?: string;
-  match_employees?: boolean;
-  match_issues?: boolean;
-};
-
 export function fetchDashboardProjects(
   period: QuarterPeriod,
   teams?: Record<string, string>,

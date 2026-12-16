@@ -198,10 +198,9 @@ def export_rows(db, scenario, allocations):
 
     available = {i.id: i for i in candidates(db, scenario)}
     rows = {a.backlog_item_id: a for a in allocations if a.included_flag or a.backlog_item_id in available}
-    from app.services.project_quarters import approved_items, view_hours
+    from app.services.project_quarters import plan_view, view_hours
     if scenario.status != "draft":
-        frozen = approved_items(db, scenario.id)
-        return [view_hours(a, frozen[bid][2]) if bid in frozen else a for bid, a in rows.items()]
+        return plan_view(db, rows.values())
 
     estimates = scenario_estimates(db, scenario)
 

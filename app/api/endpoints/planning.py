@@ -39,7 +39,6 @@ from app.models import (
     RoleCapacityRule,
     ScenarioAbsenceSnapshot,
     ScenarioAllocation,
-    ScenarioAllocationBreakdownSnapshot,
     ScenarioCapacitySnapshot,
     ScenarioRevision,
     ScenarioRevisionItem,
@@ -612,11 +611,13 @@ def _append_candidates(db, scenario, items, offset=0):
 def create_scenario(
     data: ScenarioCreate,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Создать draft-сценарий. В allocations кладутся доступные строки бэклога
     c ``included_flag=False, planned_hours=0`` — PM отмечает нужные галочками.
     """
+    quarter_results.require_team(user, data.team)
     scenario = PlanningScenario(
         name=data.name,
         year=data.year,
@@ -916,13 +917,8 @@ def approve_scenario(
 
     # Помечаем существующие ResourcePlan этого сценария как stale —
     # утверждение могло изменить состав инициатив, нужно пересчитать.
-    from app.models import ResourcePlan
-    plans_to_stale = db.query(ResourcePlan).filter(
-        ResourcePlan.scenario_id == scenario_id,
-        ResourcePlan.status != "stale",
-    ).all()
-    for p in plans_to_stale:
-        p.status = "stale"
+    from app.services.team_estimates import mark_plans_stale
+    plans_to_stale = mark_plans_stale(db, scenario_id)
 
     # Cleanup при approve.
     # 1) Descendants утверждённых инициатив — из всех черновых и текущего
@@ -1217,6 +1213,8 @@ def revert_scenario(
     begin_plan_change(db)
     scenario = db.get(PlanningScenario, scenario_id, with_for_update=True)
     quarter_results.check_team(scenario, user)
+    if scenario.status != "approved":
+        raise HTTPException(409, "Сценарий уже в черновике. Обновите страницу")
 
     from app.services.project_quarters import approved_items
     from app.services.team_estimates import set_hours
@@ -1408,10 +1406,8 @@ def list_scenario_allocations(
         .all()
     )
     if scenario.status == "approved":
-        from app.services.project_quarters import approved_items, view_hours
-        snapshots = approved_items(db, scenario.id)
-        rows = [(view_hours(alloc, snapshots[item.id][2]) if item.id in snapshots else alloc, item)
-                for alloc, item in rows]
+        from app.services.project_quarters import plan_view
+        rows = list(zip(plan_view(db, (alloc for alloc, _ in rows)), (item for _, item in rows)))
     # Lookup для автоматического разрешения роли по имени из Jira, когда
     # assignee_employee_id не заполнен вручную.
     active_employees = db.query(Employee).filter(Employee.is_active == True).all()  # noqa: E712
@@ -1480,6 +1476,7 @@ def reorder_allocations(
     scenario_id: str,
     body: AllocationsReorderBody,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
 ):
     """Перетащили строки мышкой — переписываем ``sort_order`` подряд: 1, 2, 3, …
 
@@ -1491,6 +1488,7 @@ def reorder_allocations(
     scenario = db.get(PlanningScenario, scenario_id)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
+    quarter_results.check_team(scenario, user)
     _require_draft(scenario)
 
     allocs = (
@@ -1532,6 +1530,7 @@ def patch_allocation(
     alloc_id: str,
     data: AllocationPatch,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Обновить одну раскладку: toggle ``included`` и/или задать ``planned_hours``.
@@ -1544,6 +1543,7 @@ def patch_allocation(
     scenario = db.get(PlanningScenario, scenario_id, with_for_update=True)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
+    quarter_results.check_team(scenario, user)
     _require_draft(scenario)
 
     alloc = db.get(ScenarioAllocation, alloc_id)
@@ -1607,11 +1607,12 @@ def patch_allocation(
 
     if "planned_hours" in patch:
         alloc.planned_hours = patch["planned_hours"]
-    from app.services.team_estimates import apply as apply_project_estimates
+    from app.services.team_estimates import apply as apply_project_estimates, mark_plans_stale
     apply_project_estimates(db, scenario)
+    stale = mark_plans_stale(db, scenario_id)
 
     db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"]})
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"] + ["resource_planning"] * bool(stale)})
     # Re-load with issue join for response.
     item = (
         db.query(BacklogItem)
@@ -1914,47 +1915,6 @@ def list_scenario_revisions(
     return result
 
 
-@router.delete(
-    "/scenarios/{scenario_id}/revisions/{revision_id}",
-    status_code=204,
-)
-def delete_revision(
-    scenario_id: str,
-    revision_id: str,
-    db: Session = Depends(get_db),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
-):
-    """Удалить ревизию: каскад на все snapshot-таблицы + перепривязка parent."""
-    rev = db.query(ScenarioRevision).filter_by(id=revision_id, scenario_id=scenario_id).first()
-    if not rev:
-        raise HTTPException(status_code=404, detail="Revision not found")
-
-    parent_id = rev.parent_revision_id
-
-    # Re-link children to deleted revision's parent
-    db.query(ScenarioRevision).filter(
-        ScenarioRevision.parent_revision_id == revision_id
-    ).update(
-        {"parent_revision_id": parent_id},
-        synchronize_session=False,
-    )
-
-    db.delete(rev)
-    db.flush()
-
-    # If approved scenario has no remaining revisions → revert to draft
-    remaining = db.query(ScenarioRevision).filter_by(scenario_id=scenario_id).count()
-    if remaining == 0:
-        scenario = db.get(PlanningScenario, scenario_id)
-        if scenario and scenario.status == "approved":
-            scenario.status = "draft"
-            apply_exclusions(db, scenario)
-
-    db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"]})
-    return None
-
-
 def _state_at_revision(scenario_id: str, revision_number: int, db: Session) -> dict[str, str]:
     """Восстановить набор включённых инициатив на момент ревизии N.
 
@@ -2129,76 +2089,6 @@ def diff_scenario_revisions(
     )
 
 
-@router.get("/scenarios/{scenario_id}/revisions/{revision_id}/diff")
-def diff_revision(
-    scenario_id: str,
-    revision_id: str,
-    against: Optional[str] = Query(
-        None, description="ID ревизии для сравнения; по умолчанию parent_revision_id"
-    ),
-    db: Session = Depends(get_db),
-):
-    """Diff между двумя ревизиями того же сценария по snapshot-таблицам."""
-    rev = db.query(ScenarioRevision).filter_by(id=revision_id, scenario_id=scenario_id).first()
-    if not rev:
-        raise HTTPException(status_code=404, detail="Revision not found")
-    against_id = against or rev.parent_revision_id
-    if not against_id:
-        return {
-            "allocations": {"added": [], "removed": [], "changed": []},
-            "team": {"added": [], "removed": [], "role_changed": []},
-            "rules": {"added": [], "removed": [], "changed": []},
-            "external_qa_total_hours": {"before": 0.0, "after": 0.0},
-            "capacity_changes": [],
-        }
-    against_rev = db.query(ScenarioRevision).filter_by(
-        id=against_id, scenario_id=scenario_id
-    ).first()
-    if not against_rev:
-        raise HTTPException(
-            status_code=404, detail="Against revision not found in same scenario"
-        )
-    from app.services.snapshot_differ import SnapshotDiffer
-    return SnapshotDiffer(db).diff(revision_id=revision_id, against_revision_id=against_id)
-
-
-@router.get("/scenarios/{scenario_id}/revisions/{revision_id}/breakdown")
-def get_revision_breakdown(
-    scenario_id: str,
-    revision_id: str,
-    db: Session = Depends(get_db),
-):
-    """Debug-view помесячного breakdown allocation по ролям и сотрудникам."""
-    rev = db.query(ScenarioRevision).filter_by(id=revision_id, scenario_id=scenario_id).first()
-    if not rev:
-        raise HTTPException(status_code=404, detail="Revision not found")
-    rows = (
-        db.query(ScenarioAllocationBreakdownSnapshot)
-        .filter_by(revision_id=revision_id)
-        .order_by(
-            ScenarioAllocationBreakdownSnapshot.allocation_id,
-            ScenarioAllocationBreakdownSnapshot.month,
-            ScenarioAllocationBreakdownSnapshot.role,
-        )
-        .all()
-    )
-    return {
-        "revision_id": revision_id,
-        "algo_version": rev.algo_version,
-        "rows": [
-            {
-                "allocation_id": r.allocation_id,
-                "month": r.month,
-                "role": r.role,
-                "employee_id": r.employee_id,
-                "is_external": r.is_external,
-                "hours": r.hours,
-            }
-            for r in rows
-        ],
-    }
-
-
 @router.get(
     "/scenarios/{scenario_id}/continuation-info",
     response_model=ContinuationInfoResponse,
@@ -2217,12 +2107,14 @@ def patch_allocation_override(
     allocation_id: str,
     body: AllocationOverrideRequest,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Перезаписать оценки allocation per-role. Запрещено для approved (409)."""
     scenario = db.get(PlanningScenario, scenario_id)
     if scenario is None:
         raise HTTPException(status_code=404, detail="scenario not found")
+    quarter_results.check_team(scenario, user)
     if scenario.status == "approved":
         raise HTTPException(status_code=409, detail="approved scenarios are read-only")
 
@@ -2243,6 +2135,9 @@ def patch_allocation_override(
         eff = effective_estimate_hours(alloc)
         alloc.planned_hours = eff["analyst"] + eff["dev"] + eff["qa"] + eff["opo"]
 
+    from app.services.team_estimates import mark_plans_stale
+    stale = mark_plans_stale(db, scenario_id)
+
     # Снимок до commit (ORM caveat).
     snapshot = {
         "id": alloc.id,
@@ -2256,7 +2151,7 @@ def patch_allocation_override(
     }
     db.commit()
 
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"]})
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning"] + ["resource_planning"] * bool(stale)})
     return snapshot
 
 
@@ -2280,16 +2175,22 @@ def update_scenario(
     scenario_id: str,
     data: ScenarioUpdate,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Обновить сценарий: имя, команда, внешние часы QA (разрешено и для approved)."""
     scenario = db.get(PlanningScenario, scenario_id)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
+    quarter_results.check_team(scenario, user)
     patch = data.model_dump(exclude_unset=True)
     if "name" in patch:
         scenario.name = patch["name"]
     if "team" in patch:
+        if patch["team"] != scenario.team:
+            quarter_results.require_team(user, patch["team"])
+            if scenario.status == "approved":
+                raise HTTPException(409, "Сценарий утверждён. Чтобы сменить команду, верните его в черновик")
         if patch["team"] != scenario.team and db.query(ScenarioAllocation.id).filter(
             ScenarioAllocation.scenario_id == scenario_id,
             ScenarioAllocation.quarter_result.isnot(None),
@@ -2309,12 +2210,16 @@ def update_scenario(
 def delete_scenario(
     scenario_id: str,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Удалить сценарий вместе со всеми его раскладками."""
-    scenario = db.get(PlanningScenario, scenario_id)
+    scenario = db.get(PlanningScenario, scenario_id, with_for_update=True)
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
+    quarter_results.check_team(scenario, user)
+    if scenario.status == "approved":
+        raise HTTPException(409, "Сценарий утверждён. Чтобы удалить, сначала верните его в черновик")
 
     db.query(ScenarioAllocation).filter(
         ScenarioAllocation.scenario_id == scenario_id

@@ -252,3 +252,41 @@ def test_batch_set_category_creates_allocations_in_draft_scenarios(db_session):
         ScenarioAllocation.scenario_id == approved.id,
     ).count()
     assert approved_allocations == 0
+
+
+def test_single_category_reaches_descendants_without_own_category(db_session):
+    """Категория родителя доходит до потомков без своей; ветка со своей категорией не меняется."""
+    from unittest.mock import MagicMock
+
+    from app.models import Issue
+    from app.services.event_bus import get_event_bus
+
+    parent = _seed_issue(db_session, key="RFA-1", category="unfilled_worklog")
+    parent.assigned_category = None
+    child = Issue(id="c1", jira_issue_id="c1-j", key="RFA-2", summary="e", issue_type="Epic", status="Open",
+                  project_id=parent.project_id, parent_id=parent.id, category="unfilled_worklog")
+    own = Issue(id="c2", jira_issue_id="c2-j", key="RFA-3", summary="e", issue_type="Epic", status="Open",
+                project_id=parent.project_id, parent_id=parent.id, category="development",
+                assigned_category="development")
+    below_own = Issue(id="c3", jira_issue_id="c3-j", key="RFA-4", summary="t", issue_type="Task", status="Open",
+                      project_id=parent.project_id, parent_id=own.id, category="development")
+    db_session.add_all([child, own, below_own])
+    db_session.commit()
+
+    bus = MagicMock()
+    _override(db_session)
+    app.dependency_overrides[get_event_bus] = lambda: bus
+    try:
+        r = TestClient(app).put(
+            f"/api/v1/issues/{parent.id}/category", json={"category_code": "initiatives_rfa"},
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        app.dependency_overrides.clear()
+
+    db_session.expire_all()
+    cats = {i.key: i.category for i in db_session.query(Issue).all()}
+    assert cats["RFA-2"] == "initiatives_rfa"
+    assert cats["RFA-3"] == cats["RFA-4"] == "development"
+    entities = bus.publish_nowait.call_args.args[0]["entities"]
+    assert {"planning", "backlog", "projects"} <= set(entities)

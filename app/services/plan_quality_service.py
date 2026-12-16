@@ -5,6 +5,7 @@
 и новым) для сравнения качества.
 """
 
+import json
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional, TypedDict
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models.resource_plan import ResourcePlan
 from app.models.resource_plan_assignment import ResourcePlanAssignment
+from app.services.resource_planning_service import DEFAULT_HOURS_PER_DAY
 
 
 class QualityMetric(TypedDict):
@@ -32,7 +34,7 @@ class PlanQualityService:
     """
 
     OVERLOAD_THRESHOLD = 1.10
-    DEFAULT_HOURS_PER_DAY = 8.0
+    DEFAULT_HOURS_PER_DAY = DEFAULT_HOURS_PER_DAY
 
     def __init__(self, db: Session):
         self.db = db
@@ -61,6 +63,12 @@ class PlanQualityService:
         for a in assignments:
             if a.employee_id is None or a.start_date is None or a.end_date is None:
                 continue
+            # План уже разложен по дням с учётом отпусков и праздников.
+            if a.daily_hours_json:
+                for day, hours in json.loads(a.daily_hours_json).items():
+                    if hours:
+                        load[(date.fromisoformat(day), a.employee_id)] += hours
+                continue
             days = self._workdays_between(a.start_date, a.end_date)
             if not days:
                 continue
@@ -71,7 +79,7 @@ class PlanQualityService:
         # Капасити = hours_per_day сотрудника (грубое приближение, без отсутствий)
         emp_caps: dict[str, float] = {}
         for emp_id in {a.employee_id for a in assignments if a.employee_id}:
-            # Employee не хранит hours_per_day; используем стандарт 8ч/день
+            # Employee не хранит hours_per_day; берём ту же норму дня, что и план.
             emp_caps[emp_id] = self.DEFAULT_HOURS_PER_DAY
 
         overload_days = 0

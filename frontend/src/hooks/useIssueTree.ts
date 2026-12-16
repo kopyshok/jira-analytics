@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getIssueTree, setIssueCategory, setIssueInclude, setIssueSubgroup, batchSetCategory, verifyIssue } from '../api/issues';
+import { getIssueTree, setIssueInclude, setIssueSubgroup, batchSetCategory, verifyIssue } from '../api/issues';
 import { trackAction } from '../lib/usage/track';
 
 export function useIssueTree(params?: { project_keys?: string; teams?: string }) {
@@ -19,18 +19,6 @@ function invalidateCategoryDependents(qc: ReturnType<typeof useQueryClient>) {
   // BacklogService.sync_from_issue on the backend runs.
   qc.invalidateQueries({ queryKey: ['backlog'] });
   qc.invalidateQueries({ queryKey: ['planning'] });
-}
-
-export function useSetIssueCategory() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ issueId, categoryCode }: { issueId: string; categoryCode: string | null }) =>
-      setIssueCategory(issueId, categoryCode),
-    onSuccess: (_data, { issueId }) => {
-      invalidateCategoryDependents(qc);
-      trackAction('category_changed', issueId);
-    },
-  });
 }
 
 export function useSetIssueSubgroup() {

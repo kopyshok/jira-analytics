@@ -269,27 +269,6 @@ def test_explain_overload_of_borrowed_keeps_raw_capacity(client, two_teams, db_s
 LIVE_ID_PREFIX = "live:"
 
 
-def test_conflict_list_includes_live_overlap(client, two_teams):
-    t = two_teams
-    gantt_live = [
-        c for c in _gantt(client, t["plan_b"])["conflicts"] if c["is_live"]
-    ]
-
-    r = client.get(f"{BASE}/{t['plan_b']}/conflicts", params={"group_by": "type"})
-    assert r.status_code == 200, r.text
-    groups = {g["key"]: g["conflicts"] for g in r.json()["groups"]}
-    [live] = groups["CROSS_TEAM_OVERLAP"]
-    assert live["is_live"] is True
-    assert live["id"] == gantt_live[0]["id"]
-    assert live["id"].startswith(LIVE_ID_PREFIX)
-    assert live["assignment_id"] == t["b_row"]
-    assert live["employee_name"] == "Пряничников"
-    assert live["status"] == "open"
-
-    muted = client.get(f"{BASE}/{t['plan_b']}/conflicts", params={"status": "muted"})
-    assert muted.json()["groups"] == []
-
-
 def test_explain_assignment_lists_live_overlap(client, two_teams):
     t = two_teams
     r = client.get(f"{BASE}/{t['plan_b']}/assignments/{t['b_row']}/explain")
@@ -585,10 +564,6 @@ def test_secondary_plan_gets_overlap_conflict_primary_plan_marks_it(client, db_s
     [from_a] = body_b["external_bookings"]
     assert (from_a["team"], from_a["is_borrowing"]) == ("A", False)
     assert from_a["overlap_days"] == ["2026-01-01", "2026-01-02"]
-
-    r = client.get(f"{BASE}/{plan_b.id}/conflicts", params={"group_by": "type"})
-    groups = {g["key"]: g["conflicts"] for g in r.json()["groups"]}
-    assert [c["id"] for c in groups["CROSS_TEAM_OVERLAP"]] == [live["id"]]
 
     body_a = _gantt(client, plan_a.id)
     assert [c for c in body_a["conflicts"] if c["type"] == "CROSS_TEAM_OVERLAP"] == []

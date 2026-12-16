@@ -1,7 +1,7 @@
 """Pydantic schemas for sync pipeline / runs / schedule."""
 
 from datetime import date, datetime
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, computed_field
 
@@ -15,19 +15,6 @@ class PipelineRequest(BaseModel):
     mode: PipelineMode
     team: Optional[str] = None
     since: Optional[date] = None
-
-
-class TeamRefreshRequest(BaseModel):
-    team: str
-
-
-class StageReport(BaseModel):
-    stage: str
-    started: datetime
-    finished: Optional[datetime] = None
-    status: str  # ok | partial | failed | skipped
-    counts: dict[str, Any] = Field(default_factory=dict)
-    error: Optional[str] = None
 
 
 class SyncRunOut(BaseModel):

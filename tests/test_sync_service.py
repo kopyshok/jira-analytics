@@ -314,51 +314,6 @@ class TestSyncIssuePlannedHoursExtraction:
         assert "duedate" in captured_fields
         assert updated.due_date.isoformat() == "2026-06-30T00:00:00"
 
-    @pytest.mark.asyncio
-    async def test_team_sync_requests_and_saves_due_date(self, db_session):
-        """Team sync должен запрашивать и сохранять due date."""
-        from app.models import AppSetting, ScopeProject
-
-        db_session.add_all([
-            AppSetting(key="jira_team_field_id", value="customfield_11526"),
-            ScopeProject(jira_project_key="RFA", is_enabled=True),
-            Project(jira_project_id="p5", key="RFA", name="RFA"),
-        ])
-        db_session.commit()
-
-        captured_fields: list[str] = []
-        synced = _make_issue_schema_with_extra(
-            jira_id="10005",
-            key="RFA-127",
-            project_key="RFA",
-            project_id="p5",
-            extra_fields={
-                "customfield_11526": {"value": "Team A"},
-                "duedate": "2026-07-15",
-            },
-        )
-
-        mock_jira = MagicMock()
-
-        expands: list = []
-
-        async def fake_iter_issues(jql, max_results, fields, expand=None):  # noqa: ARG001
-            captured_fields.extend(fields)
-            expands.append(expand)
-            yield synced
-
-        mock_jira.iter_issues = fake_iter_issues
-
-        svc = SyncService(db_session, mock_jira)
-        report = await svc.sync_team_issues(["Team A"])
-
-        created = svc.issue_repo.get_by_field("jira_issue_id", "10005")
-        assert report["Team A"]["matched"] == 1
-        assert expands == ["changelog"]
-        assert "duedate" in captured_fields
-        assert created.due_date.isoformat() == "2026-07-15T00:00:00"
-
-
 class TestSyncIssuesParentLinking:
     """Regression tests for parent_id linking on out-of-order sync (Bug #3)."""
 

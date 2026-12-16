@@ -18,7 +18,3 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
   { key: 'production_calendar', label: 'Производственный календарь' },
   { key: 'awaiting_reaction', label: 'Ждут моей реакции' },
 ];
-
-export const WIDGET_LABELS: Record<string, string> = Object.fromEntries(
-  WIDGET_CATALOG.map((w) => [w.key, w.label]),
-);

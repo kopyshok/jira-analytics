@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta as _timedelta, timezone
 from typing import Dict, List, Literal, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -1046,11 +1046,6 @@ class DependencyCreate(BaseModel):
     lag_days: int = 0
 
 
-class DependencyPatch(BaseModel):
-    dep_type: Optional[str] = None
-    lag_days: Optional[int] = None
-
-
 # ── User RP preferences ─────────────────────────────────────────────────────
 
 
@@ -1328,36 +1323,6 @@ def create_plan(
     # Новый план может стать опорным для команды — брони других меняются.
     _announce(event_bus, bookings=True)
     return plan
-
-
-@router.get("/resource-plans/{plan_id}", response_model=ResourcePlanOut)
-def get_plan(
-    plan_id: str,
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-):
-    plan = db.get(ResourcePlan, plan_id)
-    if not plan:
-        raise HTTPException(404, "ResourcePlan not found")
-    return plan
-
-
-@router.delete("/resource-plans/{plan_id}", status_code=204)
-def delete_plan(
-    plan_id: str,
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
-):
-    def work() -> None:
-        plan = db.get(ResourcePlan, plan_id)
-        if not plan:
-            raise HTTPException(404)
-        db.delete(plan)
-        db.commit()
-
-    work()
-    _announce(event_bus, bookings=True)
 
 
 @router.post("/resource-plans/{plan_id}/compute", response_model=ResourcePlanOut)
@@ -2713,7 +2678,7 @@ def _detect_employee_change_conflicts(
     Используется и в preview-endpoint (показать модалку), и в PATCH с
     force=False (вернуть 409). Не мутирует.
     """
-    from app.models import Absence, AbsenceReason
+    from app.models import Absence
 
     if not a.start_date or not a.end_date:
         return [], []
@@ -2814,56 +2779,6 @@ def _detect_employee_change_conflicts(
                 break
 
     return absences_out, overloads_out
-
-
-def _shift_phase_to_skip_absences(
-    db: Session,
-    a: ResourcePlanAssignment,
-    q_end: date,
-) -> bool:
-    """Локально сдвинуть фазу за окно отпусков нового сотрудника.
-
-    Простая стратегия: если первый день фазы попадает в отпуск, двигаем
-    start_date на день после окончания отпуска, end_date на ту же дельту.
-    Возвращает True если сдвиг был применён. Ограничения: не выходим за
-    конец квартала (extended); если не помещается — оставляем как есть.
-    """
-    from app.models import Absence
-
-    if not a.start_date or not a.end_date or not a.employee_id:
-        return False
-
-    max_iterations = 12  # защита от бесконечного цикла на странных данных
-    shifted = False
-    for _ in range(max_iterations):
-        absences = (
-            db.execute(
-                select(Absence).where(
-                    Absence.employee_id == a.employee_id,
-                    Absence.end_date >= a.start_date,
-                    Absence.start_date <= a.end_date,
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # Найти отпуск, перекрывающий start_date или ближайший к нему
-        blocking = [ab for ab in absences if ab.start_date <= a.start_date <= ab.end_date]
-        if not blocking:
-            return shifted
-        # Сдвинуть за самый поздний из перекрывающих start_date
-        skip_to = max(ab.end_date for ab in blocking) + _timedelta(days=1)
-        delta = (skip_to - a.start_date).days
-        if delta <= 0:
-            return shifted
-        new_end = a.end_date + _timedelta(days=delta)
-        if new_end > q_end:
-            # вылазит за квартал — оставить как есть, пусть пользователь решает
-            return shifted
-        a.start_date = skip_to
-        a.end_date = new_end
-        shifted = True
-    return shifted
 
 
 @router.post(
@@ -3574,130 +3489,6 @@ def _detect_conflicts(plan, assignments, db):
         )
         for r in rows
     ]
-
-
-@router.get("/resource-plans/{plan_id}/conflicts")
-def list_conflicts(
-    plan_id: str,
-    group_by: str = Query("item", pattern="^(item|employee|type)$"),
-    severity: Optional[str] = None,
-    status: str = "active",
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-):
-    """Сгруппированные конфликты плана для конфликт-панели.
-
-    `status='active'` — open + acknowledged; `'all'` — включая muted/resolved;
-    либо явный статус (`open`, `muted`, ...).
-    `group_by='item'` — по инициативам; `'employee'` — по сотрудникам;
-    `'type'` — по типу конфликта.
-    Вместе с сохранёнными — «живые» пересечения с планами других команд
-    (`is_live=true`, статус всегда `open`).
-    """
-    from app.models import BacklogItem, Employee, PlanConflict
-
-    plan = db.get(ResourcePlan, plan_id)
-    if not plan:
-        raise HTTPException(404, "Plan not found")
-
-    q = select(PlanConflict).where(PlanConflict.plan_id == plan_id)
-    if severity:
-        q = q.where(PlanConflict.severity == severity)
-    if status == "active":
-        q = q.where(PlanConflict.status.in_(["open", "acknowledged"]))
-    elif status != "all":
-        q = q.where(PlanConflict.status == status)
-    # Порядок внутри групп не зависит от того, как строки легли в базу.
-    q = q.order_by(PlanConflict.type, PlanConflict.detection_key)
-    rows = db.execute(q).scalars().all()
-
-    live: List[ConflictOut] = []
-    if status in ("active", "all", "open"):
-        plan_rows = (
-            db.execute(
-                select(ResourcePlanAssignment)
-                .options(joinedload(ResourcePlanAssignment.backlog_item))
-                .where(ResourcePlanAssignment.plan_id == plan_id)
-            )
-            .scalars()
-            .unique()
-            .all()
-        )
-        live = [
-            c
-            for c in _live_conflicts(db, plan, list(plan_rows))
-            if not severity or c.severity == severity
-        ]
-
-    if not rows and not live:
-        return {"groups": []}
-
-    item_titles: dict[str, str] = {}
-    item_ids = {r.backlog_item_id for r in rows if r.backlog_item_id}
-    if item_ids:
-        for b in db.execute(
-            select(BacklogItem).where(BacklogItem.id.in_(item_ids))
-        ).scalars():
-            item_titles[b.id] = b.title
-
-    employee_names: dict[str, str] = {}
-    emp_ids = {r.employee_id for r in rows if r.employee_id}
-    if emp_ids:
-        for e in db.execute(
-            select(Employee).where(Employee.id.in_(emp_ids))
-        ).scalars():
-            employee_names[e.id] = e.display_name or e.id
-
-    def _to_payload(r) -> dict:
-        return {
-            "id": r.id,
-            "type": r.type,
-            "severity": r.severity,
-            "status": r.status,
-            "backlog_item_id": r.backlog_item_id,
-            "backlog_item_title": item_titles.get(r.backlog_item_id)
-            if r.backlog_item_id
-            else None,
-            "employee_id": r.employee_id,
-            "employee_name": employee_names.get(r.employee_id)
-            if r.employee_id
-            else None,
-            "assignment_id": r.assignment_id,
-            "window_start": r.window_start.isoformat() if r.window_start else None,
-            "window_end": r.window_end.isoformat() if r.window_end else None,
-            "metric_value": r.metric_value,
-            "message": r.message,
-            "is_live": False,
-        }
-
-    grouped: dict[tuple, list[dict]] = {}
-    for r in rows:
-        if group_by == "item":
-            key = (r.backlog_item_id, item_titles.get(r.backlog_item_id) or "—")
-        elif group_by == "employee":
-            key = (r.employee_id, employee_names.get(r.employee_id) or "—")
-        else:
-            key = (r.type, r.type)
-        grouped.setdefault(key, []).append(_to_payload(r))
-    for c in live:
-        if group_by == "item":
-            key = (c.backlog_item_id, c.backlog_item_title or "—")
-        elif group_by == "employee":
-            key = (c.employee_id, c.employee_name or "—")
-        else:
-            key = (c.type, c.type)
-        grouped.setdefault(key, []).append(
-            c.model_dump(
-                mode="json",
-                exclude={"created_at", "updated_at"},
-            )
-        )
-
-    groups = [
-        {"key": k[0], "label": k[1], "conflicts": v}
-        for k, v in sorted(grouped.items(), key=lambda kv: kv[0][1] or "")
-    ]
-    return {"group_by": group_by, "groups": groups}
 
 
 class ConflictPatch(BaseModel):
@@ -5028,36 +4819,6 @@ def fork_plan(
     return out
 
 
-@router.get(
-    "/resource-plans/{plan_id}/dependencies",
-    response_model=List[DependencyOut],
-)
-def list_dependencies(
-    plan_id: str,
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-):
-    from app.models import PlanItemDependency
-
-    if not db.get(ResourcePlan, plan_id):
-        raise HTTPException(404, "ResourcePlan not found")
-    rows = db.execute(
-        select(PlanItemDependency).where(PlanItemDependency.plan_id == plan_id)
-    ).scalars().all()
-    return [
-        DependencyOut(
-            id=d.id,
-            plan_id=d.plan_id,
-            from_item_id=d.from_item_id,
-            to_item_id=d.to_item_id,
-            dep_type=d.dep_type,
-            lag_days=d.lag_days,
-            source=d.source,
-        )
-        for d in rows
-    ]
-
-
 @router.post(
     "/resource-plans/{plan_id}/dependencies",
     response_model=DependencyOut,
@@ -5088,50 +4849,6 @@ def create_dependency(
     )
     db.add(dep)
     db.flush()  # id связи выдаётся при записи в базу — он нужен ответу
-    plan = db.get(ResourcePlan, plan_id)
-    if plan:
-        plan.status = "stale"
-    snap = DependencyOut(
-        id=dep.id,
-        plan_id=plan_id,
-        from_item_id=dep.from_item_id,
-        to_item_id=dep.to_item_id,
-        dep_type=dep.dep_type,
-        lag_days=dep.lag_days,
-        source=dep.source,
-    )
-    db.commit()
-    _announce(event_bus, bookings=False)
-    return snap
-
-
-@router.patch(
-    "/resource-plans/{plan_id}/dependencies/{dep_id}",
-    response_model=DependencyOut,
-)
-def patch_dependency(
-    plan_id: str,
-    dep_id: str,
-    data: DependencyPatch,
-    db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
-    event_bus: EventBroadcaster = Depends(get_event_bus),
-):
-    from app.models import PlanItemDependency
-
-    dep = db.execute(
-        select(PlanItemDependency).where(
-            PlanItemDependency.id == dep_id,
-            PlanItemDependency.plan_id == plan_id,
-        )
-    ).scalar_one_or_none()
-    if not dep:
-        raise HTTPException(404, "Dependency not found")
-    patch = data.model_dump(exclude_unset=True)
-    if "dep_type" in patch and patch["dep_type"] not in ("FS", "SS", "FF", "SF"):
-        raise HTTPException(422, "dep_type must be one of FS|SS|FF|SF")
-    for k, v in patch.items():
-        setattr(dep, k, v)
     plan = db.get(ResourcePlan, plan_id)
     if plan:
         plan.status = "stale"

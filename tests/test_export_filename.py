@@ -12,9 +12,9 @@ from app.api.endpoints.exports import scenario_file_name
         ('a\\b/c:d*e?f"g<h>i|j', "xlsx", "a_b_c_d_e_f_g_h_i_j.xlsx"),
         ("  план  ", "xlsx", "план.xlsx"),
         ("план...", "xlsx", "план.xlsx"),
-        ("тест\x00\x1fтест", "pptx", "тест__тест.pptx"),
+        ("тест\x00\x1fтест", "xlsx", "тест__тест.xlsx"),
         ("", "xlsx", "scenario.xlsx"),
-        (None, "pptx", "scenario.pptx"),
+        (None, "xlsx", "scenario.xlsx"),
         ("   ...  ", "xlsx", "scenario.xlsx"),
     ],
 )

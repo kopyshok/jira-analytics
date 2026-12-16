@@ -152,11 +152,6 @@ export interface DependencyOut {
   source: 'manual' | 'inferred';
 }
 
-export interface UnavailableDay {
-  date: string;
-  type: 'weekend' | 'holiday' | 'absence' | 'block';
-}
-
 export interface EmployeeLoadDay {
   date: string;
   pct: number;
@@ -486,9 +481,6 @@ export const getResourcePlans = (team?: string, teams?: string) =>
 export const createResourcePlan = (data: { scenario_id?: string; team: string; quarter: string; year: number }) =>
   api.post<ResourcePlan>('/resource-planning/resource-plans', data);
 
-export const deleteResourcePlan = (id: string) =>
-  api.del(`/resource-planning/resource-plans/${id}`);
-
 export const computeResourcePlan = (id: string) =>
   api.post<ResourcePlan>(`/resource-planning/resource-plans/${id}/compute`, {});
 
@@ -605,22 +597,6 @@ export interface HoursSummary {
   blocked_days: number;
 }
 
-/** @deprecated Используй AssignmentExplainResponseV2 */
-export interface AssignmentExplainOut {
-  assignment: {
-    assignment_id: string;
-    phase: 'analyst' | 'dev' | 'qa' | 'opo';
-    employee_id: string | null;
-    employee_name: string | null;
-    start_date: string | null;
-    end_date: string | null;
-    hours_allocated: number | null;
-    is_on_critical_path: boolean;
-    slack_days: number | null;
-  };
-  conflicts: AssignmentExplainConflict[];
-}
-
 export interface AssignmentExplainResponseV2 {
   assignment: AssignmentOut;
   conflicts: AssignmentExplainConflict[];
@@ -723,13 +699,6 @@ export const createDependency = (
   data: { from_item_id: string; to_item_id: string; dep_type?: DependencyOut['dep_type']; lag_days?: number },
 ) =>
   api.post<DependencyOut>(`/resource-planning/resource-plans/${planId}/dependencies`, data);
-
-export const patchDependency = (
-  planId: string,
-  depId: string,
-  data: { dep_type?: DependencyOut['dep_type']; lag_days?: number },
-) =>
-  api.patch<DependencyOut>(`/resource-planning/resource-plans/${planId}/dependencies/${depId}`, data);
 
 export const deleteDependency = (planId: string, depId: string) =>
   api.del(`/resource-planning/resource-plans/${planId}/dependencies/${depId}`);

@@ -573,6 +573,10 @@ class BacklogService:
             if is_cancel_like(issue) or (existing and existing.archived_at and not restore_project):
                 return existing
 
+        if (existing and existing.archived_at and existing.archived_manually and not restore_project
+                and issue.category in TRACKED_CATEGORIES and not is_cancel_like(issue)):
+            return existing
+
         derived = stage_parent(issue)
         if derived:
             # Категория инициативы в Jira остаётся прежней. Повторный импорт
@@ -651,6 +655,7 @@ class BacklogService:
             )
             existing.estimate_hours = total or None
             existing.archived_at = None
+            existing.archived_manually = False
             self.db.flush()
             if (issue.parent_id and issue.issue_type in ("Эпик", "Epic")
                     and issue.category == BACKLOG_CATEGORY and issue.status_category != "done"):

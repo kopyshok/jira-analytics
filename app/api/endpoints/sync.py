@@ -7,7 +7,7 @@ from contextlib import suppress
 from datetime import date
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -25,7 +25,7 @@ from app.services.sync_lock import SyncLock, keep_lock, lock_keeper
 from app.services.sync_pipeline import PipelineOrchestrator, build_pipeline
 from app.services.sync_service import SyncService, ReloadStats, UpdateStats, SyncStats
 from app.repositories.sync_run import SyncRunRepository
-from app.schemas.sync_pipeline import PipelineRequest, TeamRefreshRequest
+from app.schemas.sync_pipeline import PipelineRequest
 
 
 router = APIRouter()
@@ -151,17 +151,6 @@ async def run_pipeline(
     )
 
 
-@router.post("/team/refresh", dependencies=[Depends(db_on_loop_allowed)])
-async def team_refresh(
-    team_request: TeamRefreshRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Sugar: запустить team-mode pipeline для указанной команды."""
-    pipeline_request = PipelineRequest(mode="team", team=team_request.team)
-    return await run_pipeline(pipeline_request, request=request, db=db)
-
-
 def _disconnect_checker(request: Optional[Request]):
     """Коллбек для SyncService: None если request отсутствует (unit-тесты),
     иначе полёт в ``request.is_disconnected()`` на каждом вызове.
@@ -193,27 +182,9 @@ jira_router = APIRouter()
 
 # === Request/Response schemas ===
 
-class SyncRequest(BaseModel):
-    """Request to start sync."""
-    project_keys: Optional[List[str]] = None
-    incremental: bool = True
-
-
 class RefreshIssuesRequest(BaseModel):
     """Точечная синхронизация по списку ключей Jira."""
     jira_keys: List[str]
-
-
-class SyncTeamsRequest(BaseModel):
-    """Синхронизация задач по списку продуктовых команд."""
-    teams: List[str]
-
-
-class SyncResponse(BaseModel):
-    """Sync operation response."""
-    status: str
-    message: str
-    stats: Optional[dict] = None
 
 
 class ConnectionTestResponse(BaseModel):
@@ -232,13 +203,6 @@ class WorklogReloadRequest(BaseModel):
 class IssuesReloadRequest(BaseModel):
     """Запрос на перечитывание задач, обновлённых с указанной даты."""
     since: date
-
-
-class WorklogReloadResponse(BaseModel):
-    """Результат перезагрузки worklog'ов."""
-    deleted: int
-    issues_scanned: int
-    worklogs_inserted: int
 
 
 class WorklogUpdateRequest(BaseModel):
@@ -269,34 +233,7 @@ class JiraProjectItem(BaseModel):
     in_scope: bool = False
 
 
-class JiraEpicItem(BaseModel):
-    """Эпик/задача из Jira для browse-списка."""
-    key: str
-    summary: str
-    issue_type: str
-    status: str
-
-
 # === Background task for async sync ===
-
-async def run_sync_task(
-    db: Session,
-    project_keys: Optional[List[str]] = None,
-    incremental: bool = True,
-):
-    """Background task to run full sync."""
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira)
-            await service.full_sync(
-                project_keys=project_keys,
-                incremental=incremental,
-            )
-    except Exception as e:
-        # Log error - in production, store in SyncState
-        import logging
-        logging.error(f"Sync task failed: {e}")
-
 
 # === Endpoints ===
 
@@ -328,102 +265,6 @@ async def test_jira_connection(db: Session = Depends(get_db)):
             connected=False,
             error=str(e),
         )
-
-
-@router.post("/projects", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def sync_projects(http_request: Request, db: Session = Depends(get_db)):
-    """Sync all projects from Jira.
-
-    This is a lightweight operation that fetches project metadata only.
-    Run this first before syncing issues.
-    """
-    ensure_sync_allowed(db)
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            count = await service.sync_projects()
-
-            return SyncResponse(
-                status="completed",
-                message=f"Synced {count} projects",
-                stats=service.stats.to_dict(),
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/issues", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def sync_issues(
-    http_request: Request,
-    body: SyncRequest = None,
-    db: Session = Depends(get_db),
-):
-    """Sync issues from Jira.
-
-    Args:
-        project_keys: Optional list of project keys to sync.
-                     If not provided, syncs all synced projects.
-        incremental: If true, only sync issues updated since last sync.
-    """
-    body = body or SyncRequest()
-    ensure_sync_allowed(db)
-
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            count = await service.sync_issues(
-                project_keys=body.project_keys,
-                incremental=body.incremental,
-            )
-
-            return SyncResponse(
-                status="completed",
-                message=f"Synced {count} issues",
-                stats=service.stats.to_dict(),
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/issues/refresh", response_model=SyncResponse, dependencies=[Depends(db_on_loop_allowed)])
-async def refresh_issues(
-    body: RefreshIssuesRequest,
-    http_request: Request,
-    db: Session = Depends(get_db),
-):
-    """Перечитать с Jira конкретные задачи по ключам.
-
-    Обновляет только те задачи, что уже существуют локально; новые не
-    создаёт. Нужно чтобы дотащить новое поле (``status_changed_at`` и т.п.)
-    на текущий видимый набор задач без полной пересинхронизации.
-    """
-    ensure_sync_allowed(db)
-    if not body.jira_keys:
-        return SyncResponse(status="noop", message="Список ключей пуст")
-
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            matched, total = await service.refresh_issues_by_keys(body.jira_keys)
-            return SyncResponse(
-                status="completed",
-                message=f"Обновлено {matched} из {total} задач",
-                stats={"matched": matched, "requested": total},
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/issues/reload/stream", dependencies=[Depends(db_on_loop_allowed)])
@@ -523,117 +364,6 @@ async def reload_issues_stream(
                 await cancel_and_wait(task)
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
-
-
-@router.post("/teams", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def sync_teams(
-    body: SyncTeamsRequest,
-    http_request: Request,
-    db: Session = Depends(get_db),
-):
-    """Быстрая синхронизация новых/изменённых задач выбранных команд.
-
-    Для каждой команды ведётся отдельный курсор в ``sync_state
-    (entity_name="issues", scope=<team>)``. На вход — список названий
-    команд (значения team-поля Jira). Курсор двигается только при
-    успехе; ошибка по одной команде не ломает остальные.
-    """
-    ensure_sync_allowed(db)
-    if not body.teams:
-        return SyncResponse(status="noop", message="Список команд пуст")
-
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            report = await service.sync_team_issues(body.teams)
-            total_matched = sum(int(r.get("matched", 0)) for r in report.values())
-            total_created = sum(int(r.get("created", 0)) for r in report.values())
-            errors = {t: r["error"] for t, r in report.items() if r.get("error")}
-            if errors:
-                summary = (
-                    f"Команд синхронизировано с ошибками: {len(errors)}. "
-                    f"Всего задач обновлено: {total_matched}, создано: {total_created}."
-                )
-            else:
-                summary = (
-                    f"Команд синхронизировано: {len(report)}. "
-                    f"Задач обновлено: {total_matched}, создано: {total_created}."
-                )
-            return SyncResponse(
-                status="completed",
-                message=summary,
-                stats={"per_team": report},
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/worklogs", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def sync_worklogs(http_request: Request, db: Session = Depends(get_db)):
-    """Sync worklogs for all synced issues.
-
-    This can be a long-running operation depending on the number of issues.
-    Consider running as background task for large datasets.
-    """
-    ensure_sync_allowed(db)
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            count = await service.sync_worklogs()
-
-            return SyncResponse(
-                status="completed",
-                message=f"Synced {count} worklogs",
-                stats=service.stats.to_dict(),
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/worklogs/reload", response_model=WorklogReloadResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def reload_worklogs(
-    req: WorklogReloadRequest,
-    http_request: Request,
-    db: Session = Depends(get_db),
-):
-    """Жёсткая перезагрузка worklog'ов с указанной даты по ``started_at``.
-
-    Удаляет все записи, у которых ``started_at >= since`` и перечитывает их
-    из Jira через JQL ``worklogDate >= since``. Сохраняет дату в AppSetting
-    ``worklog_reload_since_date``.
-    """
-    ensure_sync_allowed(db)
-    from app.api.endpoints.settings import _set_setting
-
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            stats = await service.reload_worklogs_v2_bulk(req.since)
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-    _set_setting(db, "worklog_reload_since_date", req.since.isoformat())
-    db.commit()
-
-    return WorklogReloadResponse(
-        deleted=stats.deleted,
-        issues_scanned=stats.issues_scanned,
-        worklogs_inserted=stats.worklogs_inserted,
-    )
 
 
 @router.post("/worklogs/reload/stream", deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
@@ -790,84 +520,6 @@ async def update_worklogs_stream(
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
-@router.post("/comments", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def sync_comments(http_request: Request, db: Session = Depends(get_db)):
-    """Синхронизация комментариев к задачам из Jira."""
-    ensure_sync_allowed(db)
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            count = await service.sync_comments()
-
-            return SyncResponse(
-                status="completed",
-                message=f"Synced {count} comments",
-                stats=service.stats.to_dict(),
-            )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/full", response_model=SyncResponse, deprecated=True, dependencies=[Depends(db_on_loop_allowed)])
-async def full_sync(
-    http_request: Request,
-    body: SyncRequest = None,
-    background: bool = False,
-    background_tasks: BackgroundTasks = None,
-    db: Session = Depends(get_db),
-):
-    """Run full sync: projects -> issues -> worklogs.
-    
-    Args:
-        project_keys: Optional list of project keys to sync.
-        incremental: If true, only sync data updated since last sync.
-        background: If true, run sync as background task.
-    """
-    body = body or SyncRequest()
-    ensure_sync_allowed(db)
-
-    if background and background_tasks:
-        background_tasks.add_task(
-            run_sync_task,
-            db,
-            body.project_keys,
-            body.incremental,
-        )
-        return SyncResponse(
-            status="started",
-            message="Full sync started in background",
-        )
-
-    try:
-        async with JiraClient.from_db(db) as jira:
-            service = SyncService(db, jira, cancel_check=_disconnect_checker(http_request))
-            stats = await service.full_sync(
-                project_keys=body.project_keys,
-                incremental=body.incremental,
-            )
-
-        # Auto-recalculate mappings after full sync
-        from app.services.mapping_service import MappingService
-        mapping_svc = MappingService(db)
-        mapping_svc.recalculate_all()
-
-        return SyncResponse(
-            status="completed",
-            message=f"Full sync completed in {stats.duration_seconds:.1f}s",
-            stats=stats.to_dict(),
-        )
-    except asyncio.CancelledError:
-        raise HTTPException(status_code=CLIENT_CLOSED_REQUEST, detail="Sync cancelled by client")
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @router.get("/jira-projects", response_model=List[JiraProjectItem])
 async def browse_jira_projects(
     search: Optional[str] = None,
@@ -935,41 +587,6 @@ async def browse_jira_projects(
 
             projects.sort(key=lambda x: x.key)
             return projects
-    except JiraClientError as e:
-        raise HTTPException(status_code=502, detail=f"Jira error: {e}")
-
-
-@router.get("/jira-epics", response_model=List[JiraEpicItem])
-async def browse_jira_epics(
-    project_key: str,
-    search: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    """Эпики и верхнеуровневые задачи проекта из Jira.
-
-    Отдаёт задачи типа Epic + задачи без parent (потенциальные корни).
-    ``search`` фильтрует по summary (case-insensitive).
-    """
-    try:
-        client = await run_in_threadpool(JiraClient.from_db, db)
-        async with client as jira:
-            jql = (
-                f"project = {jql_quote(project_key)} "
-                f'AND (issuetype = Epic OR "Parent Link" is EMPTY) '
-                f"ORDER BY key ASC"
-            )
-            items: list[JiraEpicItem] = []
-            async for issue in jira.iter_issues(jql=jql, max_results=100):
-                summary = issue.fields.summary
-                if search and search.lower() not in summary.lower():
-                    continue
-                items.append(JiraEpicItem(
-                    key=issue.key,
-                    summary=summary,
-                    issue_type=issue.fields.issuetype.name,
-                    status=issue.fields.status.name,
-                ))
-            return items
     except JiraClientError as e:
         raise HTTPException(status_code=502, detail=f"Jira error: {e}")
 
@@ -1137,16 +754,6 @@ def list_sync_runs(
     """История запусков sync pipeline (последние сначала)."""
     repo = SyncRunRepository(db)
     return [SyncRunOut.model_validate(r) for r in repo.list_latest(limit=limit)]
-
-
-@router.get("/runs/{run_id}", response_model=SyncRunOut)
-def get_sync_run(run_id: str, db: Session = Depends(get_db)) -> SyncRunOut:
-    """Детали конкретного запуска по id."""
-    repo = SyncRunRepository(db)
-    run = repo.get(run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Sync run not found")
-    return SyncRunOut.model_validate(run)
 
 
 # === Schedule CRUD ===

@@ -899,7 +899,7 @@ export default function BacklogPage() {
           <Button icon={<InboxOutlined />} size="small" data-tour="backlog-archive" />
         </Tooltip>
       </Popconfirm>
-      <Popconfirm
+      {!r.issue_id && <Popconfirm
         title="Удалить идею?"
         description="Элемент будет убран из всех черновиков сценариев."
         onConfirm={() => del.mutate(r.id, {
@@ -917,7 +917,7 @@ export default function BacklogPage() {
         })}
       >
         <Button icon={<DeleteOutlined />} size="small" danger />
-      </Popconfirm>
+      </Popconfirm>}
       </>}
     </Space>
   );
@@ -949,7 +949,7 @@ export default function BacklogPage() {
       <Tooltip title="Параметры планирования">
         <Button icon={<SettingOutlined />} size="small" onClick={() => openParams(r)} data-tour="backlog-gear" />
       </Tooltip>
-      <Popconfirm
+      {!r.issue_id && <Popconfirm
         title="Удалить идею?"
         onConfirm={() => del.mutate(r.id, {
           onSuccess: () => notification.success({ title: 'Удалено' }),
@@ -957,7 +957,7 @@ export default function BacklogPage() {
         })}
       >
         <Button icon={<DeleteOutlined />} size="small" danger />
-      </Popconfirm>
+      </Popconfirm>}
     </Space>
   );
 

@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import BacklogItem, Issue, Project, ScenarioAllocation
+from app.models import BacklogItem, Issue, Project
 
 
 @pytest.fixture
@@ -60,6 +60,14 @@ def _seed_rfa_with_child(db):
     return bi_parent, bi_child
 
 
+def _set_mode(db, mode):
+    """Экрана для смены режима нет, но ранее выбранный режим в карточках действует."""
+    item = db.get(BacklogItem, "bi-rfa")
+    item.planning_mode = mode
+    item.included_in_planning = mode == "whole"
+    db.commit()
+
+
 def _create_scenario(client) -> str:
     r = client.post(
         "/api/v1/planning/scenarios",
@@ -79,7 +87,7 @@ def test_epic_without_initiative_cannot_be_chosen_separately(client, db_session)
     _, child = _seed_rfa_with_child(db_session)
     child.issue.issue_type = "Epic"
     db_session.commit()
-    assert client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"}).is_success
+    _set_mode(db_session, "by_epics")
     assert "bi-epic" not in _alloc_item_ids(client, _create_scenario(client))
 
 
@@ -94,8 +102,7 @@ def test_whole_mode_keeps_parent_candidate(client, db_session):
 def test_by_epics_excludes_parent_keeps_child(client, db_session):
     """По Эпикам — родитель уходит из кандидатов, ребёнок остаётся."""
     _seed_rfa_with_child(db_session)
-    r = client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"})
-    assert r.status_code == 200, r.text
+    _set_mode(db_session, "by_epics")
 
     sid = _create_scenario(client)
     ids = _alloc_item_ids(client, sid)
@@ -103,20 +110,10 @@ def test_by_epics_excludes_parent_keeps_child(client, db_session):
     assert "bi-epic" in ids, "дочерний Эпик остаётся кандидатом"
 
 
-def test_by_epics_sets_included_false(client, db_session):
-    """Переход в by_epics по умолчанию делает родителя контекстом."""
-    _seed_rfa_with_child(db_session)
-    r = client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"})
-    assert r.status_code == 200
-    assert r.json()["included_in_planning"] is False
-    db_session.expire_all()
-    assert db_session.get(BacklogItem, "bi-rfa").included_in_planning is False
-
-
 def test_by_epics_opt_in_re_includes_parent(client, db_session):
     """Галочка «Включить саму RFA» возвращает родителя в кандидаты."""
     _seed_rfa_with_child(db_session)
-    client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"})
+    _set_mode(db_session, "by_epics")
     r = client.patch("/api/v1/backlog/bi-rfa/included", json={"included": True})
     assert r.status_code == 200
 
@@ -124,41 +121,6 @@ def test_by_epics_opt_in_re_includes_parent(client, db_session):
     ids = _alloc_item_ids(client, sid)
     assert "bi-rfa" in ids, "после opt-in родитель снова кандидат"
     assert "bi-epic" in ids
-
-
-def test_patch_reconciles_existing_draft_allocations(client, db_session):
-    """Смена режима у существующего черновика немедленно правит allocations."""
-    _seed_rfa_with_child(db_session)
-    sid = _create_scenario(client)
-    # Сценарий создан в режиме whole — у родителя есть allocation.
-    db_session.expire_all()
-    assert (
-        db_session.query(ScenarioAllocation)
-        .filter_by(scenario_id=sid, backlog_item_id="bi-rfa")
-        .count()
-        == 1
-    )
-
-    # Переключаем родителя на by_epics → его allocation должна исчезнуть сразу
-    # (reconcile в PATCH, до любого GET self-heal).
-    client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"})
-    db_session.expire_all()
-    assert (
-        db_session.query(ScenarioAllocation)
-        .filter_by(scenario_id=sid, backlog_item_id="bi-rfa")
-        .count()
-        == 0
-    )
-
-    # Возврат в whole → allocation восстановлена.
-    client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "whole"})
-    db_session.expire_all()
-    assert (
-        db_session.query(ScenarioAllocation)
-        .filter_by(scenario_id=sid, backlog_item_id="bi-rfa")
-        .count()
-        == 1
-    )
 
 
 def test_whole_mode_excludes_child(client, db_session):
@@ -177,13 +139,11 @@ def test_whole_mode_excludes_child(client, db_session):
 def test_whole_mode_drops_existing_child_allocation(client, db_session):
     """Уже добавленная дочка вычищается из черновика при возврате в whole."""
     _seed_rfa_with_child(db_session)
-    r = client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "by_epics"})
-    assert r.status_code == 200, r.text
+    _set_mode(db_session, "by_epics")
     sid = _create_scenario(client)
     assert "bi-epic" in _alloc_item_ids(client, sid)
 
-    r = client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "whole"})
-    assert r.status_code == 200, r.text
+    _set_mode(db_session, "whole")
     ids = _alloc_item_ids(client, sid)
     assert "bi-epic" not in ids
     assert "bi-rfa" in ids
@@ -239,17 +199,6 @@ def test_single_participant_other_than_product_team_is_multi(client, db_session)
 
     sid = _create_scenario(client)
     assert "bi-rfa" not in _alloc_item_ids(client, sid)
-
-
-def test_multi_team_mode_switch_rejected(client, db_session):
-    """Переключить мультикомандную RFA обратно в «целиком» нельзя."""
-    _seed_rfa_with_child(db_session)
-    _make_multi_team(db_session, ["Команда А", "Команда Б"])
-
-    r = client.patch("/api/v1/backlog/bi-rfa/planning-mode", json={"mode": "whole"})
-    assert r.status_code == 409, r.text
-    r = client.patch("/api/v1/backlog/bi-rfa/included", json={"included": True})
-    assert r.status_code == 409, r.text
 
 
 def test_multi_team_lock_can_be_switched_off(client, db_session):

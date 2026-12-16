@@ -772,3 +772,52 @@ def test_desk_summary_keys_no_plan(db_session, seed_employee):
     assert out["projects_in_progress"] == 0
     # До конца месяца всегда есть хотя бы один день (тест считая сегодня).
     assert out["remaining_workdays_month"] >= 0
+
+
+# ── аудит 16.12: приоритет команды и подсчёт проектов ───────────────────────
+
+
+def _seed_initiative_with_stages(db_session, employee_id: str, team_priority: int | None):
+    """Инициатива с двумя этапами-эпиками команды Alpha; сотрудник назначен на оба."""
+    from app.models.project_stage import TeamProjectQuarter
+
+    year, quarter = _current_quarter()
+    db_session.add(Project(id="prj-1", jira_project_id="10000", key="ITL", name="ITL", is_active=True))
+    db_session.add(Issue(
+        id="iss-P", jira_issue_id="ji-P", key="ITL-1", summary="Проект", issue_type="Инициатива",
+        status="In Progress", status_category="indeterminate", project_id="prj-1",
+        team="Alpha", participating_teams="[]",
+    ))
+    plan = ResourcePlan(id="plan-1", team="Alpha", year=year, quarter=str(quarter),
+                        status="ready", computed_at=datetime.utcnow())
+    db_session.add(plan)
+    for n in (1, 2):
+        db_session.add(Issue(
+            id=f"iss-E{n}", jira_issue_id=f"ji-E{n}", key=f"ITL-1{n}", summary=f"Этап {n}",
+            issue_type="Epic", status="In Progress", status_category="indeterminate",
+            project_id="prj-1", parent_id="iss-P", team="Alpha", participating_teams="[]",
+        ))
+        db_session.add(BacklogItem(id=f"bi-{n}", title=f"Этап {n}", issue_id=f"iss-E{n}", priority=3))
+        db_session.add(ResourcePlanAssignment(
+            id=f"rpa-{n}", plan_id="plan-1", backlog_item_id=f"bi-{n}",
+            phase="analyst", employee_id=employee_id, hours_allocated=10.0,
+        ))
+    db_session.add(TeamProjectQuarter(team="Alpha", project_id="iss-P", year=year, quarter=quarter,
+                                      priority=team_priority))
+    db_session.commit()
+
+
+def test_my_tasks_priority_from_team_quarter(db_session, seed_employee):
+    """Приоритет проекта на столе — из приоритета команды на квартал, а не из карточки очереди."""
+    _seed_initiative_with_stages(db_session, seed_employee.id, team_priority=7)
+    desk = _make_desk(db_session, seed_employee.id)
+    out = _dispatch(db_session, desk, "my_tasks")
+    assert {p["priority"] for p in out["projects"]} == {7}
+
+
+def test_projects_in_progress_counts_project_once(db_session, seed_employee):
+    """Два этапа одного проекта — один проект в работе."""
+    _seed_initiative_with_stages(db_session, seed_employee.id, team_priority=7)
+    desk = _make_desk(db_session, seed_employee.id)
+    year, quarter = _current_quarter()
+    assert desk_summary(db_session, desk, year, quarter)["projects_in_progress"] == 1

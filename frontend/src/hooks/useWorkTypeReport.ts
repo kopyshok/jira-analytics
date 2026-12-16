@@ -37,24 +37,6 @@ export function useWorkTypeReport(
   });
 }
 
-/** POST force-refresh — always builds a new snapshot. */
-export function useBuildWorkTypeReport() {
-  const qc = useQueryClient();
-  const { message } = App.useApp();
-  return useMutation({
-    mutationFn: (body: Parameters<typeof workTypeReportApi.build>[0]) =>
-      workTypeReportApi.build(body),
-    onSuccess: (data) => {
-      qc.invalidateQueries({ queryKey: ['work-type-report', data.work_type_id] });
-      message.success('Отчёт обновлён');
-    },
-    onError: (e: unknown) => {
-      const err = e as { message?: string };
-      message.error(`Не удалось построить отчёт: ${err?.message ?? 'Ошибка'}`);
-    },
-  });
-}
-
 export interface BuildStreamState {
   phase: 'scope' | 'map' | 'cluster' | 'reduce' | 'save' | null;
   current: number;

@@ -52,12 +52,6 @@ export const SYNC_STATUS_COLOR: Record<string, string> = {
   skipped: 'default',
 };
 
-export const REPORT_STATUS_LABEL: Record<string, string> = {
-  running: 'Выполняется',
-  done: 'Готов',
-  failed: 'Не удался',
-};
-
 /** Счётчики хода операции (приходят с сервера под служебными ключами). */
 export const COUNTER_LABEL: Record<string, string> = {
   issues_read: 'Прочитано задач',

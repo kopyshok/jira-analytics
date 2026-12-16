@@ -378,15 +378,6 @@ async def regenerate_summary(key: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=503, detail=f"LLM ответил {status}: {body[:250]}. Проверьте ключ и модель в Настройках → AI.")
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="LLM не ответил за 30с. Попробуйте более быструю модель в Настройках → AI.")
-    from app.services.event_bus import get_event_bus
-    import asyncio
-    bus = get_event_bus()
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.ensure_future(bus.publish({"type": "project_summary_generated", "key": key}))
-    except RuntimeError:
-        pass
     return _serialize_summary(row)
 
 

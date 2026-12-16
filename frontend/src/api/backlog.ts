@@ -74,9 +74,6 @@ export const deleteBacklogItem = (id: string) =>
 export const linkJira = (id: string, jira_key: string) =>
   api.post<BacklogItemResponse>(`/backlog/${id}/link-jira`, { jira_key });
 
-export const unlinkJira = (id: string) =>
-  api.post<BacklogItemResponse>(`/backlog/${id}/unlink-jira`);
-
 // ─── SSE-стрим прогресса «Обновить с Jira» ───────────────────────
 // ``progress`` прилетает по ходу похода в Jira (matched / total + ключ
 // текущей задачи). ``done`` — финальные счётчики. Кнопка «Прервать» рвёт
