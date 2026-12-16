@@ -426,6 +426,11 @@ def save_sso_settings(
         )
         if edits_connection:
             raise HTTPException(status_code=409, detail="Сначала верните вход по паролю")
+    # Сохранённый секрет не отправляем на новый адрес.
+    new_issuer = (changes[0][1] or "").strip()
+    if (new_issuer and current.get(sso.KEY_ISSUER) not in (None, "", new_issuer)
+            and current.get(sso.KEY_CLIENT_SECRET) and not body.client_secret):
+        raise HTTPException(status_code=422, detail="При смене адреса введите секрет заново")
     for key, value in changes:
         if value is not None:
             _set_setting(db, key, value.strip() or None)

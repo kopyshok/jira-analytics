@@ -46,6 +46,7 @@ from app.services.planning_candidates import (
     active_items, begin_plan_change, completed_for_archive, project_available, team_choices, uncheck_projects,
 )
 from app.services.plan_common import approved_period
+from app.services.quarter_results import require_team
 from app.services.project_people import (
     approved_projects, apply_people, jira_source, people_for, project_for_edit, set_project_person,
     team_sources, validate_people,
@@ -1144,8 +1145,11 @@ def create_backlog_item(
     data: BacklogItemCreate,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Добавить элемент в бэклог."""
+    if data.team:
+        require_team(current_user, data.team)
     repo = BaseRepository(BacklogItem, db)
     item = repo.create(data.model_dump())
     _recompute_total(item)
@@ -1528,6 +1532,8 @@ def update_backlog_item(
     if item.issue and _initiative(item.issue) and people_fields.intersection(patch):
         raise HTTPException(409, "Укажите участников проекта для выбранной команды")
     _own_team_only(current_user, item)
+    if patch.get("team"):
+        require_team(current_user, patch["team"])
     if not patch:
         return _item_response(db, item)
 
@@ -1655,6 +1661,7 @@ def link_jira(
     item_id: str,
     body: LinkJiraRequest,
     db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
 ):
     """Привязать ручной BacklogItem к Jira-задаче.
 
@@ -1668,6 +1675,8 @@ def link_jira(
     )
     if item is None:
         raise HTTPException(status_code=404, detail="Backlog item not found")
+    if item.team:
+        require_team(current_user, item.team)
 
     issue = db.query(Issue).filter_by(key=body.jira_key).first()
     if issue is None:
@@ -1776,8 +1785,8 @@ def archive_backlog_item(
                 status_code=422,
                 detail={
                     "message": (
-                        "Initiative is allocated to an approved scenario — "
-                        "remove the allocation first."
+                        "Проект стоит в утверждённом сценарии. "
+                        "Сначала уберите его из сценария."
                     ),
                     "blocking_scenarios": [
                         {"id": s.id, "name": s.name} for s in blocking

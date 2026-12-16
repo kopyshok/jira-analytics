@@ -1268,10 +1268,10 @@ def replace_scenario_rules(
     scenario_id: str,
     body: ScenarioRulesReplaceBody,
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
 ):
     """Атомарно заменить правила обязательных работ сценария."""
-    if not db.get(PlanningScenario, scenario_id):
-        raise HTTPException(status_code=404, detail="Сценарий не найден")
+    quarter_results.check_team(db.get(PlanningScenario, scenario_id), user)
     db.query(ScenarioRule).filter(ScenarioRule.scenario_id == scenario_id).delete()
     for r in body.rules:
         db.add(
@@ -1294,11 +1294,11 @@ def copy_rules_from_scenario(
     scenario_id: str,
     source_scenario_id: str = Query(..., description="ID сценария-источника правил"),
     db: Session = Depends(get_db),
+    user=Depends(get_current_user),
 ):
     """Заменить правила сценария правилами другого (утверждённого) сценария."""
     sc = db.get(PlanningScenario, scenario_id)
-    if not sc:
-        raise HTTPException(status_code=404, detail="Сценарий не найден")
+    quarter_results.check_team(sc, user)
     _require_draft(sc)
 
     if source_scenario_id == scenario_id:

@@ -1,13 +1,15 @@
 """Аудит 16.12: запись календаря и причин отсутствий, вход через SSO."""
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.core.auth_deps import require_admin
+from app.core.auth_deps import get_current_user, require_admin
 from app.database import get_db
 from app.main import app
+from app.models import BacklogItem, PlanningScenario
 from app.models.app_setting import AppSetting
 from app.services.event_bus import get_event_bus
 
@@ -62,3 +64,52 @@ def test_sso_connection_locked_while_password_off(client, testclient_db_session)
     assert client.put("/api/v1/settings/sso", json={"client_id": "app"}).status_code == 200
     assert client.put("/api/v1/settings/sso", json={"password_login_off": False}).status_code == 200
     assert client.put("/api/v1/settings/sso", json={"client_id": "other"}).status_code == 200
+
+
+def test_sso_new_issuer_needs_secret(client, testclient_db_session):
+    db = testclient_db_session
+    db.add(AppSetting(key="sso_issuer", value="https://kc.example/realms/r"))
+    db.add(AppSetting(key="sso_client_secret", value="s"))
+    db.commit()
+
+    url = "/api/v1/settings/sso"
+    assert client.put(url, json={"issuer": "https://other.example/realms/r"}).status_code == 422
+    assert client.put(url, json={"issuer": "https://kc.example/realms/r"}).status_code == 200
+    assert client.put(
+        url, json={"issuer": "https://other.example/realms/r", "client_secret": "n"},
+    ).status_code == 200
+
+
+def test_manager_cannot_touch_other_team(client, testclient_db_session):
+    db = testclient_db_session
+    own = BacklogItem(title="Своя", team="A")
+    other = BacklogItem(title="Чужая", team="B")
+    plan = PlanningScenario(name="S", team="B", year=2026, quarter="Q4", status="draft")
+    db.add_all([own, other, plan])
+    db.commit()
+
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id="u", role="manager", default_team="A",
+    )
+    try:
+        calls = [
+            client.post("/api/v1/backlog", json={"title": "x", "team": "B"}),
+            client.patch(f"/api/v1/backlog/{own.id}", json={"team": "B"}),
+            client.post(f"/api/v1/backlog/{other.id}/link-jira", json={"jira_key": "PRJ-1"}),
+            client.put(f"/api/v1/planning/scenarios/{plan.id}/rules", json={"rules": []}),
+            client.post(
+                f"/api/v1/planning/scenarios/{plan.id}/copy-rules-from-scenario",
+                params={"source_scenario_id": "x"},
+            ),
+            client.post("/api/v1/capacity/absences/import", json={
+                "team": "B", "reason_id": "r",
+                "rows": [{"employee_id": "e", "start_date": "2026-01-01", "end_date": "2026-01-02"}],
+            }),
+        ]
+        assert [c.status_code for c in calls] == [403] * 6, [c.text for c in calls]
+        assert client.post("/api/v1/backlog", json={"title": "x", "team": "A"}).status_code == 201
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        if previous:
+            app.dependency_overrides[get_current_user] = previous

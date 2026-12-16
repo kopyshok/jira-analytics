@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useScenarios, useScenarioAllocations } from '../../hooks/usePlanning';
 import { diffScenarios } from '../../utils/scenarioDiff';
 import { DARK_THEME, FONTS } from '../../utils/constants';
+import { effectiveEstimate } from '../../utils/allocationEstimates';
 import type { AllocationResponse } from '../../types/api';
 
 interface Props {
@@ -122,6 +123,9 @@ function CompareRow({ alloc, state }: { alloc: AllocationResponse; state: 'commo
     state === 'onlyA' ? '#1d9e75' :
     state === 'onlyB' ? '#f5222d' :
     'transparent';
+  // Те же часы, что в строке сценария: оценка команды, а не общая оценка задачи.
+  const { analyst, dev, qa, opo } = effectiveEstimate(alloc);
+  const hours = analyst + dev + qa + opo;
   return (
     <div
       style={{
@@ -136,7 +140,7 @@ function CompareRow({ alloc, state }: { alloc: AllocationResponse; state: 'commo
       <div style={{ color: DARK_THEME.textPrimary }}>{alloc.title}</div>
       <div style={{ display: 'flex', gap: 10, fontSize: 11, color: DARK_THEME.textMuted, marginTop: 2 }}>
         {alloc.jira_key && <span style={{ fontFamily: FONTS.mono }}>{alloc.jira_key}</span>}
-        {alloc.estimate_hours != null && <span>{Math.round(alloc.estimate_hours)} ч</span>}
+        {hours > 0 && <span>{Math.round(hours)} ч</span>}
         {alloc.assignee_display_name && <span>· {alloc.assignee_display_name}</span>}
       </div>
     </div>

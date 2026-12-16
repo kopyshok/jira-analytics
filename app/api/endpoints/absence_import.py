@@ -16,6 +16,7 @@ from app.services.absence_import import (
 )
 from app.services.event_bus import EventBroadcaster, get_event_bus
 from app.services.llm.base import get_llm_provider
+from app.services.quarter_results import require_team
 
 router = APIRouter(prefix="/absences/import")
 
@@ -106,6 +107,7 @@ def confirm(
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Создать подтверждённые периоды и обновить ресурс у всех пользователей."""
+    require_team(user, data.team)
     try:
         save_periods(db, user.id, data)
     except Conflict as exc:

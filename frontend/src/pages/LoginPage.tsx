@@ -64,7 +64,7 @@ export default function LoginPage() {
     }
   }
 
-  const shownError = error ?? (ssoError ? SSO_ERRORS[ssoError] ?? SSO_ERRORS.failed : null);
+  const shownError = error ?? (ssoError ? (Object.hasOwn(SSO_ERRORS, ssoError) ? SSO_ERRORS[ssoError] : SSO_ERRORS.failed) : null);
 
   const formInner = (
     <Form layout="vertical" onFinish={onFinish} requiredMark={false}>

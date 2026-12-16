@@ -51,7 +51,8 @@ async def test_lifespan_starts_scheduler_with_seeded_jobs():
 
             jobs = sched_svc.scheduler.get_jobs()
             # 3 sync jobs + regenerate_summaries + aggregate_usage + renew_tokens
-            assert len(jobs) == 6
+            # + разовая доработка категорий
+            assert len(jobs) == 7
 
 
 @pytest.mark.asyncio

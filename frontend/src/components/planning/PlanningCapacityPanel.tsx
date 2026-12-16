@@ -376,7 +376,7 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
         {Object.values(demandBySubgroupRole[SHARED] ?? {}).some(h => h > 0) && (
           <div style={{ padding: '8px 14px', color: 'var(--warn, #c17e10)' }}>
             Общие проекты · {Object.values(demandBySubgroupRole[SHARED]).reduce((sum, h) => sum + h, 0).toLocaleString('ru')} ч
-            {' '}ещё не распределены. Укажите часы групп в «Оценках».
+            {' '}ещё не распределены. Укажите часы групп в «Оценке» проекта.
           </div>
         )}
         {hasSubgroups ? (

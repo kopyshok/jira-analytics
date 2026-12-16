@@ -123,7 +123,7 @@ export function StageManager({ team, teams, data, onTeam, onEdit }: {
             <Table rowKey="key" size="small" dataSource={orphans.filter(m => (m.key + ' ' + m.title).toLowerCase().includes(text))}
               columns={[{ title: 'Эпик', dataIndex: 'key' }, { title: 'Название', dataIndex: 'title' }]} />
           </> : filter === 'missing' ? <>
-            <Alert type="info" title="Команда указана в инициативе, но своего эпика ещё нет. Без эпика проект не попадёт в план" />
+            <Alert type="info" title="Команда указана в инициативе, но своего эпика ещё нет. Проект можно планировать и без него" />
             <Table rowKey="key" size="small" loading={data.isLoading}
               dataSource={missing.filter(m => (m.key + ' ' + m.title).toLowerCase().includes(text))}
               columns={[{ title: 'Инициатива', dataIndex: 'key' }, { title: 'Название', dataIndex: 'title' }]} />
