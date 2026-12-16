@@ -14,18 +14,22 @@ export default defineConfig({
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? 'github' : 'list',
-  globalSetup: './e2e/global-setup.ts',
   use: {
     baseURL: frontendUrl,
     trace: 'retain-on-failure',
   },
   webServer: [
     {
-      command: `${pythonCmd} -m uvicorn app.main:app --host 127.0.0.1 --port ${backendPort}`,
+      // База готовится до запуска сервиса: он читает таблицы уже при старте.
+      command:
+        `node -e "const f=require('fs');f.mkdirSync('data',{recursive:true});` +
+        `for(const s of ['','-shm','-wal'])f.rmSync('data/e2e.db'+s,{force:true})" && ` +
+        `${pythonCmd} -m alembic upgrade head && ${pythonCmd} scripts/seed_e2e.py && ` +
+        `${pythonCmd} -m uvicorn app.main:app --host 127.0.0.1 --port ${backendPort}`,
       cwd: '..',
       url: `${backendUrl}/health`,
       reuseExistingServer: false,
-      timeout: 60_000,
+      timeout: 180_000,
       env: {
         DATABASE_URL: 'sqlite:///./data/e2e.db',
         DEBUG: 'false',
