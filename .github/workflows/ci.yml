@@ -24,23 +24,37 @@ on:
       run_e2e:
         description: 'Run E2E tests'
         type: boolean
-        default: true
+        default: false
+  workflow_call:
+    inputs:
+      release_sha:
+        description: 'Commit resolved from the release tag'
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.release_sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
-      workflow: ${{ steps.filter.outputs.workflow }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
       - uses: dorny/paths-filter@v3
+        if: inputs.release_sha == '' && github.event_name != 'workflow_dispatch'
         id: filter
         with:
           filters: |
@@ -53,16 +67,16 @@ jobs:
               - 'alembic.ini'
             frontend:
               - 'frontend/**'
-            workflow:
-              - '.github/workflows/**'
 
   test-backend:
     needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.workflow == 'true'
+    if: inputs.release_sha || github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
@@ -71,8 +85,7 @@ jobs:
       - run: python -m pytest tests/ -q
 
   test-backend-postgres:
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.workflow == 'true'
+    if: inputs.release_sha
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -93,6 +106,8 @@ jobs:
       TEST_DATABASE_URL: postgresql://test:test@localhost:5432/jira_analytics_test
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
@@ -102,11 +117,13 @@ jobs:
 
   lint-build:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.workflow == 'true'
+    if: inputs.release_sha || github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -115,6 +132,9 @@ jobs:
       - run: npm ci
         working-directory: frontend
       - run: npm run lint
+        working-directory: frontend
+      - run: npx vitest run --dir src
+        if: inputs.release_sha
         working-directory: frontend
       # Проверка дизайн-антипаттернов отключена 2026-07-28: её находки —
       # осознанные решения по внешнему виду (градиентный текст Aurora,
@@ -128,15 +148,13 @@ jobs:
         working-directory: frontend
 
   e2e:
-    needs: changes
-    if: |
-      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
-      (github.event_name != 'workflow_dispatch' || inputs.run_e2e) &&
-      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.workflow == 'true')
+    if: inputs.release_sha || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'

@@ -17,36 +17,57 @@ on:
         type: string
 
 permissions:
-  contents: write     # for creating the GitHub Release
+  contents: read
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: source
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ needs.source.outputs.sha }}
+
   release:
+    needs: [source, checks]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Resolve version
-        id: ver
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Verify the tag still points to the tested commit
+        env:
+          CHECKED_SHA: ${{ needs.source.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CHECKED_SHA"
 
       - name: Release notes from «Что нового»
-        env:
-          TAG: ${{ steps.ver.outputs.tag }}
         run: python3 scripts/release_note.py md --version "$TAG" > CHANGES.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
           body_path: CHANGES.md
           draft: false
           prerelease: false
