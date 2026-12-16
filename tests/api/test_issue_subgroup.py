@@ -106,6 +106,17 @@ def test_unknown_issue_is_404(client, seeded):
     assert resp.status_code == 404
 
 
+def test_cannot_assign_group_of_another_team(client, seeded):
+    tc, db = client
+    db.add(Team(id="t-2", name="Другая", has_subgroups=True))
+    db.flush()
+    db.add(TeamSubgroup(id="foreign", name="Группа другой команды", team_id="t-2"))
+    db.commit()
+    res = tc.put("/api/v1/issues/i-1/subgroup", json={"subgroup_id": "foreign"})
+    assert res.status_code == 422
+    assert db.get(Issue, "i-1").assigned_subgroup_id is None
+
+
 def test_parent_move_resets_subgroup_verification(testclient_db_session):
     """Переезд к другому родителю снимает подтверждение и категории, и группы."""
     db = testclient_db_session
@@ -155,6 +166,7 @@ def test_tree_roots_carry_resolved_subgroup(client, seeded):
 
     assert resp.status_code == 200
     node = next(n for n in resp.json()["items"] if n["key"] == "OS-1")
+    assert node["team"] == TEAM
     assert node["subgroup_id"] == "sg-2"
     assert node["subgroup_name"] == "Интеграции"
     assert node["subgroup_source"] == "guess"

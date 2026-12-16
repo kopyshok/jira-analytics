@@ -1,5 +1,5 @@
 """Этап проекта внутри одной инициативы и одной команды."""
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -47,6 +47,8 @@ class TeamProjectQuarter(_ProjectPeople, Base):
 
     year: Mapped[int] = mapped_column(Integer, primary_key=True)
     quarter: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # NULL — прежнее назначение из задачи или этапа, [] — явно снятая группа.
+    subgroup_ids: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     priority: Mapped[int | None] = mapped_column(Integer)
     assignee = relationship("Employee", foreign_keys="TeamProjectQuarter.assignee_employee_id")
     developer = relationship("Employee", foreign_keys="TeamProjectQuarter.developer_employee_id")

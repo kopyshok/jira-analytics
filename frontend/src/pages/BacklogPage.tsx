@@ -2,14 +2,17 @@ import './BacklogTree.css';
 import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
 import { useTeamEstimate } from '../components/TeamEstimate';
 import { ResultButton } from '../components/planning/QuarterResults';
-import { useApprovedDeliveries } from '../hooks/usePlanning';
+import { useApprovedDeliveries, useScenarioResourceSummary } from '../hooks/usePlanning';
 import { groupStages, projectColumns } from '../components/PreviewProjects';
+import BacklogGroupSections from '../components/BacklogGroupSections';
+import { ProjectGroups } from '../components/ProjectGroups';
+import { hasGroupSplit, projectGroupIds, rowHours, visibleGroupHours } from '../utils/projectGroups';
 import { StageEditor, StageManager } from '../components/ProjectStages';
 import { labels as stageLabels, useProjectStages, type Stage } from '../hooks/useProjectStages';
-import { useCallback, useMemo, useRef, useState, type HTMLAttributes } from 'react';
+import { useMemo, useRef, useState, type HTMLAttributes } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import {
-  App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography,
+  App, Button, Input, InputNumber, Popconfirm, Popover, Progress, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, type TableProps,
 } from 'antd';
 import {
   RightOutlined, ArrowRightOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined,
@@ -180,38 +183,10 @@ export default function BacklogPage() {
   const [stage, editStage] = useState<Stage | null>(null);
   const stageTeams = selectedTeams.length ? selectedTeams : teamRegistry.map(t => t.name);
   const stageTeam = stageTeams.length === 1 ? stageTeams[0] : stageTeams.includes(pickedTeam) ? pickedTeam : '';
-  const stages = useProjectStages(stageTeam);
+  const stages = useProjectStages(stageTeam, { year, quarter, subgroups: queryParams.subgroups });
   const setSubgroupMut = useSetIssueSubgroup();
   const [savingSubgroupId, setSavingSubgroupId] = useState<string | null>(null);
 
-  /** Правим строку в кэше вместо перезагрузки списков — она заметно тормозила.
-   *  ponytail: при активном фильтре по группам строка не исчезнет до перезахода. */
-  const patchSubgroupInCache = useCallback((
-    issueId: string,
-    assigned: string | null,
-    resolved: string | null,
-    source: string | null,
-  ) => {
-    qc.setQueriesData<BacklogItemResponse[]>({ queryKey: ['backlog'] }, (old) => {
-      if (!Array.isArray(old)) return old;
-      return old.map((row) => {
-        const isRow = row.issue_id === issueId;
-        const isSource = row.people_source_key && row.children?.some(c =>
-          c.issue_id === issueId && row.people_source_key === c.key);
-        const children = (row.children ?? []).map((c) =>
-          c.issue_id === issueId
-            ? { ...c, assigned_subgroup_id: assigned, subgroup_id: resolved, subgroup_source: source }
-            : isRow && !c.assigned_subgroup_id
-              // Ребёнок без своей группы наследует новую от родителя.
-              ? { ...c, subgroup_id: resolved, subgroup_source: resolved ? 'inherited' : null }
-              : c,
-        );
-        return isRow
-          ? { ...row, assigned_subgroup_id: assigned, subgroup_id: resolved, subgroup_source: source, children }
-          : { ...row, subgroup_id: isSource ? resolved : row.subgroup_id, children };
-      });
-    });
-  }, [qc]);
   // Группы выбранных команд, у которых включено деление. Пусто — колонки нет.
   // Без выбора команды берём все команды с делением.
   const subgroupOptions = useMemo(
@@ -219,7 +194,7 @@ export default function BacklogPage() {
       teamRegistry
         .filter((t) => t.has_subgroups)
         .filter((t) => selectedTeams.length === 0 || selectedTeams.includes(t.name))
-        .flatMap((t) => t.subgroups.map((g) => ({ value: g.id, label: g.name }))),
+        .flatMap((t) => t.subgroups.map((g) => ({ value: g.id, label: g.name, team: t.name }))),
     [teamRegistry, selectedTeams],
   );
 
@@ -229,11 +204,12 @@ export default function BacklogPage() {
   // BacklogChild с бэка — узкая схема. Маппим в shape BacklogItemResponse,
   // чтобы колонки таблицы (Идея с jira_key, Действия) рендерились так же,
   // как для родительских строк.
-  const adaptChildren = (rows?: BacklogItemResponse[]): BacklogItemResponse[] | undefined =>
+  const adaptChildren = (rows?: BacklogItemResponse[], approved = false): BacklogItemResponse[] | undefined =>
     rows?.map((r) => ({
       ...r,
       children: (r.children ?? []).map((c) => ({
         ...c,
+        referenceStage: approved ? { kind: c.stage_kind } : undefined,
         project_id: r.project_id,
         jira_key: c.key,
         priority: c.priority ?? null,
@@ -246,13 +222,19 @@ export default function BacklogPage() {
 
   const activeRows = useMemo(() => groupStages(adaptChildren(active.data), stages.byKey), [active.data, stages.byKey]);
   const archivedRows = useMemo(() => adaptChildren(sortByPriority(archived.data)), [archived.data]);
-  const quarterlyRows = useMemo(() => sortByPriority(groupStages(adaptChildren(quarterly.data), stages.byKey)),
+  const quarterlyRows = useMemo(() => sortByPriority(groupStages(adaptChildren(quarterly.data, true), stages.byKey, true)),
     [quarterly.data, stages.byKey]);
   const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
   const [missingOnly, setMissingOnly] = useState(false);
   const { opoOffNow } = useOpoCutoff();
   const estimateTeam = stageTeams.length === 1 ? stageTeam : '';
-  const budget = useTeamEstimate(estimateTeam, view==='active', opoOffNow);
+  const sectionOptions = estimateTeam ? subgroupOptions : [];
+  const selectedGroups = estimateTeam ? queryParams.subgroups?.split(',') ?? [] : [];
+  const budget = useTeamEstimate(estimateTeam, view === 'active', opoOffNow, undefined, sectionOptions);
+  const summaryId = view === 'active' ? budget.scenarioId : quarterly.data?.[0]?.approved_scenarios?.[0]?.id;
+  const summary = useScenarioResourceSummary(summaryId, sectionOptions.length > 0 && view !== 'archived');
+  const available = summary.data?.available_by_subgroup_role;
+  const activeEstimate = (row: BacklogItemResponse) => visibleGroupHours(budget.apply(row), selectedGroups);
   const deliveries = useApprovedDeliveries(estimateTeam, view === 'archived' ? undefined : quarterly.data);
   function deliveryButton(row: BacklogItemResponse) {
     const result = row.jira_key && deliveries.get(row.jira_key);
@@ -270,6 +252,9 @@ export default function BacklogPage() {
     view === 'active' && !!estimateTeam && !!r.jira_key && !r.id.startsWith('project:') &&
     estimateTeam in (r.project_priorities ?? {});
   const peopleHint = (r: BacklogItemResponse) => {
+    if (r.current_people) return 'В утверждённой версии нет назначений. Показаны текущие данные';
+    if (r.referenceStage) return 'Текущие участники этапа';
+    if (view === 'quarterly' && isProject(r)) return 'Участники проекта';
     if (isProject(r)) return canAssignProject(r)
       ? `Назначения команды на ${quarter} квартал ${year} года. Общие для черновиков этого квартала`
       : 'Для назначения выберите одну команду в бэклоге проекта';
@@ -287,21 +272,22 @@ export default function BacklogPage() {
   const activeShown = (() => {
     // Учитываем исключение проекта целиком, даже если спорная оценка есть только у этапа.
     const available = onlyInPlan ? inPlanRows : activeRows;
-    const rows = (onlyDisputed ? filterDisputed(available) : available)?.map(budget.apply);
+    const rows = (onlyDisputed ? filterDisputed(available) : available)?.map(activeEstimate);
     if (missingOnly && stageTeam) {
       const keys = new Set(missing.map(item => item.key));
       const found = (rows ?? []).filter(r => keys.has(r.jira_key ?? ''));
       if (!onlyDisputed && !onlyInPlan) {
         for (const item of missing) if (!found.some(r => r.jira_key === item.key)) {
           found.push({id: 'project:' + item.key, jira_key: item.key, title: item.title,
-            included_in_planning: true} as BacklogItemResponse);
+            subgroup_ids: item.subgroup_ids, included_in_planning: true} as BacklogItemResponse);
         }
       }
       return found.filter(matches);
     }
     return rows?.filter(matches);
   })();
-  const quarterlyShown = (onlyDisputed ? filterDisputed(quarterlyRows) : quarterlyRows)?.filter(matches);
+  const quarterlyShown = (onlyDisputed ? filterDisputed(quarterlyRows) : quarterlyRows)?.filter(matches)
+    .map(row => visibleGroupHours(row, selectedGroups));
   const viewRows = view === 'quarterly' ? quarterlyRows : view === 'active' ? activeRows : undefined;
   const disputedCount = countDisputed(viewRows);
 
@@ -313,7 +299,8 @@ export default function BacklogPage() {
   );
   const customers = useMemo(() => customerOptions(employees, viewRows), [employees, viewRows]);
 
-  const totalHoursAll = (activeRows ?? []).map(budget.apply).reduce((sum, r) => {
+  const visibleRows = view === 'active' ? activeShown : view === 'quarterly' ? quarterlyShown : archivedRows;
+  const totalHoursAll = (visibleRows ?? []).reduce((sum, r) => {
     const an = r.estimate_analyst_hours ?? 0;
     const de = r.estimate_dev_hours ?? 0;
     const qa = r.estimate_qa_hours ?? 0;
@@ -346,10 +333,7 @@ export default function BacklogPage() {
   // Ключи задач открытой вкладки — их обновляет кнопка «Обновить видимые».
   // Вместо нескольких тысяч задач в Jira уходит ровно то, что на экране.
   const visibleJiraKeys = () => {
-    const rows =
-      view === 'quarterly' ? quarterlyRows
-        : view === 'active' ? activeRows
-          : archivedRows;
+    const rows = visibleRows;
     type KeyedRow = { jira_key?: string | null; children?: KeyedRow[] };
     const collect = (list: KeyedRow[]): string[] =>
       list.flatMap((r) => [
@@ -382,6 +366,10 @@ export default function BacklogPage() {
   };
 
   const cancelRefresh = () => refreshAbortRef.current?.abort();
+
+  const readOnlyPeople = (r: BacklogItemResponse) => r.referenceStage || (isProject(r) && !canAssignProject(r));
+  const person = (r: BacklogItemResponse, field: 'assignee_display_name' | 'developer_display_name' | 'customer') =>
+    <span className="backlog-person" title={peopleHint(r)}>{(r.current_people ?? r)[field] ?? '—'}</span>;
 
   const baseColumns = (editable: boolean, approved = false) => [
     {
@@ -432,7 +420,16 @@ export default function BacklogPage() {
             ) : (r.id.startsWith('project:') || missing.some(item => item.key === r.jira_key)) && (
               <span className="backlog-missing" title="У команды пока нет этапа в Jira">Без этапов</span>
             )}
+            {r.current_people && <span className="backlog-count" title={peopleHint(r)}>
+              {r.current_people.people_source_key === r.jira_key
+                ? 'По карточке проекта' : 'По этапу ' + r.current_people.people_source_key}
+            </span>}
             {editable && budget.button(r)}
+            {(editable || approved) && projectGroupIds(r).length > 1 && r.estimate_hours != null &&
+              !r.id.startsWith('project:') && !hasGroupSplit(r) &&
+              <span className="backlog-missing" title="Показаны все часы команды. Распределения между группами нет">
+                Общая оценка без разбивки
+              </span>}
             {(editable || approved) && deliveryButton(r)}
             {editable && estimateTeam && r.id.startsWith('project:') && !r.children?.length &&
               <ContextProject team={estimateTeam} issueKey={r.jira_key ?? ''} />}
@@ -521,9 +518,12 @@ export default function BacklogPage() {
         );
       },
     },
-    ...(stageTeam ? [{
+    ...(stageTeam || approved ? [{
       title: 'Тип этапа', key: 'stage', width: approved ? 94 : 136,
       render: (_: unknown, r: BacklogItemResponse) => {
+        if (r.referenceStage) return r.referenceStage.kind
+          ? <Tag color={r.referenceStage.kind === 'discovery' ? 'purple' : 'cyan'}>{stageLabels[r.referenceStage.kind]}</Tag>
+          : '—';
         const item = r.jira_key && stages.byKey.get(r.jira_key);
         if (!item) return null;
         return <Button type="link" className="backlog-kind" style={{ padding: 0, height: 'auto', display: 'block' }}
@@ -538,8 +538,8 @@ export default function BacklogPage() {
       key: 'assignee',
       width: approved ? 104 : 140,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (isProject(r) ? !canAssignProject(r) : r.issue_id && !isStage(r)) {
-          return <span className="backlog-person" title={peopleHint(r)}>{r.assignee_display_name ?? '—'}</span>;
+        if (readOnlyPeople(r) || (!isProject(r) && r.issue_id && !isStage(r))) {
+          return person(r, 'assignee_display_name');
         }
         return (
           <Select
@@ -568,8 +568,8 @@ export default function BacklogPage() {
       title: 'Разработчик',
       key: 'developer',
       width: approved ? 110 : 140,
-      render: (_: unknown, r: BacklogItemResponse) => isProject(r) && !canAssignProject(r) ? (
-        <span className="backlog-person" title={peopleHint(r)}>{r.developer_display_name ?? '—'}</span>
+      render: (_: unknown, r: BacklogItemResponse) => readOnlyPeople(r) ? (
+        person(r, 'developer_display_name')
       ) : (
         <Select
           aria-label={'Разработчик ' + (r.jira_key ?? r.title)}
@@ -597,8 +597,8 @@ export default function BacklogPage() {
       key: 'customer',
       width: approved ? 104 : 120,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (isProject(r) ? !canAssignProject(r) : !editable && r.issue_id && !isStage(r)) {
-          return <span className="backlog-person" title={peopleHint(r)}>{r.customer ?? '—'}</span>;
+        if (readOnlyPeople(r) || (!isProject(r) && !editable && r.issue_id && !isStage(r))) {
+          return person(r, 'customer');
         }
         return (
           <CustomerSelect
@@ -614,10 +614,20 @@ export default function BacklogPage() {
     ...(subgroupOptions.length > 0 ? [{
       title: 'Группа',
       key: 'subgroup',
-      width: 130,
+      width: 154,
       render: (_: unknown, r: BacklogItemResponse) => {
-        if (isProject(r)) return <span className="backlog-person" title="Группа определяется по этапу команды">
-          {subgroupOptions.find(option => option.value === r.subgroup_id)?.label ?? '—'}
+        if (isProject(r) && r.jira_key) {
+          const ids = projectGroupIds(r);
+          if (!estimateTeam && !ids.length && r.subgroup_ids == null) return '—';
+          return <ProjectGroups key={JSON.stringify([estimateTeam, year, quarter, r.jira_key])} projectKey={r.jira_key}
+            ids={ids} options={subgroupOptions} team={estimateTeam} year={year} quarter={quarter}
+            hours={hasGroupSplit(r) ? r.subgroup_hours : undefined}
+            editable={editable && !!estimateTeam && (estimateTeam in (r.project_priorities ?? {}) ||
+              missing.some(m => m.key === r.jira_key))} />;
+        }
+        const options = subgroupOptions.filter(option => option.team === r.team);
+        if (approved || !options.length) return <span className="backlog-person">
+          {subgroupOptions.find(g => g.value === r.subgroup_id)?.label ?? '—'}
         </span>;
         if (!r.issue_id) return <span style={{ color: 'var(--text-muted, #8faec8)' }}>—</span>;
         const assigned = r.assigned_subgroup_id ?? null;
@@ -638,16 +648,16 @@ export default function BacklogPage() {
                 style={{ width: '100%', fontSize: 12, opacity: assigned ? 1 : 0.65 }}
                 placeholder="Группа"
                 value={r.subgroup_id ?? undefined}
-                options={subgroupOptions}
+                options={options}
                 loading={savingSubgroupId === r.id}
                 onChange={(next: string | null) => {
                   setSavingSubgroupId(r.id);
                   setSubgroupMut.mutate(
                     { issueId: r.issue_id as string, subgroupId: next ?? null },
                     {
-                      onSuccess: (res) => patchSubgroupInCache(
-                        r.issue_id as string, next ?? null, res.subgroup_id, res.source ?? null,
-                      ),
+                      // Изменился и отбор проектов/этапов, поэтому перечитываем состав с сервера.
+                      onSuccess: () => qc.invalidateQueries({ queryKey: ['backlog'] }),
+                      onError: inclusionError,
                       onSettled: () => setSavingSubgroupId(null),
                     },
                   );
@@ -697,12 +707,7 @@ export default function BacklogPage() {
       onHeaderCell: () => ({ 'data-tour': 'backlog-col-roles' } as HTMLAttributes<HTMLElement>),
       render: (_: unknown, r: BacklogItemResponse) => {
         if (budget.missing(r)) return <Typography.Text type="secondary">Нет оценки на квартал</Typography.Text>;
-        const raw = {
-          analyst: r.estimate_analyst_hours ?? 0,
-          dev: r.estimate_dev_hours ?? 0,
-          qa: r.estimate_qa_hours ?? 0,
-          opo: r.estimate_opo_hours ?? 0,
-        };
+        const raw = rowHours(r);
         // С квартала отсечки часы ОПЭ показываем внутри АН и ПР.
         const eff = opoOffNow ? foldOpo(raw, r.opo_analyst_ratio) : raw;
         const an = eff.analyst;
@@ -849,6 +854,8 @@ export default function BacklogPage() {
             <span style={{ fontFamily: 'monospace', fontSize: 14, fontWeight: 700, color: 'var(--text, #e8f4f8)' }}>
               {total.toLocaleString('ru-RU',{maximumFractionDigits:2})} ч
             </span>
+            {!!selectedGroups.length && hasGroupSplit(r) && projectGroupIds(r).some(id => !selectedGroups.includes(id)) &&
+              <div className="backlog-person">По фильтру</div>}
             {totalHoursAll > 0 && !r.has_parent_in_backlog && (
               <div style={{ fontSize: 10, color: 'var(--text-muted, #4a6a80)', marginTop: 1 }}>
                 {pct}% оценок
@@ -1068,7 +1075,6 @@ export default function BacklogPage() {
   // раскрыты все родители, а те, что пользователь схлопнул руками, остаются
   // закрытыми и после обновления данных.
   const [collapsedKeys, setCollapsedKeys] = useState<Set<React.Key>>(new Set());
-  const visibleRows = view === 'active' ? activeShown : view === 'quarterly' ? quarterlyShown : archivedRows;
   const parentKeys = (visibleRows ?? []).filter(r => r.children?.length).map(r => r.id);
   const expandedKeys = parentKeys.filter(id => !collapsedKeys.has(id));
   const setOpen = (ids: string[], open: boolean) => setCollapsedKeys(previous => {
@@ -1105,20 +1111,23 @@ export default function BacklogPage() {
     x: cols.reduce((sum, c) => sum + (!c.hidden && typeof c.width === 'number' ? c.width : 0), nestedExpandable.columnWidth),
   });
 
-  const quarterlyTable = (
-    <Table<BacklogItemResponse>
-      dataSource={quarterlyShown}
-      rowKey="id"
-      loading={quarterly.isLoading}
-      pagination={false}
-      size="small"
-      scroll={scrollX(quarterlyColumns)}
-      rowClassName={treeRowClass} onRow={treeRow}
-      columns={quarterlyColumns}
-      expandable={nestedExpandable}
-      locale={{ emptyText: quarterly.isError ? 'Не удалось загрузить план' : 'Нет утверждённых задач за выбранный квартал' }}
-    />
+  const table = (rows: BacklogItemResponse[] | undefined, props: TableProps<BacklogItemResponse>) => (
+    <BacklogGroupSections rows={rows} options={sectionOptions} available={available} opoOff={opoOffNow}>
+      {items => <Table<BacklogItemResponse>
+        dataSource={items}
+        rowKey="id"
+        size="small"
+        pagination={false}
+        rowClassName={treeRowClass} onRow={treeRow}
+        expandable={nestedExpandable}
+        {...props}
+      />}
+    </BacklogGroupSections>
   );
+  const quarterlyTable = table(quarterlyShown, {
+    columns: quarterlyColumns, loading: quarterly.isLoading, scroll: scrollX(quarterlyColumns),
+    locale: { emptyText: quarterly.isError ? 'Не удалось загрузить план' : 'Нет утверждённых задач за выбранный квартал' },
+  });
 
   const activeColumns = projectColumns([
     ...baseColumns(true),
@@ -1126,19 +1135,9 @@ export default function BacklogPage() {
     { title: 'Действия', width: 164, fixed: 'right' as const, render: (_: unknown, r: BacklogItemResponse) => actionsActive(r) },
   ]);
 
-  const activeTable = (
-    <Table<BacklogItemResponse>
-      dataSource={activeShown}
-      rowKey="id"
-      loading={active.isLoading}
-      pagination={false}
-      size="small"
-      scroll={scrollX(activeColumns)}
-      rowClassName={treeRowClass} onRow={treeRow}
-      columns={activeColumns}
-      expandable={nestedExpandable}
-    />
-  );
+  const activeTable = table(activeShown, {
+    columns: activeColumns, loading: active.isLoading, scroll: scrollX(activeColumns),
+  });
 
   const archiveColumns = [
     ...baseColumns(false),
@@ -1184,32 +1183,12 @@ export default function BacklogPage() {
               }
               <span style={{ fontSize: 12, color: 'var(--text-muted, #4a6a80)' }}>{rows.length} {rows.length === 1 ? 'задача' : 'задач'}</span>
             </div>
-            <Table<BacklogItemResponse>
-              dataSource={rows}
-              rowClassName={treeRowClass} onRow={treeRow}
-          columns={archiveColumns}
-              rowKey="id"
-              loading={archived.isLoading}
-              size="small"
-              pagination={false}
-              scroll={scrollX(archiveColumns)}
-              expandable={nestedExpandable}
-            />
+            {table(rows, { columns: archiveColumns, loading: archived.isLoading, scroll: scrollX(archiveColumns) })}
           </div>
         ))
-      ) : (
-        <Table<BacklogItemResponse>
-          dataSource={archivedRows}
-          rowKey="id"
-          loading={archived.isLoading}
-          pagination={{ pageSize: 50 }}
-          size="small"
-          scroll={scrollX(archiveColumns)}
-          rowClassName={treeRowClass} onRow={treeRow}
-          columns={archiveColumns}
-          expandable={nestedExpandable}
-        />
-      )}
+      ) : table(archivedRows, {
+        columns: archiveColumns, loading: archived.isLoading, pagination: { pageSize: 50 }, scroll: scrollX(archiveColumns),
+      })}
     </div>
   );
 

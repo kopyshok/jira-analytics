@@ -11,6 +11,8 @@ import BacklogRoleCell from './BacklogRoleCell';
 import { useScenarioAssigneeCandidates } from '../../hooks/usePlanning';
 import { candidateOptions } from '../../utils/rpCandidates';
 import { effectiveEstimate } from '../../utils/allocationEstimates';
+import { hasGroupSplit } from '../../utils/projectGroups';
+import { format, total as sumHours } from '../../hooks/useQuarterHours';
 import { rowLeftBorder } from '../../utils/backlogRowStripe';
 import { statusTagColor } from '../../utils/status';
 import { getRoleColor } from '../../utils/roles';
@@ -41,6 +43,7 @@ export type BacklogAllocRowProps = {
   customerOptions: { value: string }[];
   /** Группы команды. undefined — у команды нет деления, колонка не рисуется. */
   subgroupOptions?: { label: string; value: string }[];
+  projectGroups?: (a: AllocationResponse) => ReactNode;
   roles: Role[];
   /** Квартал сценария не раньше отсечки ОПЭ — колонки ОПЭ нет. */
   opoOff: boolean;
@@ -256,14 +259,14 @@ function PersonSelect({
 }
 
 type PeopleProps = Pick<BacklogAllocRowProps, 'alloc' | 'scenarioId' | 'isDraft' | 'roles' |
-  'teamAssigneeOptions' | 'customerOptions' | 'onPersonChange' | 'subgroupOptions' | 'onSubgroupChange'> & {
+  'teamAssigneeOptions' | 'customerOptions' | 'onPersonChange' | 'subgroupOptions' | 'projectGroups' | 'onSubgroupChange'> & {
   legacyKey?: string;
   subgroupName?: string;
 };
 
-export function AllocationPeople({
+export const AllocationPeople = memo(function AllocationPeople({
   alloc: a, scenarioId, isDraft, roles, teamAssigneeOptions, customerOptions, onPersonChange,
-  subgroupOptions, onSubgroupChange, legacyKey, subgroupName,
+  subgroupOptions, projectGroups, onSubgroupChange, legacyKey, subgroupName,
 }: PeopleProps) {
   const roleLabels = useMemo(
     () => new Map(roles.map((r) => [r.code, r.label] as const)),
@@ -308,7 +311,7 @@ export function AllocationPeople({
         />
       </div>
       {legacyKey ? (subgroupName != null && <span>{subgroupName}</span>) : subgroupOptions && (a.project_priority ? (
-        <span title="Группа команды" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+        projectGroups?.(a) ?? <span title="Группа команды" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
           {subgroupOptions.find(option => option.value === a.subgroup_id)?.label ?? '—'}
         </span>
       ) : (
@@ -350,7 +353,7 @@ export function AllocationPeople({
       </div>
     </>
   );
-}
+});
 
 function BacklogAllocRowBase({
   alloc: a,
@@ -368,6 +371,7 @@ function BacklogAllocRowBase({
   teamAssigneeOptions,
   customerOptions,
   subgroupOptions,
+  projectGroups,
   roles,
   opoOff,
   jiraBaseUrl,
@@ -402,6 +406,10 @@ function BacklogAllocRowBase({
   // Часы проекта заданы оценкой команды на квартал: переоценка строки недоступна.
   const byProject = !!a.project_priority || !!a.project_estimate;
   const missingEstimate = isDraft && byProject && !a.project_estimate && !total;
+  const shared = (a.subgroup_ids?.length ?? 0) > 1;
+  const whole = hasGroupSplit(a)
+    ? Object.values(a.subgroup_hours!).reduce((sum, h) => sum + sumHours(h), 0)
+    : null;
   const hasOverride = !byProject && (
     a.override_estimate_analyst_hours !== null ||
     a.override_estimate_dev_hours !== null ||
@@ -439,7 +447,10 @@ function BacklogAllocRowBase({
     <div data-flip-wrapper="" data-alloc-id={a.id}>
     <div
       ref={setRowRef}
-      onClick={isDraft ? () => onToggle(a) : undefined}
+      onClick={isDraft ? event => {
+        // Диалоги выбора групп рисуются вне строки, но их клики всплывают через React.
+        if (event.currentTarget.contains(event.target as Node)) onToggle(a);
+      } : undefined}
       className={className}
       style={style}
     >
@@ -553,7 +564,7 @@ function BacklogAllocRowBase({
       </div>
       <AllocationPeople alloc={a} scenarioId={scenarioId} isDraft={isDraft} roles={roles}
         teamAssigneeOptions={teamAssigneeOptions} customerOptions={customerOptions} onPersonChange={onPersonChange}
-        subgroupOptions={subgroupOptions} onSubgroupChange={onSubgroupChange} />
+        subgroupOptions={subgroupOptions} projectGroups={projectGroups} onSubgroupChange={onSubgroupChange} />
       {missingEstimate ? (
         <div style={{ textAlign: 'center', color: a.included ? 'var(--warn, #c17e10)' : DARK_THEME.textMuted }}>
           Нет оценки на квартал
@@ -570,6 +581,12 @@ function BacklogAllocRowBase({
         <span style={{ fontFamily: FONTS.mono, fontSize: 14, color: DARK_THEME.textPrimary }}>
           {missingEstimate ? '—' : total.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ч'}
         </span>
+        {whole !== null && Math.abs(whole - total) > 0.001 && (
+          <div style={{ fontSize: 11, color: DARK_THEME.textMuted }}>из {format(whole)} ч проекта</div>
+        )}
+        {shared && whole === null && !missingEstimate && (
+          <div style={{ fontSize: 11, color: DARK_THEME.amber }}>Общая оценка без разбивки</div>
+        )}
         {!missingEstimate && resourceTotalForBacklog > 0 && (
           <div style={{ fontSize: 10, color: DARK_THEME.textHint, marginTop: 1 }}>
             {Math.round((total / resourceTotalForBacklog) * 100)}% ресурса

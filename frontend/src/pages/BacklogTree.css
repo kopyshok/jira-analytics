@@ -9,6 +9,26 @@ html[data-theme][data-mode="dark"] .ant-tag.backlog-filter[aria-checked="true"] 
   background: #78d7ff !important;
 }
 .backlog-filter:focus-visible { outline: 2px solid var(--accent-text, #63d9ff); outline-offset: 2px; }
+.backlog-group + .backlog-group { margin-top: 12px; }
+.backlog-group-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-block: 1px solid var(--hairline, rgba(132, 150, 178, .3));
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.backlog-group-title:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.backlog-group-title strong:first-of-type { margin-right: auto; font-size: 14px; }
 .backlog-tree {
   --project-fill: #131f34;
   --project-hover: #1a2c46;

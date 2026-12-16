@@ -8,7 +8,8 @@ import { getRoleColor, roleChipPair } from '../../utils/roles';
 import type { AllocationResponse, ResourceBase, ResourceEmployee, ResourceSummaryOut } from '../../types/api';
 import RoleCapacityBar from './RoleCapacityBar';
 import { patchEmployee } from '../../api/employees';
-import { demandByAssigneeRole, demandByEmployee as demandByEmployeeOf, rolesWithDemand } from '../../utils/planning';
+import { allocationsByGroup, demandByAssigneeRole, demandByEmployee as demandByEmployeeOf, rolesWithDemand } from '../../utils/planning';
+import { SHARED } from '../../utils/projectGroups';
 import { plural } from '../../utils/plural';
 
 const CORE_ROLE_KEYS = ['analyst', 'dev', 'qa'];
@@ -81,33 +82,16 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
   const subgroups = useMemo(() => summary?.subgroups ?? [], [summary]);
   const hasSubgroups = subgroups.length > 0;
 
-  // Потребность по ролям внутри каждой группы: та же утилита, что для команды,
-  // но на идеях этой группы.
-  const demandBySubgroupRole = useMemo(() => {
-    const out: Record<string, Record<string, number>> = {};
-    if (!hasSubgroups || !resourceBase?.employees) return out;
-    const byGroup: Record<string, AllocationResponse[]> = {};
-    for (const a of allocations) {
-      const key = a.subgroup_id ?? '';
-      (byGroup[key] ??= []).push(a);
+  const { demandBySubgroupRole, demandByEmployeeGroup } = useMemo(() => {
+    const demandBySubgroupRole: Record<string, Record<string, number>> = {};
+    const demandByEmployeeGroup: Record<string, Record<string, number>> = {};
+    if (hasSubgroups && resourceBase?.employees) {
+      for (const [key, list] of Object.entries(allocationsByGroup(allocations))) {
+        demandBySubgroupRole[key] = demandByAssigneeRole(list, resourceBase.employees);
+        demandByEmployeeGroup[key] = demandByEmployeeOf(list, resourceBase.employees);
+      }
     }
-    for (const [key, list] of Object.entries(byGroup)) {
-      out[key] = demandByAssigneeRole(list, resourceBase.employees);
-    }
-    return out;
-  }, [hasSubgroups, allocations, resourceBase]);
-
-  // Потребность по сотрудникам внутри каждой группы: та же утилита, что для
-  // персональной нагрузки, но на идеях этой группы — для бара сотрудника в секции.
-  const demandByEmployeeGroup = useMemo(() => {
-    const out: Record<string, Record<string, number>> = {};
-    if (!hasSubgroups || !resourceBase?.employees) return out;
-    const byGroup: Record<string, AllocationResponse[]> = {};
-    for (const a of allocations) (byGroup[a.subgroup_id ?? ''] ??= []).push(a);
-    for (const [key, list] of Object.entries(byGroup)) {
-      out[key] = demandByEmployeeOf(list, resourceBase.employees);
-    }
-    return out;
+    return { demandBySubgroupRole, demandByEmployeeGroup };
   }, [hasSubgroups, allocations, resourceBase]);
 
   const [collapsedRoleGroups, setCollapsedRoleGroups] = useState<Set<string>>(new Set());
@@ -389,6 +373,12 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
         styles={{ body: { padding: 0 } }}
         extra={<span style={{ fontSize: 13, color: DARK_THEME.textMuted }}>план / доступно</span>}
       >
+        {Object.values(demandBySubgroupRole[SHARED] ?? {}).some(h => h > 0) && (
+          <div style={{ padding: '8px 14px', color: 'var(--warn, #c17e10)' }}>
+            Общие проекты · {Object.values(demandBySubgroupRole[SHARED]).reduce((sum, h) => sum + h, 0).toLocaleString('ru')} ч
+            {' '}ещё не распределены. Укажите часы групп в «Оценках».
+          </div>
+        )}
         {hasSubgroups ? (
           groupSections.map((sec) => {
             const collapsed = collapsedRoleGroups.has(sec.id);

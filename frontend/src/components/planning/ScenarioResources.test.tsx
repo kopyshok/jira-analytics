@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { App } from 'antd';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AllocationResponse, ResourceBase, ResourceSummaryOut } from '../../types/api';
@@ -64,6 +65,28 @@ it('показывает действия под данными проекта �
   fireEvent.click(button);
   expect(screen.getByText('Загружаем результат…')).toBeTruthy();
   expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+it('требует описание сдачи только пока не выбран Delivery', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  render(<QueryClientProvider client={new QueryClient()}><App>
+    <ResultButton scenarioId="s" allocId="a" team="A" draft row={{
+      key: 'P-1', title: 'Пилот', team: 'A', mode: 'work', goal: '', ids: [], version: null,
+      end: '2027-03-31', status: 'work', total: 0, done: 0,
+      options: [{ id: 'e', key: 'E-1', title: 'Внедрение', status: 'Backlog', closed: null, done: false }],
+    }} />
+  </App></QueryClientProvider>);
+  fireEvent.click(screen.getByText('Результат'));
+  fireEvent.click(await screen.findByText('Сдать в квартале'));
+  const save = screen.getByText('Сохранить').closest('button')!;
+  const epic = screen.getByText('E-1');
+  expect(save.disabled).toBe(true);
+  fireEvent.click(epic);
+  expect(save.disabled).toBe(false);
+  fireEvent.click(epic);
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Сверка работает' } });
+  expect(save.disabled).toBe(false);
 });
 
 it('свободные места в ячейках проекта переключают отметку один раз', () => {

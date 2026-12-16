@@ -10,6 +10,10 @@ function invalidatedKeys(entity: string) {
 }
 
 describe('invalidateForEntity', () => {
+  it('смена группы у коллеги обновляет распределение сценария и диаграмму', () => {
+    expect(invalidatedKeys('issues')).toEqual(expect.arrayContaining([['planning', 'allocations'], ['gantt']]));
+  });
+
   it('правка ресурсного плана обновляет диаграмму, список планов, заблокированные периоды, кандидатов, качество и сравнение', () => {
     expect(invalidatedKeys('resource_planning')).toEqual([
       ['gantt'],

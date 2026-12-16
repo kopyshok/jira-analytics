@@ -326,6 +326,25 @@ def _plan_assignment(db_session, plan, item, employee, start, end) -> ResourcePl
     return a
 
 
+def test_shared_project_prefers_any_participating_group(db_session):
+    """Для общей работы свой участник любой из назначенных групп."""
+    svc = ResourcePlanningService(db_session)
+    assert svc._pick_in_group(
+        ["other", "own"], ("a", "b"), {"other": 0, "own": 3}, 2,
+        {"other": {"c"}, "own": {"b"}}, {"other": 10, "own": 10},
+    ) == "own"
+
+
+def test_shared_project_marks_only_non_participants(db_session):
+    plan, assignment = _transfer_case(
+        db_session, "shared", "RPT-88", [("A", 100, None), ("B", 100, date(2026, 1, 12))]
+    )
+    gb = _subgroup(db_session, "B", "shared")
+    assert _other_subgroup_marks(db_session, plan, [assignment], {assignment.id: ("other", gb)}) == (
+        set(), {assignment.id: [(date(2026, 1, 5), date(2026, 1, 11))]},
+    )
+
+
 def test_other_subgroup_marker(db_session):
     """Задача своей группы — без метки; задача чужой группы — с меткой."""
     ga = _subgroup(db_session, "A", "T2")

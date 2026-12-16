@@ -326,6 +326,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
         />
       )}
 
+      {p.groupNotice}
       <div className="sc-main">
         {activeTab === 'distribution' ? (
           <PModule

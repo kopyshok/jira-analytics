@@ -126,6 +126,8 @@ def _plans(db: Session, project: Issue, team: str | None):
             approved[key] = (order, plan, rev, _combine(rows))
     for _, plan, rev, hours in approved.values():
         yield plan, rev.revision_number, hours
+    from app.services.team_estimates import candidate_hours, scenario_estimates
+
     drafts = defaultdict(list)
     for alloc, iid in (db.query(ScenarioAllocation, Issue.id)
                        .join(BacklogItem, BacklogItem.id == ScenarioAllocation.backlog_item_id)
@@ -133,7 +135,12 @@ def _plans(db: Session, project: Issue, team: str | None):
                        .options(joinedload(ScenarioAllocation.backlog_item))
                        .filter(ScenarioAllocation.scenario_id.in_([p.id for p in by_id.values() if p.status == "draft"]),
                                ScenarioAllocation.included_flag.is_(True), scope)):
-        drafts[alloc.scenario_id].append((iid == project.id, effective_estimate_hours(alloc)))
+        hours = effective_estimate_hours(alloc)
+        if iid == project.id and not any(hours.values()):
+            plan = by_id[alloc.scenario_id]
+            suggested = candidate_hours(db, plan, [(alloc, alloc.backlog_item)], scenario_estimates(db, plan))
+            hours = suggested.get(alloc.backlog_item_id, hours)
+        drafts[alloc.scenario_id].append((iid == project.id, hours))
     for sid, rows in drafts.items():
         yield by_id[sid], None, _combine(rows)
 

@@ -17,7 +17,7 @@ from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import Worklog, Issue, Employee
-from app.models import ScenarioAllocation
+from app.models import BacklogItem, ScenarioAllocation
 from app.models import MandatoryWorkType, RoleCapacityRule, Category, Role
 from app.models import TeamSubgroup
 from app.models.absence import Absence
@@ -255,41 +255,47 @@ class AnalyticsService:
 
         alloc_objs = (
             self.db.query(ScenarioAllocation)
-            .options(joinedload(ScenarioAllocation.backlog_item))
+            .options(joinedload(ScenarioAllocation.backlog_item).joinedload(BacklogItem.issue))
             .filter(
                 ScenarioAllocation.scenario_id.in_(scenario_ids),
                 ScenarioAllocation.included_flag.is_(True),
             )
             .all()
         )
-        # Несколько allocations на один issue (разные approved сценарии) —
-        # берём максимум как «целевой план» по этой инициативе. Override на
-        # allocation приоритетнее BacklogItem.estimate_*.
+        whole_teams = sgf.unrestricted_teams(self.db, teams, subgroups)
+        selected = sgf.approved_group_hours(
+            self.db, alloc_objs, scenario_teams, subgroups, whole_teams, include_frozen_totals=True,
+        )
         from app.services.quarter_results import dashboard_results
-        results = dashboard_results(self.db, alloc_objs, scenario_teams, year, quarter)
+        results = dashboard_results(
+            self.db, [a for a in alloc_objs if a.id in selected], scenario_teams, year, quarter,
+        )
+        # Несколько планов на один проект по-прежнему объединяем по максимуму.
+        # Под чужой инициативой тоже могут быть фактические работы группы.
+        issues_by_id: dict[str, Issue] = {}
         plan_by_issue: dict[str, float] = {}
         for a in alloc_objs:
             bi = a.backlog_item
-            if bi is None or bi.issue_id is None:
+            if bi is None or bi.issue is None:
                 continue
-            eff = effective_estimate_hours(a)
-            total = eff["analyst"] + eff["dev"] + eff["qa"] + eff["opo"]
-            prev = plan_by_issue.get(bi.issue_id, 0.0)
-            if total > prev or bi.issue_id in results and bi.issue_id not in plan_by_issue:
-                plan_by_issue[bi.issue_id] = total
+            full = sum(effective_estimate_hours(a).values())
+            total = selected.get(a.id)
+            if full or total or bi.issue_id in results:
+                issues_by_id[bi.issue.id] = bi.issue
+                if a.id in selected:
+                    plan_by_issue[bi.issue.id] = max(
+                        plan_by_issue.get(bi.issue.id, 0.0), full if total is None else total,
+                    )
 
-        if not plan_by_issue:
+        if not issues_by_id:
             return empty_response
 
-        issue_ids = list(plan_by_issue.keys())
-
-        issues: list[Issue] = self.db.query(Issue).filter(Issue.id.in_(issue_ids)).all()
+        issues = list(issues_by_id.values())
 
         # Полное дерево под инициативами (RFA). Команда ведёт работы в рамках
         # своих эпиков (PRJ/ITL), а часы лежат на задачах/подзадачах на любой
         # глубине. Спускаемся вниз обходом в ширину и оставляем только поддеревья
         # эпиков выбранной команды (см. spec 2026-06-15-projects-widget-cascade).
-        issue_id_set = set(issue_ids)
         team_set: set[str] | None = set(teams) if teams else None
 
         def _belongs_to_selected(team_val: str | None, parts_json: str | None) -> bool:
@@ -314,8 +320,8 @@ class AnalyticsService:
         node_team: dict[str, tuple[str | None, str | None]] = {}
         node_status: dict[str, str | None] = {}
         node_subgroup: dict[str, str | None] = {}
-        seen_nodes: set[str] = set(issue_id_set)
-        frontier: set[str] = set(issue_id_set)
+        seen_nodes: set[str] = set(issues_by_id)
+        frontier: set[str] = set(issues_by_id)
         while frontier:
             frontier_list = list(frontier)
             next_frontier: set[str] = set()
@@ -344,36 +350,26 @@ class AnalyticsService:
         # Привязка потомка к его инициативе с учётом владельца-эпика.
         # Потомок входит в область, если ближайший родитель-контейнер с
         # проставленной командой (включая сам узел) принадлежит выбранной команде.
-        # Инициативы и эпики заводятся одни на команду, деление проходит ниже —
-        # поэтому по группам отсекаются именно узлы работ.
-        sg_ids, sg_has_none = (
-            ([g for g in subgroups if g != sgf.NO_SUBGROUP_TOKEN],
-             sgf.NO_SUBGROUP_TOKEN in subgroups)
-            if subgroups else ([], False)
-        )
-
-        def _node_in_subgroups(nid: str) -> bool:
-            if not subgroups:
-                return True
-            value = node_subgroup.get(nid)
-            return value in sg_ids if value else sg_has_none
-
+        # Состав плана уже отобран. Здесь сужаем только факт и счётчики работ.
+        wanted = set(subgroups or [])
         descendant_to_rfa: dict[str, str] = {}
         for nid in node_parent:
-            if not _node_in_subgroups(nid):
-                continue
             chain: list[str] = []
             cur = nid
             root: str | None = None
             while cur in node_parent:
                 chain.append(cur)
                 parent = node_parent[cur]
-                if parent in issue_id_set:
+                if parent in issues_by_id:
                     root = parent
                     break
                 cur = parent
             if root is None:
                 continue
+            if wanted and (node_subgroup[nid] or sgf.NO_SUBGROUP_TOKEN) not in wanted:
+                owner = next((node_team[c][0] for c in chain if node_team[c][0]), None)
+                if owner not in whole_teams:
+                    continue
             if team_set is None:
                 descendant_to_rfa[nid] = root
                 continue
@@ -385,23 +381,6 @@ class AnalyticsService:
                         descendant_to_rfa[nid] = root
                     break
 
-        # При выбранной группе инициатива без её работ уходит из витрины:
-        # показывать её было бы враньём о загрузке группы. Счётчики статусов
-        # считаются уже по суженному списку.
-        if subgroups:
-            keep = set(descendant_to_rfa.values())
-            issues = [i for i in issues if i.id in keep]
-
-        group_by_issue = {
-            i.id: _project_group(i.status_category, i.due_date, today) for i in issues
-        }
-        group_counts = Counter(group_by_issue.values())
-        total = len(issues)
-        done = group_counts["done"]
-        in_progress = group_counts["indeterminate"]
-        overdue = group_counts["overdue"]
-        not_started = group_counts["new"]
-
         # Счётчик «сделано/всего» по узлам области
         subtasks_done_by_parent: dict[str, int] = {}
         subtasks_total_by_parent: dict[str, int] = {}
@@ -410,10 +389,12 @@ class AnalyticsService:
             if node_status.get(nid) == "done":
                 subtasks_done_by_parent[rfa_id] = subtasks_done_by_parent.get(rfa_id, 0) + 1
 
-        # Часы на самой RFA не учитываем (логировать на RFA запрещено).
-        # Все ID для ворклог-агрегаций — только узлы области.
+        # На инициативы не списывают. У отдельно утверждённого этапа факт
+        # может лежать на нём самом, в том числе когда нет ни одной подзадачи.
+        from app.services.backlog_service import is_initiative_type
+        direct = {i.id for i in issues if i.id in plan_by_issue and not is_initiative_type(i.issue_type)}
         child_to_parent = descendant_to_rfa
-        all_wl_ids = set(descendant_to_rfa) - separate_research(self.db)
+        all_wl_ids = (set(descendant_to_rfa) | direct) - separate_research(self.db)
 
         # Условие «ворклог сделан членом команды» — для split team vs alien
         # (Task M11). Участие проверяется НА ДАТУ списания: часы, списанные
@@ -464,6 +445,19 @@ class AnalyticsService:
             .all()
         )
         fact_secs_by_issue: dict[str, int] = {r[0]: r[1] or 0 for r in fact_rows}
+        if subgroups:
+            # Соседям показываем только реально списанные часы с нулевым планом.
+            actual = {child_to_parent.get(iid, iid) for iid, secs in fact_secs_by_issue.items() if secs}
+            issues = [i for i in issues if i.id in plan_by_issue or i.id in actual]
+        group_by_issue = {
+            i.id: _project_group(i.status_category, i.due_date, today) for i in issues
+        }
+        group_counts = Counter(group_by_issue.values())
+        total = len(issues)
+        done = group_counts["done"]
+        in_progress = group_counts["indeterminate"]
+        overdue = group_counts["overdue"]
+        not_started = group_counts["new"]
 
         # Аналогичный агрегат, но только по командным сотрудникам
         if teams:
@@ -651,7 +645,7 @@ class AnalyticsService:
             cursor = wk_start
         week_buckets.reverse()
 
-        weekly_activity_per_epic: dict[str, list[float]] = {epic_id: [0.0] * 8 for epic_id in issue_ids}
+        weekly_activity_per_epic: dict[str, list[float]] = {epic_id: [0.0] * 8 for epic_id in issues_by_id}
 
         window_start = week_buckets[0][0]
         window_rows = (
@@ -1265,7 +1259,7 @@ class AnalyticsService:
         named_teams = [t for t in teams if t != NO_TEAM_TOKEN] if teams else []
         # Факт режется по группе задачи. Чужие задачи группы не имеют и
         # попадают в «Без группы» — поэтому сумма по группам сходится с командой.
-        sg_clause = sgf.issue_clause(subgroups)
+        sg_clause = sgf.issue_clause(subgroups, sgf.unrestricted_teams(self.db, named_teams, subgroups))
         if sg_clause is not None:
             agg_q = agg_q.filter(sg_clause)
         foreign_unfilled_clause = None
@@ -1760,7 +1754,7 @@ class AnalyticsService:
             )
         # Группа внутри команды режет факт по задаче: часы человека из соседней
         # группы остаются у группы-заказчика, как и договорено в дизайне.
-        sg_clause = sgf.issue_clause(subgroups)
+        sg_clause = sgf.issue_clause(subgroups, sgf.unrestricted_teams(self.db, teams, subgroups))
         if sg_clause is not None:
             wl_q = wl_q.filter(sg_clause)
         if task_query:

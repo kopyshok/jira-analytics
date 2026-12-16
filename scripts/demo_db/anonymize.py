@@ -205,7 +205,7 @@ COLUMN_POLICY = _parse_policy({
     "team_project_settings": "keep: project_id people_issue_id; rule: team",
     "team_project_people": "keep: project_id assignee_employee_id developer_employee_id; rule: team; "
                            "clear: assignee_name customer",
-    "team_project_quarters": "keep: project_id assignee_employee_id developer_employee_id; rule: team; "
+    "team_project_quarters": "keep: project_id assignee_employee_id developer_employee_id subgroup_ids; rule: team; "
                              "clear: assignee_name customer",
     "themes": "keep: id work_type_id color created_by; rule: name; "
               "clear: description aliases_json",

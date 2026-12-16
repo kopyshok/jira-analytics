@@ -119,6 +119,94 @@ def test_allocations_carry_subgroup(client, db_session):
     assert [row["subgroup_id"] for row in rows] == ["sg-2"]
 
 
+def test_stageless_project_keeps_its_group(client, db_session):
+    """Ручная группа проекта остаётся в сценарии и выгрузке до появления этапов."""
+    from app.services.scenario_xlsx_export import ScenarioXlsxExporter
+
+    sid = _seed(db_session, has_subgroups=True)
+    issue = db_session.get(Issue, "i-1")
+    issue.issue_type = "Инициатива"
+    issue.assigned_subgroup_id = "sg-2"
+    db_session.commit()
+
+    response = client.get(f"/api/v1/planning/scenarios/{sid}/allocations")
+    assert response.status_code == 200, response.text
+    row, = response.json()
+    assert row["subgroup_id"] == "sg-2"
+    assert row["subgroup_ids"] == ["sg-2"]
+    assert ScenarioXlsxExporter(db_session, sid)._load().group_by_alloc["al-1"] == "Интеграции"
+
+
+def test_shared_project_allocations_and_excel_keep_one_row_and_split_hours(client, db_session):
+    """Назначенный аналитик одной группы не перетягивает на себя весь проект."""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from app.models.project_stage import TeamProjectQuarter
+    from app.models import ResourcePlan, ResourcePlanAssignment
+    from app.services.scenario_xlsx_export import ScenarioXlsxExporter
+
+    sid = _seed(db_session, has_subgroups=True)
+    issue = db_session.get(Issue, "i-1")
+    issue.issue_type = "Инициатива"
+    ids = ["sg-1", "sg-2"]
+    split = {
+        "sg-1": {"analyst": 1, "dev": 2, "qa": 0, "opo": 0},
+        "sg-2": {"analyst": 3, "dev": 2, "qa": 1, "opo": 1},
+    }
+    db_session.add(TeamProjectQuarter(
+        team=TEAM, year=2026, quarter=1, project_id=issue.id, subgroup_ids=ids, assignee_employee_id="e-1",
+    ))
+    db_session.commit()
+    save = client.put("/api/v1/backlog/team-estimates/RFA-1", json={
+        "team": TEAM, "year": 2026, "quarter": 1, "scenario": sid,
+        "hours": {"analyst": 4, "dev": 4, "qa": 1, "opo": 1}, "subgroup_hours": split,
+    })
+    assert save.is_success, save.text
+    response = client.get(f"/api/v1/planning/scenarios/{sid}/allocations")
+    assert response.status_code == 200, response.text
+    row, = response.json()
+    assert row["subgroup_id"] is None
+    assert row["subgroup_ids"] == ids
+    assert row["subgroup_hours"] == split
+    assert row["planned_hours"] == 10
+
+    wb = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, sid).build()))
+    included = list(wb["Включено"].values)
+    assert len(included) == 4  # заголовок, колонки, проект, итог
+    assert included[2][-1] == "Расчёты, Интеграции"
+    summary = list(wb["Сводка"].values)
+    head = next(i for i, row in enumerate(summary) if row[0] == "ПЛАН ПО ГРУППАМ")
+    col = summary[head + 1].index("Итого, ч")
+    assert [(row[0], row[col]) for row in summary[head + 2:head + 4]] == [
+        ("Расчёты", 3), ("Интеграции", 7),
+    ]
+
+    approved = client.post(f"/api/v1/planning/scenarios/{sid}/approve")
+    assert approved.is_success, approved.text
+    db_session.query(TeamProjectQuarter).one().subgroup_ids = []
+    plan = ResourcePlan(scenario_id=sid, team=TEAM, year=2026, quarter="Q1", status="ready")
+    db_session.add(plan)
+    db_session.flush()
+    db_session.add(ResourcePlanAssignment(
+        plan_id=plan.id, backlog_item_id="b-1", phase="dev", employee_id="e-1",
+        start_date=date(2026, 1, 5), end_date=date(2026, 1, 5), hours_allocated=4,
+    ))
+    db_session.commit()
+    frozen, = client.get(f"/api/v1/planning/scenarios/{sid}/allocations").json()
+    assert frozen["subgroup_ids"] == ids
+    assert frozen["subgroup_hours"] == split
+    assert ScenarioXlsxExporter(db_session, sid)._load().group_by_alloc["al-1"] == "Расчёты, Интеграции"
+    gantt = client.get(f"/api/v1/resource-planning/resource-plans/{plan.id}/gantt")
+    assert gantt.is_success, gantt.text
+    assignment, = gantt.json()["assignments"]
+    assert assignment["subgroup_ids"] == ids
+    assert assignment["subgroup_hours"] == split
+    assert assignment["subgroup_id"] is None
+    assert not assignment["other_subgroup"]
+
+
 def test_allocation_falls_back_to_assignee_group(client, db_session):
     """Идея без группы на задаче опирается на группу исполнителя."""
     sid = _seed(db_session, has_subgroups=True)

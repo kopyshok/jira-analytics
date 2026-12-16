@@ -150,20 +150,30 @@ def _plans(db: Session, ids: list[str], team: str) -> dict[str, list[str]]:
     return plans
 
 
-def stage_index(db: Session, team: str) -> dict:
+def stage_index(db: Session, team: str, period: tuple[int, int] | None = None,
+                subgroups: list[str] | None = None) -> dict:
     """Соседние эпики и пропущенные инициативы без выдачи чужих задач."""
+    from app.services.project_groups import project_groups
+    from app.services.subgroup_filter import NO_SUBGROUP_TOKEN, unrestricted_teams
+
     cols = (Issue.id, Issue.key, Issue.summary, Issue.team, Issue.issue_type, Issue.status,
-            Issue.status_category, Issue.parent_id, Issue.category, Issue.auto_stage, Issue.manual_stage)
+            Issue.status_category, Issue.parent_id, Issue.category, Issue.auto_stage, Issue.manual_stage,
+            Issue.assigned_subgroup_id, Issue.effective_subgroup_id)
     parents = {p.id: p for p in db.query(*cols, Issue.participating_teams).filter(
         or_(Issue.team == team, Issue.participating_teams.contains(team, autoescape=True)),
         or_(Issue.issue_type.like("Инициатива%"), Issue.issue_type.like("Initiative%")),
     ) if _participates(p, team)}
+    by_project = project_groups(db, team, parents.values(), period)
+    wanted = set(subgroups or []) if team not in unrestricted_teams(db, [team], subgroups) else set()
+    if wanted:
+        parents = {pid: p for pid, p in parents.items()
+                   if wanted.intersection(by_project.get(pid) or [NO_SUBGROUP_TOKEN])}
     own = [e for e in db.query(*cols).filter(Issue.team == team, Issue.issue_type.in_(EPICS))
            if e.parent_id in parents]
     present = {e.parent_id for e in own}
     archived = {iid for iid, in db.query(BacklogItem.issue_id).filter(
         BacklogItem.issue_id.in_(list(parents)), BacklogItem.archived_at.isnot(None))}
-    missing = [dict(key=p.key, title=p.summary) for p in parents.values()
+    missing = [dict(key=p.key, title=p.summary, subgroup_ids=by_project.get(p.id)) for p in parents.values()
                if p.id not in archived and p.id not in present and p.status_category != "done" and not is_cancel_like(p)
                and p.category not in ("archive", "archive_target")]
     epics = {e.id: e for e in own if _eligible(e)}
@@ -189,6 +199,7 @@ def stage_index(db: Session, team: str) -> dict:
         peer = epics.get(stage.peer_id) if stage and stage.peer_id in stages else None
         items.append(dict(
             key=e.key, title=e.summary, parent=parent.key, parent_title=parent.summary,
+            subgroup_id=e.effective_subgroup_id,
             hours=round(sum(hours.get(child, 0) for child in trees[iid]), 2),
             done=e.status_category == "done", category=e.category, plans=plans[iid],
             jira_links=sorted(links[iid]), kind=resolved(e,stage),
@@ -202,6 +213,8 @@ def stage_index(db: Session, team: str) -> dict:
         Issue.team == team, Issue.issue_type.in_(EPICS), Issue.category == BACKLOG_CATEGORY,
         Issue.status_category != "done",
     ):
+        if wanted and (e.effective_subgroup_id or NO_SUBGROUP_TOKEN) not in wanted:
+            continue
         if not (e[-1] or "").lower().startswith(("инициатива", "initiative")) and not is_cancel_like(e):
             orphans.append(dict(key=e.key, title=e.summary, category=e.category))
     return {"items": sorted(items, key=lambda e: e["key"]), "missing": sorted(missing, key=lambda e: e["key"]),

@@ -21,6 +21,8 @@ from app.models import (
 from app.services import opo_policy
 from app.services.backlog_service import is_initiative_type
 from app.services.project_people import People, approved_projects, people_for, team_sources
+from app.services.project_groups import estimate_split
+from app.services.project_quarters import view_hours
 from app.services.project_stages import EPICS
 from app.services import subgroup_shares as ss
 from app.services.allocation_estimates import effective_estimate_hours
@@ -126,6 +128,7 @@ class ScenarioExportContext:
     # {allocation_id: название группы} — только у команды с группами; правило
     # то же, что у секций на экране. Пусто — колонки «Группа» нет.
     group_by_alloc: dict[str, str] = field(default_factory=dict)
+    allocations_by_group: dict[str, list[ScenarioAllocation]] = field(default_factory=dict)
     # Названия групп в порядке реестра + «Без группы» — порядок строк.
     group_order: list[str] = field(default_factory=list)
 
@@ -144,6 +147,7 @@ EXCLUDED_HEADERS = [
 ]
 EXCLUDED_WIDTHS = [14, 50, 8, 18, 11, 11, 11, 11, 12, 28, 22, 22]
 NO_GROUP = "Без группы"
+SHARED = "__shared__"
 
 
 def _demand_by_role(alloc: ScenarioAllocation) -> tuple[float, float, float, float]:
@@ -276,7 +280,7 @@ def _stamp_row_borders(
 ANALYST_SUBSTITUTE_ROLES = {"project_manager", "consultant", "RP"}
 
 
-def _planned_hours_by_role(ctx: ScenarioExportContext) -> dict[str, float]:
+def _planned_hours_by_role(ctx: ScenarioExportContext, allocations: list[ScenarioAllocation]) -> dict[str, float]:
     """Запланированные часы по ролям с учётом исполнителя.
 
     Программист и тестировщик всегда попадают в свои роли (`dev` / `qa`).
@@ -285,7 +289,7 @@ def _planned_hours_by_role(ctx: ScenarioExportContext) -> dict[str, float]:
     на роль исполнителя. Логика повторяет `demandByAssigneeRole` на фронте.
     """
     out: dict[str, float] = {}
-    for a in ctx.allocations:
+    for a in allocations:
         if not a.included_flag:
             continue
         # Continuation без override — не учитываем в плановой норме.
@@ -523,7 +527,8 @@ class ScenarioXlsxExporter:
             if e.display_name and e.role
         }
 
-        sources = team_sources(self.db, scenario.team, [a.backlog_item for a in allocations], period=period)
+        sources = team_sources(self.db, scenario.team, [a.backlog_item for a in allocations],
+                               period=period, historical=scenario.status == "approved")
         people = {
             a.id: frozen[a.backlog_item_id].people if a.backlog_item_id in frozen
             else people_for(a.backlog_item, sources, role_by_display_name) for a in allocations
@@ -538,18 +543,34 @@ class ScenarioXlsxExporter:
         # Группа идеи — как у секций сценария: своя группа задачи, иначе группа
         # главного исполнителя на опорный день квартала.
         group_by_alloc: dict[str, str] = {}
+        allocations_by_group: dict[str, list[ScenarioAllocation]] = {}
         group_order: list[str] = []
         if scenario.team and resource_summary.subgroups:
+            from app.services.team_estimates import scenario_estimates
+
             names = {g["id"]: g["name"] for g in resource_summary.subgroups}
+            estimates = scenario_estimates(self.db, scenario) if scenario.status == "draft" else {}
             records = ss.load_team(self.db, scenario.team)
             for a in allocations:
-                gid = ss.work_group(
-                    people[a.id].subgroup_id,
-                    records.get(people[a.id].assignee_employee_id or "", []),
-                    period_start,
-                    period_end - timedelta(days=1),
-                )
-                group_by_alloc[a.id] = names.get(gid or "", NO_GROUP)
+                who = people[a.id]
+                ids = who.subgroup_ids
+                if ids is None:
+                    gid = ss.work_group(
+                        who.subgroup_id, records.get(who.assignee_employee_id or "", []),
+                        period_start, period_end - timedelta(days=1),
+                    )
+                    ids = [gid] if gid else []
+                group_by_alloc[a.id] = ", ".join(names.get(gid, "Группа удалена") for gid in ids) or NO_GROUP
+                # В таблице — одна строка проекта, в сводке — только доля каждой группы.
+                if not a.included_flag:
+                    continue
+                split = who.subgroup_hours or estimate_split(estimates.get(a.backlog_item.issue_id), ids)
+                if split:
+                    for gid, hours in split.items():
+                        allocations_by_group.setdefault(gid, []).append(view_hours(a, hours))
+                else:
+                    section = SHARED if len(ids) > 1 else ids[0] if ids else ""
+                    allocations_by_group.setdefault(section, []).append(a)
             group_order = [g["name"] for g in resource_summary.subgroups] + [NO_GROUP]
 
         return ScenarioExportContext(
@@ -571,6 +592,7 @@ class ScenarioXlsxExporter:
             people=people,
             continuation_info=continuation_info,
             group_by_alloc=group_by_alloc,
+            allocations_by_group=allocations_by_group,
             group_order=group_order,
         )
 
@@ -597,7 +619,7 @@ class ScenarioXlsxExporter:
 
         # Compute metrics
         total_capacity = round(summary.available_total, 1)
-        planned_by_role = _planned_hours_by_role(ctx)
+        planned_by_role = _planned_hours_by_role(ctx, ctx.allocations)
         total_planned = round(sum(planned_by_role.values()), 1)
         leftover = round(total_capacity - total_planned, 1)
         included_n = sum(1 for a in ctx.allocations if a.included_flag)
@@ -741,44 +763,11 @@ class ScenarioXlsxExporter:
         # деления секции нет вовсе — лист выглядит как раньше.
         groups_end_row = total_row_idx
         if summary.subgroups:
-            g_header_row = total_row_idx + 2
-            _write_section_header(ws, row=g_header_row, text="По группам", columns=8)
-
-            g_head = g_header_row + 1
-            headers = ["Группа"] + [
-                ctx.roles_by_code[r].label if r in ctx.roles_by_code else r
-                for r in roles
-            ] + ["Итого, ч"]
-            for c_idx, h in enumerate(headers, start=1):
-                c = ws.cell(row=g_head, column=c_idx, value=h)
-                c.font = _Style.HEADER_FONT
-                c.fill = _Style.HEADER_FILL
-                c.alignment = _Style.CENTER if c_idx > 1 else _Style.LEFT
-
-            rows_out = [
-                {"id": g["id"], "name": g["name"]} for g in summary.subgroups
-            ]
-            # «Без группы» — последней строкой и только если в ней что-то есть.
-            if summary.available_by_subgroup_role.get(""):
-                rows_out.append({"id": "", "name": "Без группы"})
-
-            g_idx = g_head + 1
-            for g in rows_out:
-                by_role = summary.available_by_subgroup_role.get(g["id"], {})
-                ws.cell(row=g_idx, column=1, value=g["name"]).font = _Style.BOLD_FONT
-                total_g = 0.0
-                for i, role in enumerate(roles):
-                    v = round(by_role.get(role, 0.0), 1)
-                    c = ws.cell(row=g_idx, column=2 + i, value=v)
-                    c.number_format = "#,##0"
-                    c.alignment = _Style.RIGHT
-                    total_g += v
-                c = ws.cell(row=g_idx, column=2 + len(roles), value=round(total_g, 1))
-                c.number_format = "#,##0"
-                c.alignment = _Style.RIGHT
-                c.font = _Style.BOLD_FONT
-                g_idx += 1
-            groups_end_row = g_idx - 1
+            groups_end_row = self._group_table(
+                ws, ctx, roles, groups_end_row + 2, "Ресурс по группам", summary.available_by_subgroup_role,
+            )
+            planned = {gid: _planned_hours_by_role(ctx, rows) for gid, rows in ctx.allocations_by_group.items()}
+            groups_end_row = self._group_table(ws, ctx, roles, groups_end_row + 2, "План по группам", planned)
 
         # --- Section 3: По сотрудникам ---
         section3_row = groups_end_row + 2
@@ -875,6 +864,36 @@ class ScenarioXlsxExporter:
     # === Группы (только у команды с делением) ===
 
     @staticmethod
+    def _group_table(
+        ws, ctx: ScenarioExportContext, roles: list[str], start: int,
+        title: str, values: dict[str, dict[str, float]],
+    ) -> int:
+        _write_section_header(ws, row=start, text=title, columns=max(8, len(roles) + 2))
+        headers = ["Группа"] + [
+            ctx.roles_by_code[r].label if r in ctx.roles_by_code else r for r in roles
+        ] + ["Итого, ч"]
+        for col, header in enumerate(headers, start=1):
+            c = ws.cell(row=start + 1, column=col, value=header)
+            c.font = _Style.HEADER_FONT
+            c.fill = _Style.HEADER_FILL
+            c.alignment = _Style.CENTER if col > 1 else _Style.LEFT
+        groups = {g["id"]: g["name"] for g in ctx.resource_summary.subgroups}
+        for gid in values:
+            groups.setdefault(gid, {SHARED: "Общие без разбивки", "": NO_GROUP}.get(gid, "Группа удалена"))
+        row = start + 1
+        for gid, name in groups.items():
+            row += 1
+            ws.cell(row=row, column=1, value=name).font = _Style.BOLD_FONT
+            hours = [values.get(gid, {}).get(role, 0.0) for role in roles]
+            for col, value in enumerate([*hours, sum(hours)], start=2):
+                c = ws.cell(row=row, column=col, value=value)
+                c.number_format = "#,##0.#"
+                c.alignment = _Style.RIGHT
+                if col == len(headers):
+                    c.font = _Style.BOLD_FONT
+        return row
+
+    @staticmethod
     def _group_header(ctx: ScenarioExportContext) -> list[str]:
         return ["Группа"] if ctx.group_by_alloc else []
 
@@ -888,7 +907,9 @@ class ScenarioXlsxExporter:
     def _group_rank(ctx: ScenarioExportContext, a: ScenarioAllocation) -> int:
         """Порядок строк по группам, как секции на экране; без групп — 0."""
         group = ctx.group_by_alloc.get(a.id)
-        return ctx.group_order.index(group) if group in ctx.group_order else 0
+        if group == NO_GROUP:
+            return len(ctx.group_order) + 1
+        return ctx.group_order.index(group) if group in ctx.group_order else len(ctx.group_order)
 
     def _sheet_included(self, ws, ctx: ScenarioExportContext) -> None:
         from openpyxl.formatting.rule import ColorScaleRule  # type: ignore[import-untyped]
@@ -935,6 +956,8 @@ class ScenarioXlsxExporter:
             )
             for c_idx, val in enumerate(values, start=1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
+                if ctx.group_by_alloc and c_idx == len(headers):
+                    c.alignment = Alignment(wrap_text=True, vertical="center")
                 if c_idx in (5, 6, 7, 8):
                     c.number_format = "#,##0.#"
                     c.alignment = _Style.RIGHT
@@ -1051,6 +1074,8 @@ class ScenarioXlsxExporter:
             for c_idx, val in enumerate(values, start=1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
                 c.fill = _Style.GREY_BG
+                if ctx.group_by_alloc and c_idx == len(headers):
+                    c.alignment = Alignment(wrap_text=True, vertical="center")
                 if c_idx in (5, 6, 7, 8):
                     c.number_format = "#,##0.#"
                     c.alignment = _Style.RIGHT

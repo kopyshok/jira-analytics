@@ -1,6 +1,6 @@
 """Назначения проекта и отдельных этапов без записи в общие поля инициативы."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, joinedload
@@ -11,13 +11,15 @@ from app.models import (
 from app.models.project_stage import TeamProjectQuarter, TeamProjectSettings
 from app.services.backlog_service import choose_assignee, is_initiative_type
 from app.services.project_stages import EPICS, _eligible, _initiative, _participates, project_quarter_rows
+from app.services.project_groups import project_groups
 from app.services.stage_rules import resolved
 
 
 @dataclass(frozen=True)
 class ProjectSource:
     people: TeamProjectQuarter | None
-    stage: BacklogItem | None  # Только группа и подсказки Jira своей команды.
+    stage: BacklogItem | None
+    subgroup_ids: list[str] | None
 
 
 def jira_source(item: BacklogItem, sources: dict) -> BacklogItem | None:
@@ -25,10 +27,12 @@ def jira_source(item: BacklogItem, sources: dict) -> BacklogItem | None:
     return source.stage if isinstance(source, ProjectSource) else source
 
 
-def team_sources(db: Session, team: str | None, items, *, period: tuple[int, int] | None = None, contexts=()) -> dict[str, BacklogItem | ProjectSource | None]:
+def team_sources(db: Session, team: str | None, items, *, period: tuple[int, int] | None = None,
+                 contexts=(), historical: bool = False) -> dict[str, BacklogItem | ProjectSource | None]:
     """Команда хранит назначения на проекте. Discovery наследует участников своего Delivery."""
     projects = {pid: pid for pid in contexts}
     cards = {}
+    initiatives = []
     unavailable = set()
     stages, parents = set(), set()
     for item in items:
@@ -39,6 +43,7 @@ def team_sources(db: Session, team: str | None, items, *, period: tuple[int, int
             projects[issue.id] = item.id
             if team and _participates(issue, team):
                 cards[issue.id] = item.id
+                initiatives.append(issue)
             else:
                 unavailable.add(item.id)
         elif issue.issue_type in EPICS and issue.parent_id and issue.team == team:
@@ -92,8 +97,10 @@ def team_sources(db: Session, team: str | None, items, *, period: tuple[int, int
         assignments = {r.project_id: r for r in rows.options(
             joinedload(TeamProjectQuarter.assignee), joinedload(TeamProjectQuarter.developer)
         )}
+    groups_by_project = project_groups(db, team, initiatives, period,
+                                       assignments={} if historical else assignments)
     for pid, bid in cards.items():
-        result[bid] = ProjectSource(assignments.get(pid), result[bid])
+        result[bid] = ProjectSource(assignments.get(pid), result[bid], groups_by_project.get(pid))
     return result
 
 
@@ -107,6 +114,8 @@ class People:
     developer_display_name: str | None = None
     customer: str | None = None
     subgroup_id: str | None = None
+    subgroup_ids: list[str] | None = None
+    subgroup_hours: dict[str, dict[str, float]] = field(default_factory=dict)
     people_source_key: str | None = None
 
 
@@ -125,27 +134,36 @@ def approved_projects(db: Session, scenario_id: str | None, team: str | None) ->
                 .filter(PlanningScenario.id == scenario_id, PlanningScenario.status == "approved",
                         PlanningScenario.team == team)
                 .order_by(ScenarioRevision.revision_number.desc()).limit(1).scalar_subquery())
-    return {
-        row.backlog_item_id: ApprovedProject(
+    snapshots = [s for s in db.query(ScenarioAllocationSnapshot).filter_by(revision_id=revision)
+                 if s.project_people and s.backlog_item_id]
+    # До введения выбора групп снимок хранил лишь подсказку от одного этапа.
+    # Восстанавливаем группу по исходной работе, без назначений нового черновика.
+    legacy = {s.issue_id for s in snapshots if "subgroup_ids" not in s.project_people and s.issue_id}
+    groups = project_groups(db, team, db.query(Issue).filter(Issue.id.in_(legacy))) if legacy else {}
+    result = {}
+    for row in snapshots:
+        fields = row.project_people
+        if row.issue_id in groups:
+            ids = groups[row.issue_id]
+            fields = dict(fields, subgroup_ids=ids, subgroup_id=ids[0] if ids else None)
+        result[row.backlog_item_id] = ApprovedProject(
             people=People(
                 assignee_employee_id=row.assignee_employee_id, assignee_role=row.assignee_role_at_approval,
-                developer_employee_id=row.developer_employee_id, customer=row.customer, **row.project_people,
+                developer_employee_id=row.developer_employee_id, customer=row.customer, **fields,
             ),
             priority=row.priority,
         )
-        for row in db.query(ScenarioAllocationSnapshot).filter_by(revision_id=revision)
-        if row.project_people and row.backlog_item_id
-    }
+    return result
 
 
 def people_for(item: BacklogItem, sources: dict, roles_by_name=None) -> People:
     """Ручные назначения Discovery важнее унаследованных, затем идут исходные поля Jira."""
     source = sources.get(item.id, item)
     if isinstance(source, ProjectSource):
-        record, stage = source.people, source.stage
-        group = stage.issue.effective_subgroup_id if stage else None
+        record, ids = source.people, source.subgroup_ids
+        group = ids[0] if ids and len(ids) == 1 else None
         if not record:
-            return People(subgroup_id=group)
+            return People(subgroup_id=group, subgroup_ids=ids)
         analyst, dev = record.assignee, record.developer
         name = record.assignee_name or (analyst.display_name if analyst else None)
         return People(
@@ -154,7 +172,7 @@ def people_for(item: BacklogItem, sources: dict, roles_by_name=None) -> People:
             assignee_manual=record.assignee_manual,
             developer_employee_id=record.developer_employee_id,
             developer_display_name=dev.display_name if dev else None,
-            customer=record.customer, subgroup_id=group,
+            customer=record.customer, subgroup_id=group, subgroup_ids=ids,
         )
     if source is None:
         return People()
@@ -205,6 +223,7 @@ def project_for_edit(
         row.assignee_manual = previous.assignee_manual
         row.developer_employee_id = previous.developer_employee_id
         row.customer = previous.customer
+        row.subgroup_ids = previous.subgroup_ids
     return row
 
 

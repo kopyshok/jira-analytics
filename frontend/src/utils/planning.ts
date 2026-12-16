@@ -1,5 +1,53 @@
 import type { AllocationResponse } from '../types/api';
 import { effectiveEstimate } from './allocationEstimates';
+import { hasGroupSplit, projectGroupIds, sectionId, selectedGroupHours, type teamGroupFilter } from './projectGroups';
+
+/** Сервер принимает полный порядок. Скрытые работы остаются на прежних местах. */
+export function reorderVisibleIds(all: string[], visible: string[], from: string, to: string) {
+  const source = visible.indexOf(from);
+  const target = visible.indexOf(to);
+  if (source < 0 || target < 0) return null;
+  const moved = visible.slice();
+  moved.splice(source, 1);
+  moved.splice(target, 0, from);
+  const slots = new Set(visible);
+  let i = 0;
+  return all.map(id => slots.has(id) ? moved[i++] : id);
+}
+
+function withGroupHours(item: AllocationResponse, hours: Record<string, number>): AllocationResponse {
+  return {
+    ...item,
+    override_estimate_analyst_hours: hours.analyst,
+    override_estimate_dev_hours: hours.dev,
+    override_estimate_qa_hours: hours.qa,
+    override_estimate_opo_hours: hours.opo,
+  };
+}
+
+/** Видимые строки и часы. Состав утверждения и исходные оценки не меняются. */
+export function visibleAllocations(items: AllocationResponse[], filter: ReturnType<typeof teamGroupFilter>) {
+  if (!filter) return items;
+  return items.filter(filter.matches).map(item => {
+    const hours = selectedGroupHours(item, filter.ids);
+    return hours ? withGroupHours(item, hours) : item;
+  });
+}
+
+/** В списке проект один. В расчёте загрузки каждой группе достаются только её часы. */
+export function allocationsByGroup(items: AllocationResponse[]): Record<string, AllocationResponse[]> {
+  const result: Record<string, AllocationResponse[]> = {};
+  for (const item of items) {
+    if (hasGroupSplit(item)) {
+      for (const id of projectGroupIds(item)) {
+        (result[id] ??= []).push(withGroupHours(item, item.subgroup_hours![id]));
+      }
+    } else {
+      (result[sectionId(item)] ??= []).push(item);
+    }
+  }
+  return result;
+}
 
 /** Нужная роль без сотрудников тоже должна быть видна с доступными 0 ч. */
 export function rolesWithDemand(roles: string[], demand: Record<string, number>) {

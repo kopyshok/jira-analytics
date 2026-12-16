@@ -13,6 +13,8 @@ import { peopleSections, personLaneRuns } from '../../utils/rpPeople';
 import EmployeeAvatar from './EmployeeAvatar';
 import { splitByExecutor } from '../../utils/phaseExecutors';
 import { usePatchAssignment } from '../../hooks/useResourcePlanning';
+import { format, total } from '../../hooks/useQuarterHours';
+import { projectGroupIds, selectedGroupHours } from '../../utils/projectGroups';
 import { useAppearanceSettings } from '../../contexts/AppearanceContext';
 import { useRpPreferences } from '../../hooks/useRpPreferences';
 import { computeFillGradientAlphas } from './appearanceGradient';
@@ -53,6 +55,8 @@ interface Props {
   /** Группа команды для каждой инициативы: показывать строки секциями групп.
    *  План остаётся общекомандным — секции только визуальные. */
   sectionByItem?: Record<string, string>;
+  subgroupNameById?: ReadonlyMap<string, string>;
+  selectedGroupIds?: string[];
   /** Сотрудник → его группы внутри команды (сервер отдаёт список, первая —
    *  главная). Строка помечается, если группа секции не входит в список —
    *  человек занят соседней группой, где у него в квартале доли нет. */
@@ -868,7 +872,7 @@ function TwoLevelRows({
   assignments, timeline, leftColWidth, trackWidthPx, rowRefs, planId, employees,
   depDrawMode, pendingFromItem, onItemClick,
   collapsedItemIds, onToggleCollapse, conflictAssignmentIds, onAssignmentClick, selectedAssignmentId,
-  highlightedEmployeeId, fadeOthers, onEmployeeRowClick, quarterEndDate, sectionByItem,
+  highlightedEmployeeId, fadeOthers, onEmployeeRowClick, quarterEndDate, sectionByItem, subgroupNameById, selectedGroupIds,
   collapsedSections, onToggleSection, subgroupByEmployee, busyByAssignment, dragLocked,
 }: SubProps) {
   const appearance = useAppearanceSettings();
@@ -945,6 +949,10 @@ function TwoLevelRows({
     <>
       {byItem.map(([itemId, { title, key, priority, assignments: ia }], itemIdx) => {
         const section = sectionByItem?.[itemId];
+        const participantIds = projectGroupIds(ia[0]);
+        const share = selectedGroupHours(ia[0], selectedGroupIds ?? []);
+        const participants = participantIds.map(id => subgroupNameById?.get(id) ?? 'Группа удалена');
+        const showGroups = participants.length > 1 || (section && participants.length && participants[0] !== section);
         const prevSection = itemIdx > 0 ? sectionByItem?.[byItem[itemIdx - 1][0]] : undefined;
         const showSection = !!sectionByItem && (itemIdx === 0 || section !== prevSection);
         const sectionHours = showSection
@@ -1055,7 +1063,13 @@ function TwoLevelRows({
                   priority={priority}
                   leftColWidth={leftColWidth - 24}
                   fontWeight={700}
-                  assignee={initAssigneeName}
+                  assignee={showGroups ? <>
+                    {initAssigneeName}
+                    <div title={participants.join(', ')} style={{ fontSize: 11, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                      {participants.join(', ')}
+                      {share && <div>Доля в оценке · {format(total(share))} ч</div>}
+                    </div>
+                  </> : initAssigneeName}
                   hours={totalHours > 0 ? `${Math.round(totalHours)} ч` : ''}
                   bg={isPendingFrom ? PENDING_FROM_BG_OPAQUE : INIT_HEADER_BG_OPAQUE}
                 />
@@ -1188,7 +1202,7 @@ function TwoLevelRows({
                 // на сегодняшнюю: у общих и переведённых групп несколько.
                 const empGroups = empId ? subgroupByEmployee?.[empId] : undefined;
                 const foreignGroup =
-                  !!section && !!empGroups?.length && !empGroups.includes(section)
+                  !!section && !!empGroups?.length && participants.length > 0 && !participants.some(g => empGroups.includes(g))
                     ? empGroups[0]
                     : null;
                 const assigneeNode = phase === 'qa' ? (

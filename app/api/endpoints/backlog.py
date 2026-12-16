@@ -41,13 +41,18 @@ from app.services.backlog_service import (
     multi_team_lock_enabled,
     parse_participating_teams,
 )
-from app.models.project_stage import TeamProjectPlanning
+from app.models.project_stage import ProjectStage, TeamProjectPlanning
 from app.services.planning_candidates import (
     active_items, begin_plan_change, completed_for_archive, project_available, team_choices, uncheck_projects,
 )
 from app.services.plan_common import approved_period
-from app.services.project_people import approved_projects, apply_people, people_for, project_for_edit, set_project_person, team_sources, validate_people
-from app.services.project_stages import _participates
+from app.services.project_people import (
+    approved_projects, apply_people, jira_source, people_for, project_for_edit, set_project_person,
+    team_sources, validate_people,
+)
+from app.services.project_stages import _eligible, _participates
+from app.services.project_groups import project_groups
+from app.services.stage_rules import resolved
 from app.services.category_resolver import CategoryResolver
 from app.services.event_bus import EventBroadcaster, get_event_bus
 from app.services.project_stages import EPICS, StageEdit, save_stage, stage_index, project_priorities, _initiative
@@ -140,6 +145,7 @@ class StagePeople(BaseModel):
 
 
 class BacklogChildSchema(StagePeople):
+    stage_kind: Optional[str] = None
     priority: Optional[int] = None
     team: Optional[str] = None
     id: str              # backlog_item.id (нужен для PATCH /included)
@@ -180,6 +186,7 @@ class ParentContextSchema(StagePeople):
     title: str
     project_included: Optional[bool] = None
     subgroup_id: Optional[str] = None
+    subgroup_ids: list[str] | None = None
     team: Optional[str] = None
     is_multi_team: bool = False
 
@@ -188,8 +195,11 @@ class ParentContextSchema(StagePeople):
 
 
 class BacklogItemResponse(BaseModel):
+    subgroup_ids: list[str] | None = None
+    subgroup_hours: dict[str, dict[str, float]] = Field(default_factory=dict)
     project_included: Optional[bool] = None
     people_source_key: Optional[str] = None
+    current_people: Optional[StagePeople] = None
     project_priorities: Optional[dict[str, Optional[int]]] = None
     id: str
     title: str
@@ -477,6 +487,7 @@ def _item_response(
         for field in StagePeople.model_fields:
             setattr(response, field, getattr(people, field))
         response.subgroup_id = people.subgroup_id
+        response.subgroup_ids = people.subgroup_ids
     return response
 
 
@@ -609,6 +620,75 @@ def _apply_backlog_subgroups(
     return rows
 
 
+def _approved_project_context(
+    db: Session, rows: list[BacklogItemResponse], plans: dict[str, PlanningScenario],
+    items: dict[str, BacklogItem], period: tuple[int, int],
+) -> None:
+    """Показываем актуальные этапы отдельно от утверждённых часов и назначений."""
+    projects: dict[str, dict[str, BacklogItemResponse]] = {}
+    for row in rows:
+        if not row.issue_id or row.project_priorities is None:
+            continue
+        for ref in row.approved_scenarios:
+            team = plans[ref.id].team
+            if team and team in row.project_priorities:
+                projects.setdefault(team, {})[row.issue_id] = row
+
+    for team, parents in projects.items():
+        # Этап в Jira может ещё не иметь карточки в бэклоге.
+        stages = [
+            (issue, item, link)
+            for issue, item, link in (
+                db.query(Issue, BacklogItem, ProjectStage)
+                .outerjoin(BacklogItem, BacklogItem.issue_id == Issue.id)
+                .outerjoin(ProjectStage, ProjectStage.issue_id == Issue.id)
+                .options(joinedload(BacklogItem.assignee), joinedload(BacklogItem.developer))
+                .filter(Issue.parent_id.in_(parents), Issue.team == team, Issue.issue_type.in_(EPICS),
+                        BacklogItem.archived_at.is_(None))
+                .order_by(Issue.key)
+            )
+            if issue.id not in items and _eligible(issue)
+        ]
+        cards = [items[pid] for pid in parents]
+        cards.extend(item for _, item, _ in stages if item)
+        sources = team_sources(db, team, cards, period=period)
+        for issue, item, link in stages:
+            if item:
+                people = StagePeople.model_validate(people_for(item, sources), from_attributes=True)
+            else:
+                people = StagePeople(assignee_display_name=issue.assignee_display_name,
+                                     developer_display_name=issue.developer_display_name)
+            parent = parents[issue.parent_id]
+            parent.children.append(BacklogChildSchema(
+                id=item.id if item else f"stage:{issue.id}", issue_id=issue.id, key=issue.key,
+                subgroup_id=issue.effective_subgroup_id,
+                title=issue.summary or issue.key, team=team, issue_type=issue.issue_type, status=issue.status,
+                stage_kind=resolved(issue, link), included_in_planning=False, **people.model_dump(),
+            ))
+            parent.has_children_in_backlog = True
+
+        for pid, row in parents.items():
+            # Не дополняем частично заполненный снимок участниками из другого периода.
+            if len(row.approved_scenarios) != 1 or any((
+                row.assignee_employee_id, row.assignee_display_name, row.developer_employee_id,
+                row.developer_display_name, row.customer,
+            )):
+                continue
+            project = items[pid]
+            # Берём один состав целиком. Общая карточка другой команды не подходит.
+            candidates = [(project, sources), (jira_source(project, sources), sources)]
+            if row.team == team and not row.is_multi_team:
+                candidates.append((project, {}))
+            for source, mapping in candidates:
+                if source is None:
+                    continue
+                current = people_for(source, mapping)
+                if current.assignee_display_name or current.developer_display_name or current.customer:
+                    row.current_people = StagePeople.model_validate(current, from_attributes=True)
+                    row.current_people.people_source_key = source.issue.key
+                    break
+
+
 # === CRUD ===
 
 @router.get("", response_model=List[BacklogItemResponse])
@@ -644,6 +724,8 @@ def list_backlog_items(
 
     teams_list = [t.strip() for t in (teams or "").split(",") if t.strip()]
     team = teams_list[0] if len(teams_list) == 1 else None
+    sg_list = parse_subgroups_csv(subgroups)
+    whole_teams = sgf.unrestricted_teams(db, teams_list, sg_list)
     if teams_list and view != "quarterly":
         by_team = or_(Issue.team.in_(teams_list),
                       and_(BacklogItem.issue_id.is_(None), BacklogItem.team.in_(teams_list)))
@@ -689,14 +771,28 @@ def list_backlog_items(
         people = {s.id: approved_projects(db, s.id, s.team) for s in plans.values()}
         selected: dict[str, list[ScenarioRef]] = {}
         hours: dict[str, dict[str, float]] = {}
-        for alloc in db.query(ScenarioAllocation).options(joinedload(ScenarioAllocation.backlog_item)).filter(
+        approved_groups: dict[str, list[str]] = {}
+        allocations = db.query(ScenarioAllocation).options(joinedload(ScenarioAllocation.backlog_item)
+                                                           .joinedload(BacklogItem.issue)).filter(
             ScenarioAllocation.scenario_id.in_(list(plans)), ScenarioAllocation.included_flag.is_(True),
-        ):
+        ).all()
+        visible = sgf.approved_group_hours(db, allocations, {k: plan.team for k, plan in plans.items()},
+                                           sg_list, whole_teams)
+        for alloc in allocations:
+            if alloc.id not in visible:
+                continue
             plan = plans[alloc.scenario_id]
             bid = alloc.backlog_item_id
             selected.setdefault(bid, []).append(ScenarioRef(id=plan.id, name=plan.name))
             snapshot = frozen[plan.id].get(bid)
             values = snapshot if snapshot is not None else effective_estimate_hours(alloc)
+            saved = people[plan.id].get(bid)
+            if saved and saved.people.subgroup_ids is not None:
+                approved_groups.setdefault(bid, []).extend(saved.people.subgroup_ids)
+                if visible[alloc.id] is not None:
+                    parts = saved.people.subgroup_hours
+                    chosen = parts.keys() & set(sg_list)
+                    values = {role: sum(parts[g].get(role, 0) for g in chosen) for role in team_estimates.ROLES}
             total = hours.setdefault(bid, {})
             for role, value in values.items():
                 total[role] = total.get(role, 0) + value
@@ -707,14 +803,37 @@ def list_backlog_items(
         items = [it for it in items if not it.issue or it.issue.team in teams_list or
                  any(_participates(it.issue, name) for name in teams_list)]
 
-    # Группа внутри команды: инициатива живёт на всю команду, поэтому решают
-    # работы под ней. Инициатива без единой проставленной группы и ручная идея
-    # остаются видны — прятать незаполненное нельзя.
-    sg_list = parse_subgroups_csv(subgroups)
-    if sg_list:
-        root_ids = [i.issue_id for i in items if i.issue_id]
-        keep = sgf.roots_matching(db, root_ids, sg_list) or set()
-        items = [i for i in items if not i.issue_id or i.issue_id in keep]
+    # До построения дерева отбираем проект и его этапы вместе. Отдельно
+    # утверждённые в старом плане этапы уже отобраны по своей группе выше.
+    by_team_groups = {}
+    if sg_list or len(teams_list) > 1:
+        from app.models import Team
+        split = db.query(Team.name).filter(Team.has_subgroups.is_(True))
+        if teams_list:
+            split = split.filter(Team.name.in_(teams_list))
+        roots = [it.issue for it in items if it.issue and _initiative(it.issue)]
+        for name, in split:
+            by_team_groups[name] = project_groups(db, name, roots, None if view == "quarterly" else period)
+    if sg_list and view != "quarterly":
+        wanted = set(sg_list)
+
+        def matches_group(it):
+            issue = it.issue
+            if not issue:
+                return it.team in whole_teams or sgf.NO_SUBGROUP_TOKEN in wanted
+            if issue.team in whole_teams or (_initiative(issue) and any(
+                _participates(issue, name) for name in whole_teams
+            )):
+                return True
+            if _initiative(issue):
+                return any(wanted.intersection(ids[issue.id] or [sgf.NO_SUBGROUP_TOKEN])
+                           for ids in by_team_groups.values() if issue.id in ids)
+            groups = by_team_groups.get(issue.team, {})
+            if issue.parent_id in groups:
+                return bool(wanted.intersection(groups[issue.parent_id] or [sgf.NO_SUBGROUP_TOKEN]))
+            return (issue.effective_subgroup_id or sgf.NO_SUBGROUP_TOKEN) in wanted
+
+        items = [i for i in items if matches_group(i)]
 
     # Скрываем явные leaf-типы (HierarchyRule с is_container=False).
     # Служебные эпики (Дискавери внутри RFA) — не инициативы, но остаются
@@ -859,7 +978,7 @@ def list_backlog_items(
         BacklogItem.issue_id.in_(outside_parent_ids & ranks.keys())
     )} if outside_parent_ids else {}
     sources = team_sources(db, team, [*items, *external.values()], period=period,
-                           contexts=outside_parent_ids & ranks.keys())
+                           contexts=outside_parent_ids & ranks.keys(), historical=view == "quarterly")
 
     def fill_people(target, item):
         people = people_for(item, sources)
@@ -867,6 +986,11 @@ def list_backlog_items(
             setattr(target, field, getattr(people, field))
         if item.issue_id in ranks:
             target.subgroup_id = people.subgroup_id
+            target.subgroup_ids = people.subgroup_ids
+            if not team and by_team_groups:
+                ids = [g for values in by_team_groups.values() for g in values.get(item.issue_id, [])]
+                target.subgroup_ids = ids
+                target.subgroup_id = ids[0] if len(ids) == 1 else None
             if team and team in ranks[item.issue_id] and item.archived_at is None:
                 target.project_included = project_available(item, choices, lock_enabled)
 
@@ -930,6 +1054,9 @@ def list_backlog_items(
             for i in visible_items
         ])
         for row in result:
+            if row.id in approved_groups:
+                row.subgroup_ids = list(dict.fromkeys(approved_groups[row.id]))
+                row.subgroup_id = row.subgroup_ids[0] if len(row.subgroup_ids) == 1 else None
             for role, value in hours[row.id].items():
                 setattr(row, f"estimate_{role}_hours", value)
             row.estimate_hours = sum(hours[row.id].values())
@@ -937,8 +1064,10 @@ def list_backlog_items(
                 snapshot = people[row.approved_scenarios[0].id].get(row.id)
                 if snapshot:
                     row.priority = snapshot.priority
+                    row.subgroup_hours = snapshot.people.subgroup_hours
                     for field in StagePeople.model_fields:
                         setattr(row, field, getattr(snapshot.people, field))
+        _approved_project_context(db, result, plans, issue_id_to_item, period)
         return result
     if view == "in_work":
         labels = _quarter_labels_bulk(db, [i.id for i in visible_items])
@@ -1298,9 +1427,14 @@ router.include_router(team_estimates.router)
 
 
 @router.get("/stages")
-def list_project_stages(team: str = Query(min_length=1, max_length=200), db: Session = Depends(get_db)):
+def list_project_stages(
+    team: str = Query(min_length=1, max_length=200), db: Session = Depends(get_db),
+    year: Annotated[int | None, Query(ge=2000, le=2099)] = None,
+    quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
+    subgroups: str | None = None,
+):
     """Этапы, кандидаты и инициативы без эпика выбранной команды."""
-    return stage_index(db, team)
+    return stage_index(db, team, _backlog_period(year, quarter), parse_subgroups_csv(subgroups))
 
 
 @router.put("/stages/{key}")
@@ -1675,6 +1809,55 @@ class ProjectPeriodRequest(BaseModel):
     team: str = Field(min_length=1, max_length=200)
     year: int = Field(ge=2000, le=2099, strict=True)
     quarter: int = Field(ge=1, le=4, strict=True)
+
+
+class ProjectGroupsRequest(ProjectPeriodRequest):
+    subgroup_ids: list[str]
+    previous: list[str]
+
+
+@router.put("/project-groups/{key}")
+def set_project_groups(
+    key: str, payload: ProjectGroupsRequest, db: Session = Depends(get_db),
+    event_bus: EventBroadcaster = Depends(get_event_bus), current_user=Depends(get_current_user),
+):
+    """Группы общие для черновиков квартала, состав утверждения хранится в снимке."""
+    from app.models.base import generate_uuid
+    from app.models.team_estimate import TeamEstimate
+    from app.services.subgroup_shares import team_subgroups
+
+    team = payload.team
+    if current_user.role == "manager" and current_user.default_team != team:
+        raise HTTPException(403, "Нет доступа к планированию этой команды")
+    begin_plan_change(db)
+    project = db.query(Issue).filter_by(key=key).populate_existing().with_for_update().one_or_none()
+    period = (payload.year, payload.quarter)
+    setting = project_for_edit(db, project, team, period)
+    valid = dict(team_subgroups(db, team))
+    chosen = set(payload.subgroup_ids)
+    if not valid or not chosen.issubset(valid) or len(chosen) != len(payload.subgroup_ids):
+        raise HTTPException(422, "Выберите разные группы своей команды")
+    old = project_groups(db, team, [project], period)[project.id]
+    if sorted(old) != sorted(payload.previous):
+        raise HTTPException(409, "Группы проекта уже изменены. Проверьте новый состав")
+    setting.subgroup_ids = [gid for gid in valid if gid in chosen]
+    db.add(setting)
+    if chosen != set(old):
+        # Общую оценку сохраняем. Старые доли не должны вернуться, даже
+        # если позже команда выберет ровно тот же состав.
+        estimates = team_estimates.period(db, team, *period).filter(
+            TeamEstimate.project_id == project.id,
+            or_(TeamEstimate.scope == "base", TeamEstimate.scope.like("draft:%")),
+        )
+        for row in estimates:
+            if "subgroup_hours" in row.hours:
+                row.hours = {k: v for k, v in row.hours.items() if k != "subgroup_hours"}
+                row.version = generate_uuid()
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": [
+        "backlog", "planning", "projects", "resource_planning", "analytics",
+    ]})
+    return {"subgroup_ids": setting.subgroup_ids}
 
 
 class ProjectPersonRequest(ProjectPeriodRequest):

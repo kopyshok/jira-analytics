@@ -1,4 +1,6 @@
-import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { useQueries, useQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query';
+import { tabId } from '../api/events';
 import { App } from 'antd';
 import { api } from '../api/client';
 import {
@@ -179,69 +181,78 @@ export const useSyncScenarioBacklog = () => {
   });
 };
 
-export const useScenarioAllocations = (scenarioId: string | null) =>
-  useQuery({
+type Toggle = {
+  scenarioId: string;
+  allocId: string;
+  data: { included: boolean; lift: boolean };
+  legacyStages?: boolean;
+};
+
+function withToggle(rows: AllocationResponse[], change: Toggle, saved?: AllocationResponse) {
+  const idx = rows.findIndex(a => a.id === change.allocId);
+  if (idx === -1) return rows;
+  const previous = rows[idx];
+  const next = rows.slice();
+  // Сводка по другим командам и состав дерева приходят только с полным списком.
+  next[idx] = saved ? {
+    ...saved, multi_team_progress: previous.multi_team_progress,
+    has_children_in_backlog: previous.has_children_in_backlog, project_estimate: previous.project_estimate,
+  } : { ...previous, included: change.data.included };
+  if (idx > 0 && change.data.lift && next[idx].included && !previous.included) {
+    next.unshift(...next.splice(idx, 1));
+  }
+  return next;
+}
+
+export function useScenarioAllocations(scenarioId: string | null) {
+  const query = useQuery({
     queryKey: ['planning', 'allocations', scenarioId],
     queryFn: () => getScenarioAllocations(scenarioId!),
     enabled: !!scenarioId,
   });
+  // Поверх подтверждённых данных показываем ещё не сохранённые клики.
+  // Ошибка одной строки не откатывает следующие клики или правки коллег.
+  const pending = useMutationState({
+    filters: { mutationKey: ['scenario-toggle', scenarioId], status: 'pending' },
+    select: mutation => mutation.state.variables as Toggle,
+  });
+  const data = useMemo(() => query.data && pending.reduce(
+    (rows, change) => withToggle(rows, change), query.data,
+  ), [query.data, pending]);
+  return { ...query, data, isSaving: pending.length > 0 };
+}
 
-export const usePatchAllocation = () => {
+export function usePatchAllocation(scenarioId: string | null) {
   const qc = useQueryClient();
   const { notification } = App.useApp();
-  // NOTE: TanStack cancelQueries cancels running *queries*, not in-flight mutations.
-  // Rapid-fire clicks may cause out-of-order server responses; acceptable for a
-  // single-user app. The optimistic cache is always overwritten by onSettled invalidation.
-  return useMutation<
-    AllocationResponse,
-    Error,
-    {
-      scenarioId: string;
-      allocId: string;
-      data: { included?: boolean; planned_hours?: number; lift?: boolean };
-    },
-    { prev?: AllocationResponse[] }
-  >({
-    mutationFn: ({ scenarioId, allocId, data }) => patchAllocation(scenarioId, allocId, data),
-    onMutate: async ({ scenarioId, allocId, data }) => {
-      const key = ['planning', 'allocations', scenarioId];
-      await qc.cancelQueries({ queryKey: key });
-      const prev = qc.getQueryData<AllocationResponse[]>(key);
-      if (prev && data.included !== undefined) {
-        const updated = prev.map((a) =>
-          a.id === allocId ? { ...a, included: data.included! } : a,
-        );
-        // При включении (False → True) поднимаем строку в начало списка — backend
-        // делает то же через sort_order = min−1, но optimistic update должен
-        // отразить это мгновенно, иначе строка остаётся на месте до refetch'а.
-        // Тумблер «Поднимать наверх» выключен (lift=false) — сервер порядок не
-        // меняет, и локальный подъём дал бы двойной прыжок: вверх и обратно.
-        const wasIncluded = prev.find((a) => a.id === allocId)?.included ?? false;
-        if (data.included === true && !wasIncluded && data.lift !== false) {
-          const idx = updated.findIndex((a) => a.id === allocId);
-          if (idx > 0) {
-            const [row] = updated.splice(idx, 1);
-            updated.unshift(row);
-          }
-        }
-        qc.setQueryData<AllocationResponse[]>(key, updated);
+  const mutationKey = ['scenario-toggle', scenarioId];
+  return useMutation<AllocationResponse, Error, Toggle>({
+    mutationKey,
+    scope: { id: 'scenario-toggle:' + scenarioId },
+    mutationFn: ({ scenarioId, allocId, data }) => patchAllocation(scenarioId, allocId, { ...data, tab_id: tabId }),
+    onSuccess: (saved, change) => {
+      const queryKey = ['planning', 'allocations', change.scenarioId];
+      // В старом плане снимаются все этапы проекта. Также сверяемся, если
+      // во время сохранения пришло обновление от другого пользователя.
+      if (change.legacyStages || qc.isFetching({ queryKey })) {
+        void qc.invalidateQueries({ queryKey });
+      } else {
+        qc.setQueryData<AllocationResponse[]>(queryKey, rows => rows && withToggle(rows, change, saved));
       }
-      return { prev };
+      void qc.invalidateQueries({ queryKey: ['backlog', 'project-quarters'] });
+      void qc.invalidateQueries({ queryKey: ['project-plan'] });
     },
-    onError: (_err, vars, ctx) => {
-      if (ctx?.prev) {
-        qc.setQueryData(['planning', 'allocations', vars.scenarioId], ctx.prev);
+    onError: (error, change) => {
+      void qc.invalidateQueries({ queryKey: ['planning', 'allocations', change.scenarioId] });
+      notification.error({ title: 'Не удалось сохранить изменение', description: error.message });
+    },
+    onSettled: (_data, _err, change) => {
+      if (qc.isMutating({ mutationKey }) === 1) {
+        void qc.invalidateQueries({ queryKey: ['planning', 'results', change.scenarioId] });
       }
-      notification.error({ title: 'Не удалось сохранить изменение' });
-    },
-    onSettled: (_data, _err, vars) => {
-      // Синхронизируем кэш с сервером, чтобы получить актуальный planned_hours.
-      // НЕ инвалидируем resource — ёмкость команды не меняется при переключении идеи.
-      qc.invalidateQueries({ queryKey: ['planning', 'allocations', vars.scenarioId] });
-      qc.invalidateQueries({ queryKey: ['planning', 'results', vars.scenarioId] });
     },
   });
-};
+}
 
 export const useScenarioResource = (sid?: string, enabled = true) =>
   useQuery({

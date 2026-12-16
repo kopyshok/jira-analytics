@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { EVENTS_STREAM_URL, type GlobalEvent } from '../api/events';
+import { EVENTS_STREAM_URL, tabId, type GlobalEvent } from '../api/events';
 import { useAuth } from './useAuth';
 
 /**
@@ -59,6 +59,19 @@ export function useEventStream() {
 function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) {
   switch (event.type) {
     case 'entity_changed': {
+      if (event.allocation_change) {
+        const { scenario_id, tab_id } = event.allocation_change;
+        // Автор уже получает строку в ответе. Остальные вкладки сверяют
+        // только этот сценарий, без повторного запроса ресурса и справочников.
+        if (tab_id !== tabId) {
+          qc.invalidateQueries({ queryKey: ['planning', 'allocations', scenario_id] });
+          qc.invalidateQueries({ queryKey: ['planning', 'results', scenario_id] });
+          qc.invalidateQueries({ queryKey: ['backlog', 'project-quarters'] });
+          qc.invalidateQueries({ queryKey: ['backlog', 'team-estimates'], predicate: q => q.queryKey[5] === scenario_id });
+          qc.invalidateQueries({ queryKey: ['project-plan'] });
+        }
+        break;
+      }
       const entities = event.entities ?? (event.entity ? [event.entity] : []);
       entities.forEach((e) => invalidateForEntity(e, qc));
       break;
@@ -81,6 +94,8 @@ export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQue
   switch (entity) {
     case 'issues':
       qc.invalidateQueries({ queryKey: ['planning', 'results'] });
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] });
+      qc.invalidateQueries({ queryKey: ['gantt'] });
       for (const key of ['projects', 'projects-portfolio', 'project-detail', 'dashboard-categories', 'dashboard-norm-work']) {
         qc.invalidateQueries({ queryKey: [key] });
       }

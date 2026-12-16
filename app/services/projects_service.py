@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import Select, select, or_, and_, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.issue import Issue
 from app.models.worklog import Worklog
@@ -153,6 +153,7 @@ class ProjectsService:
         Без периода используем каталог, с периодом — состав утверждённого плана.
         """
         db = self._db
+        whole_teams = sgf.unrestricted_teams(db, team_filter, subgroups)
         stmt = self._project_roots_stmt(
             team_filter=team_filter,
             status_category=status_category,
@@ -160,6 +161,8 @@ class ProjectsService:
             search=search,
             year=year,
             quarter=quarter,
+            subgroups=subgroups,
+            whole_teams=whole_teams,
         )
         if stmt is None:
             return []
@@ -181,10 +184,10 @@ class ProjectsService:
         for ids in subtree_map.values():
             all_issue_ids.update(ids)
 
-        # Фильтр по группе внутри команды: инициатива заводится одна на всю
-        # команду, поэтому режем не корни, а работы под ними. Проект без работ
-        # выбранной группы из списка уходит.
-        sg_clause = sgf.issue_clause(subgroups)
+        # В квартальном режиме сами проекты уже отобраны по утверждению.
+        # Факт под проектом сужается по группе работы. Участник без списаний
+        # должен видеть свою часть плана даже при пустом поддереве.
+        sg_clause = sgf.issue_clause(subgroups, whole_teams)
         if sg_clause is not None and all_issue_ids:
             in_subgroups = {
                 r[0]
@@ -195,8 +198,8 @@ class ProjectsService:
             subtree_map = {
                 rid: ids & in_subgroups for rid, ids in subtree_map.items()
             }
-            subtree_map = {rid: ids for rid, ids in subtree_map.items() if ids}
-            roots = [r for r in roots if r.id in subtree_map]
+            if not bounds:
+                roots = [r for r in roots if subtree_map[r.id]]
             all_issue_ids &= in_subgroups
 
         # Один запрос worklogs по всем задачам.
@@ -263,7 +266,7 @@ class ProjectsService:
             period_start = min(started_times) if started_times else None
             period_end = max(started_times) if started_times else None
             # child_count = размер поддерева минус сам корень
-            child_count = len(sub_ids) - 1
+            child_count = len(sub_ids) - int(root.id in sub_ids)
 
             result.append(ProjectListItem(
                 id=root.id,
@@ -626,6 +629,8 @@ class ProjectsService:
         search: Optional[str],
         year: Optional[int],
         quarter: Optional[int],
+        subgroups: Optional[list[str]] = None,
+        whole_teams: Optional[set[str]] = None,
     ) -> Optional[Select]:
         """Запрос корней-проектов — общий для list_projects и list_project_keys.
 
@@ -647,24 +652,24 @@ class ProjectsService:
         db = self._db
 
         if year is not None and quarter is not None:
-            scenario_ids = [s.id for s in approved_period(db, year, quarter, team_filter)]
-            if not scenario_ids:
+            scenario_teams = {s.id: s.team for s in approved_period(db, year, quarter, team_filter)}
+            if not scenario_teams:
                 return None
-
-            approved_issue_ids = (
-                db.execute(
-                    select(BacklogItem.issue_id)
-                    .join(ScenarioAllocation, ScenarioAllocation.backlog_item_id == BacklogItem.id)
-                    .where(
-                        ScenarioAllocation.scenario_id.in_(scenario_ids),
-                        ScenarioAllocation.included_flag.is_(True),
-                        BacklogItem.issue_id.is_not(None),
-                    )
-                )
-                .scalars()
-                .all()
+            approved = select(ScenarioAllocation).where(
+                ScenarioAllocation.scenario_id.in_(list(scenario_teams)),
+                ScenarioAllocation.included_flag.is_(True),
             )
-            approved_set = {iid for iid in approved_issue_ids if iid}
+            if subgroups:
+                rows = db.scalars(approved.options(
+                    joinedload(ScenarioAllocation.backlog_item).joinedload(BacklogItem.issue)
+                )).all()
+                visible = sgf.approved_group_hours(db, rows, scenario_teams, subgroups, whole_teams or set())
+                approved_set = {a.backlog_item.issue_id for a in rows if a.id in visible and a.backlog_item.issue_id}
+            else:
+                approved_set = set(db.scalars(
+                    approved.join(BacklogItem).with_only_columns(BacklogItem.issue_id)
+                    .where(BacklogItem.issue_id.is_not(None))
+                ))
             if not approved_set:
                 return None
 

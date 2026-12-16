@@ -97,7 +97,7 @@ def initiative_filter(model=Issue):
     return or_(model.issue_type.like("Инициатива%"), model.issue_type.like("Initiative%"))
 
 
-def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
+def project_rows(db: Session, *, item_id: str | None = None) -> tuple[set[str], set[str], set[str]]:
     """BacklogItem.id по единой схеме «проект — этапы».
 
     Возвращает проекты (инициативы), этапы (эпики под инициативой) и эпики
@@ -113,6 +113,8 @@ def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
         .filter(or_(Issue.issue_type.in_(("Эпик", "Epic")),
                     Issue.issue_type.like("Инициатива%"), Issue.issue_type.like("Initiative%")))
     )
+    if item_id is not None:
+        rows = rows.filter(BacklogItem.id == item_id)
     projects, stages, orphans = set(), set(), set()
     for bid, issue_type, category, parent_type in rows:
         if is_initiative_type(issue_type):
@@ -124,7 +126,8 @@ def project_rows(db: Session) -> tuple[set[str], set[str], set[str]]:
     return projects, stages, orphans
 
 
-def approved_conflict_ids(db: Session, year, quarter, projects: Optional[set] = None, team=None) -> set[str]:
+def approved_conflict_ids(db: Session, year, quarter, projects: Optional[set] = None, team=None,
+                          *, item_id: str | None = None) -> set[str]:
     """Утверждённые работы, которые не предлагаем в черновик квартала.
 
     Проект идёт несколько кварталов и у нескольких команд: он исключается, только
@@ -138,6 +141,8 @@ def approved_conflict_ids(db: Session, year, quarter, projects: Optional[set] = 
         .join(PlanningScenario, PlanningScenario.id == ScenarioAllocation.scenario_id)
         .filter(PlanningScenario.status == "approved", ScenarioAllocation.included_flag == True)  # noqa: E712
     )
+    if item_id is not None:
+        rows = rows.filter(ScenarioAllocation.backlog_item_id == item_id)
     from app.services.plan_common import _quarter_variants
     quarters = _quarter_variants(quarter) if quarter is not None else [None]
     blocked = {bid for bid, y, q, t in rows if bid not in projects or (y == year and q in quarters and t == team)}
@@ -154,6 +159,8 @@ def approved_conflict_ids(db: Session, year, quarter, projects: Optional[set] = 
         ScenarioAllocation.included_flag.is_(True), Issue.issue_type.in_(("Эпик", "Epic")),
         Issue.team == team,
     )
+    if item_id is not None:
+        stages = stages.filter(parent.id == item_id)
     return blocked | {pid for pid, in stages if pid in projects}
 
 
@@ -408,7 +415,7 @@ def mode_group_ids(
     return {item.id for item, _ in by_epics}, whole_children
 
 
-def mode_excluded_backlog_ids(db: Session) -> set[str]:
+def mode_excluded_backlog_ids(db: Session, items: list[BacklogItem] | None = None) -> set[str]:
     """BacklogItem.id, исключённые из кандидатов режимом планирования группы.
 
     Две зеркальные ситуации:
@@ -428,8 +435,21 @@ def mode_excluded_backlog_ids(db: Session) -> set[str]:
     эпиков — сначала команды заводят свои эпики.
     """
     lock_enabled = multi_team_lock_enabled(db)
-    by_epics, excluded = _mode_groups(db, lock_enabled)
+    # Для сценария достаточно его работ и их родителей. Проверка наличия
+    # дочерних задач в group_parents по-прежнему видит все команды.
+    scope = None
+    if items is not None:
+        scope = {iid for item in items if item.issue
+                 for iid in (item.issue_id, item.issue.parent_id) if iid}
+        if not scope:
+            return set()
+    by_epics, excluded = _mode_groups(db, lock_enabled, scope)
     excluded |= {item.id for item, _ in by_epics if not item.included_in_planning}
+    if items is not None:
+        if lock_enabled:
+            excluded.update(item.id for item in items if issue_is_multi_team(item.issue))
+        return {item.id for item in items if item.id in excluded and
+                not (item.issue and is_initiative_type(item.issue.issue_type))}
     if lock_enabled:
         excluded |= multi_team_backlog_ids(db)
     # Проект планирует каждая команда своей оценкой, в том числе мультикомандный.

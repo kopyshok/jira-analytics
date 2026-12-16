@@ -929,7 +929,8 @@ export default function CategoriesEditorPage() {
           if (record.issue_type === 'group' || record.is_context) return null;
           const assigned = record.assigned_subgroup_id ?? null;
           const resolved = record.subgroup_id ?? null;
-          if (!resolved && !assigned && subgroupOptions.length === 0) return null;
+          const options = subgroupOptions.filter(option => option.team === record.team);
+          if (!options.length) return null;
           const source = record.subgroup_source;
           const hint =
             source === 'inherited'
@@ -950,7 +951,7 @@ export default function CategoriesEditorPage() {
                 styles={assigned ? undefined : { content: { color: 'var(--dim-text, inherit)' } }}
                 placeholder="Группа"
                 value={resolved ?? undefined}
-                options={subgroupOptions}
+                options={options}
                 loading={savingSubgroupId === record.id}
                 onChange={(next: string | null) => {
                   const value = next ?? null;

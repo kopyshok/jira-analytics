@@ -4,6 +4,7 @@ import { api } from '../api/client';
 
 export type Kind = 'discovery' | 'delivery';
 export type Stage = {
+  subgroup_id?: string | null;
   key: string;
   title: string;
   hours: number;
@@ -19,14 +20,17 @@ export type Stage = {
   jira_links: string[];
   plans: string[];
 };
-type Index = { items: Stage[]; missing: { key: string; title: string }[]; orphans?: { key: string; title: string }[] };
+type Index = { items: Stage[]; missing: { key: string; title: string; subgroup_ids?: string[] | null }[]; orphans?: { key: string; title: string }[] };
 export const labels = { discovery: 'Discovery', delivery: 'Delivery' };
 export const other = (kind: Kind) => kind === 'delivery' ? 'Discovery' : 'Delivery';
 
-export function useProjectStages(team?: string | null) {
+export function useProjectStages(team?: string | null, filter?: { year: number; quarter: number; subgroups?: string }) {
   const query = useQuery({
-    queryKey: ['backlog', 'stages', team],
-    queryFn: () => api.get<Index>('/backlog/stages', { team: team! }),
+    queryKey: ['backlog', 'stages', team, filter],
+    queryFn: () => api.get<Index>('/backlog/stages', {
+      team: team!,
+      ...(filter && { year: String(filter.year), quarter: String(filter.quarter), subgroups: filter.subgroups }),
+    }),
     enabled: !!team, staleTime: 30_000,
   });
   const index = useMemo(() => {

@@ -65,12 +65,15 @@ import { trackAction } from '../lib/usage/track';
 import { DARK_THEME, FONTS } from '../utils/constants';
 import { useRoles } from '../hooks/useRoles';
 import { useJiraBaseUrl } from '../hooks/useSettings';
-import { computeDeficitByRole, demandByAssigneeRole, scenarioRows } from '../utils/planning';
+import { computeDeficitByRole, demandByAssigneeRole, reorderVisibleIds, scenarioRows, visibleAllocations } from '../utils/planning';
+import { sectionId, SHARED, teamGroupFilter } from '../utils/projectGroups';
 import { effectiveEstimate } from '../utils/allocationEstimates';
 import { nextPersonSort, sortByPerson, type PersonSort, type PersonSortKey } from '../utils/allocationSort';
 import { neighborsTakenRowIds } from '../utils/multiTeamProgress';
 import type { PersonField } from '../api/planning';
-import type { AllocationResponse } from '../types/api';
+import type { AllocationResponse, Role } from '../types/api';
+
+const EMPTY_ROLES: Role[] = [];
 
 const GRID = '24px 36px 60px minmax(220px, 1fr) 130px 130px 180px 260px 90px';
 // Та же сетка + колонка «Группа» после разработчика — для команд с делением.
@@ -192,10 +195,10 @@ function usePlanningPage() {
     }, 600);
   };
 
-  const { data: roles = [] } = useRoles();
+  const { data: roles = EMPTY_ROLES } = useRoles();
   const jiraSettings = useJiraBaseUrl();
   const jiraBaseUrl = jiraSettings.data?.base_url ?? '';
-  const { queryParams } = useGlobalTeamFilter();
+  const { queryParams, selectedSubgroups } = useGlobalTeamFilter();
   const { period } = useGlobalPeriod();
   const [breakdown, setBreakdown] = useState<{ open: boolean; issueId: string | null; issueKey: string }>({
     open: false, issueId: null, issueKey: '',
@@ -204,13 +207,13 @@ function usePlanningPage() {
   const { data: scenario } = useScenario(scenarioId);
   const { opoOffFor } = useOpoCutoff();
   const opoOff = opoOffFor(scenario?.year, scenario?.quarter);
-  const { data: allocations, isLoading: allocLoading } =
+  const { data: allocations, isLoading: allocLoading, isSaving: savingSelection } =
     useScenarioAllocations(scenarioId);
   const { data: continuation } = useScenarioContinuationInfo(scenarioId ?? undefined);
 
   // Берём только mutate: сам объект мутации пересоздаётся на каждый рендер и
   // ломал бы мемоизацию строк через колбэки ниже.
-  const { mutate: patchAlloc } = usePatchAllocation();
+  const { mutate: patchAlloc } = usePatchAllocation(scenarioId);
   // Поднимать ли включённую задачу наверх — личная настройка пользователя.
   const appearance = useAppearance();
   // Галочка «поднимать наверх» меняет одну настройку поверх сохранённых на сервере.
@@ -317,27 +320,6 @@ function usePlanningPage() {
   const reorderAllocs = useReorderAllocations();
   // Сортировка по людям — только вид на экране: порядок строк на сервере не меняется.
   const [personSort, setPersonSort] = useState<PersonSort | null>(null);
-  const handleDragEnd = ({ active: dragActive, over }: DragEndEvent) => {
-    if (!scenarioId || !isDraft || personSort) return;
-    if (!over || dragActive.id === over.id) return;
-    const ids = orderedAllocations.map((a) => a.id);
-    const oldIndex = ids.indexOf(String(dragActive.id));
-    const newIndex = ids.indexOf(String(over.id));
-    if (oldIndex < 0 || newIndex < 0) return;
-    // Перетаскивание живёт внутри своей группы: группа меняется выпадашкой,
-    // а не броском строки — иначе один жест значит две разные вещи.
-    if (
-      (orderedAllocations[oldIndex].subgroup_id ?? '') !==
-      (orderedAllocations[newIndex].subgroup_id ?? '')
-    ) {
-      return;
-    }
-    const next = ids.slice();
-    next.splice(oldIndex, 1);
-    next.splice(newIndex, 0, String(dragActive.id));
-    reorderAllocs.mutate({ scenarioId, orderedIds: next });
-  };
-
   const quarterInt = useMemo(() => {
     if (!scenario?.quarter) return 0;
     const m = scenario.quarter.match(/Q(\d)/);
@@ -398,23 +380,17 @@ function usePlanningPage() {
   };
 
   const toggleAllocation = useCallback(
-    (alloc: AllocationResponse) => {
+    (alloc: AllocationResponse, legacyStages = false) => {
       if (!scenarioId || !isDraft) return;
       flashRow(alloc.id);
       pulseRoles(rolesAffectedByAllocation(alloc, resourceBase?.employees));
       scrollRowIntoView(alloc.id);
-      patchAlloc(
-        {
-          scenarioId,
-          allocId: alloc.id,
-          // Подъём строки наверх — личная настройка: кто его выключил,
-          // у того включённая задача остаётся на своём месте.
-          data: { included: !alloc.included, lift: liftIncluded },
-        },
-        { onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }) },
-      );
+      patchAlloc({
+        scenarioId, allocId: alloc.id, legacyStages,
+        data: { included: !alloc.included, lift: liftIncluded },
+      });
     },
-    [scenarioId, isDraft, resourceBase?.employees, patchAlloc, notification, liftIncluded],
+    [scenarioId, isDraft, resourceBase?.employees, patchAlloc, liftIncluded],
   );
 
   const registerRowRef = useCallback((id: string, el: HTMLDivElement | null) => {
@@ -440,15 +416,12 @@ function usePlanningPage() {
   // Список групп приходит вместе со сводкой ресурса. Пусто — у команды нет
   // деления, и раздел выглядит ровно как до правки.
   const subgroups = useMemo(() => resourceSummary?.subgroups ?? [], [resourceSummary]);
+  const groupFilter = useMemo(() => teamGroupFilter(selectedSubgroups, subgroups), [selectedSubgroups, subgroups]);
   const hasSubgroups = subgroups.length > 0;
   const ungrouped = resourceSummary?.ungrouped_employees ?? [];
   const subgroupOptions = useMemo(
     () => subgroups.map((g) => ({ label: g.name, value: g.id })),
     [subgroups],
-  );
-  const subgroupOfAlloc = useCallback(
-    (a: AllocationResponse) => a.subgroup_id ?? '',
-    [],
   );
 
   const { byKey, data: stageIndex } = useProjectStages(scenario?.team);
@@ -462,19 +435,22 @@ function usePlanningPage() {
       return [section(null, '', orderedAllocations)];
     }
     const byGroup = new Map<string, AllocationResponse[]>();
-    for (const a of orderedAllocations) {
-      const key = subgroupOfAlloc(a);
+    // У старых утверждений этапы одного проекта могут быть у разных групп.
+    for (const row of scenarioRows(orderedAllocations, byKey)) {
+      const groups = new Set(row.items.map(sectionId));
+      const key = groups.size > 1 ? SHARED : sectionId(row.items[0]);
       const bucket = byGroup.get(key);
-      if (bucket) bucket.push(a);
-      else byGroup.set(key, [a]);
+      if (bucket) bucket.push(...row.items);
+      else byGroup.set(key, [...row.items]);
     }
-    const out = subgroups
+    const out = [...subgroups, { id: SHARED, name: 'Общие проекты' }]
       .map((g) => section(g.id, g.name, byGroup.get(g.id) ?? []))
       .filter((sec) => sec.items.length > 0);
-    const orphans = byGroup.get('');
-    if (orphans?.length) out.push(section('', 'Без группы', orphans));
+    const orphans = [...byGroup].flatMap(([id, items]) =>
+      id === SHARED || subgroups.some(g => g.id === id) ? [] : items);
+    if (orphans.length) out.push(section('', 'Без группы', orphans));
     return out;
-  }, [hasSubgroups, subgroups, orderedAllocations, subgroupOfAlloc, personSort, byKey]);
+  }, [hasSubgroups, subgroups, orderedAllocations, personSort, byKey]);
   const rows = sections.flatMap(sec => sec.rows);
   const rowCount = rows.length;
   const includedCount = rows.filter(row => row.included).length;
@@ -484,20 +460,35 @@ function usePlanningPage() {
   // Только в черновике — в утверждённом отметки не поменять. Переключатель
   // помнит свой сценарий: другой сценарий открывается без фильтра.
   const neighborsTakenIds = useMemo(
-    () => (isDraft ? neighborsTakenRowIds(allocations ?? []) : new Set<string>()),
-    [isDraft, allocations],
+    () => (isDraft ? neighborsTakenRowIds(visibleAllocations(orderedAllocations, groupFilter)) : new Set<string>()),
+    [isDraft, orderedAllocations, groupFilter],
   );
   const [onlyNeighborsFor, setOnlyNeighborsFor] = useState<string | null>(null);
   const onlyNeighborsTaken = !!scenarioId && onlyNeighborsFor === scenarioId;
   const shownSections = useMemo(() => {
-    if (!onlyNeighborsTaken || neighborsTakenIds.size === 0) return sections;
+    const neighborsOnly = onlyNeighborsTaken && neighborsTakenIds.size > 0;
+    if (!neighborsOnly && !groupFilter) return sections;
     return sections
       .map((sec) => {
-        const items = sec.items.filter(a => neighborsTakenIds.has(a.id));
+        const selected = visibleAllocations(sec.items, groupFilter);
+        const items = neighborsOnly ? selected.filter(a => neighborsTakenIds.has(a.id)) : selected;
         return { ...sec, items, rows: scenarioRows(items, byKey) };
       })
       .filter((sec) => sec.items.length > 0);
-  }, [sections, onlyNeighborsTaken, neighborsTakenIds, byKey]);
+  }, [sections, onlyNeighborsTaken, neighborsTakenIds, byKey, groupFilter]);
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!scenarioId || !isDraft || personSort || !over || active.id === over.id) return;
+    const section = shownSections.find(s => s.items.some(a => a.id === active.id));
+    if (!section) return;
+    const visible = section.rows.flatMap(row => row.project ? [] : row.items.map(a => a.id));
+    const orderedIds = reorderVisibleIds(orderedAllocations.map(a => a.id), visible, String(active.id), String(over.id));
+    if (orderedIds) reorderAllocs.mutate({ scenarioId, orderedIds });
+  };
+  const groupNotice = groupFilter && (
+    <Alert type="info" showIcon style={{ marginBottom: 8 }}
+      title={`Группы · ${groupFilter.label} · показано ${shownSections.reduce((n, s) => n + s.rows.length, 0)} из ${rowCount}`}
+      description="В списке показана доля выбранных групп, если часы распределены. Сводка, ресурс, выгрузка и утверждение относятся ко всей команде." />
+  );
 
   // Свёрнутые секции живут в браузере — у каждого планировщика свои.
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => {
@@ -522,11 +513,11 @@ function usePlanningPage() {
     });
   }, []);
 
-  const setSubgroup = useSetAllocationSubgroup();
+  const { mutate: setSubgroup } = useSetAllocationSubgroup();
   const handleSubgroupChange = useCallback(
     (issueId: string, subgroupId: string | null) => {
       if (!scenarioId) return;
-      setSubgroup.mutate({ scenarioId, issueId, subgroupId });
+      setSubgroup({ scenarioId, issueId, subgroupId });
     },
     [setSubgroup, scenarioId],
   );
@@ -537,6 +528,10 @@ function usePlanningPage() {
 
   const handleApprove = () => {
     if (!scenarioId) return;
+    if (savingSelection) {
+      notification.warning({ title: 'Дождитесь сохранения отметок перед утверждением' });
+      return;
+    }
     const rows = quarterResults.data;
     if (!rows || quarterResults.isError || quarterResults.isFetching) {
       notification.warning({ title: quarterResults.error?.message ?? 'Дождитесь загрузки результатов квартала' });
@@ -552,12 +547,16 @@ function usePlanningPage() {
       },
       onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }),
     });
-    if (!Object.keys(rows).length) return submit();
+    const hasResults = Object.keys(rows).length > 0;
+    if (!hasResults && !groupFilter) return submit();
     modal.confirm({
-      title: 'Утвердить результаты квартала?',
-      width: 580, okText: 'Утвердить', cancelText: 'Вернуться к плану',
-      content: <><div>«Только работы» сохраняет часы без обязательства по сдаче. Delivery можно привязать позже.</div>
-        <ResultList rows={rows} draft /></>,
+      title: groupFilter ? 'Утвердить план всей команды?' : 'Утвердить результаты квартала?',
+      width: 580, okText: groupFilter ? 'Утвердить всю команду' : 'Утвердить', cancelText: 'Вернуться к плану',
+      content: <>
+        {groupFilter && <p>Фильтр групп влияет только на список. В план войдут все отмеченные работы команды, включая скрытые. Всего включено {includedCount} из {rowCount}.</p>}
+        {hasResults && <><div>«Только работы» сохраняет часы без обязательства по сдаче. Delivery можно привязать позже.</div>
+          <ResultList rows={rows} draft /></>}
+      </>,
       onOk: submit,
     });
   };
@@ -683,6 +682,7 @@ function usePlanningPage() {
     onlyNeighborsTaken,
     setOnlyNeighborsFor,
     shownSections,
+    groupNotice,
     collapsedSections,
     toggleSection,
     handleSubgroupChange,
@@ -1032,6 +1032,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
             />
           )}
 
+          {p.groupNotice}
           {/* Двуколоночная сетка */}
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 460px', gap: 16, alignItems: 'start' }}>
             {/* Левая колонка — контент активной вкладки */}

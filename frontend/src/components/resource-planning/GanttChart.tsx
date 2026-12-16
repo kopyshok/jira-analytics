@@ -53,6 +53,8 @@ interface Props {
   onEmployeeRowClick?: (employeeId: string | null) => void;
   /** Секции групп команды: {id инициативы: название группы}. */
   sectionByItem?: Record<string, string>;
+  subgroupNameById?: ReadonlyMap<string, string>;
+  selectedGroupIds?: string[];
   /** Группы сотрудника внутри команды: для метки «из другой группы». */
   subgroupByEmployee?: Record<string, string[]>;
   collapsedSections?: string[];
@@ -90,6 +92,8 @@ export default function GanttChart({
   selectedAssignmentId,
   hideWeekends = false,
   sectionByItem,
+  subgroupNameById,
+  selectedGroupIds,
   subgroupByEmployee,
   collapsedSections,
   onToggleSection,
@@ -428,6 +432,8 @@ export default function GanttChart({
             fadeOthers={fadeOthers}
             selectedEmployeeIds={selectedEmployeeIds}
             sectionByItem={sectionByItem}
+            subgroupNameById={subgroupNameById}
+            selectedGroupIds={selectedGroupIds}
             subgroupByEmployee={subgroupByEmployee}
             collapsedSections={collapsedSections}
             onToggleSection={onToggleSection}

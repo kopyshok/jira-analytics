@@ -19,6 +19,7 @@ from app.models import (
     Absence,
     BacklogItem,
     Employee,
+    PlanningScenario,
     ProductionCalendarDay,
     ResourcePlan,
     ResourcePlanAssignment,
@@ -65,6 +66,27 @@ ANALYST_ROLES = {
 DEV_ROLES = {"разработчик", "developer", "dev", "программист"}
 
 
+WorkGroup = str | tuple[str, ...]
+
+
+def work_group_ids(group: WorkGroup) -> tuple[str, ...]:
+    return (group,) if isinstance(group, str) else group
+
+
+def resource_group(
+    people: People, records: dict[str, ss.Records], start: date, end: date,
+) -> WorkGroup | None:
+    """Планировщик и диаграмма используют одних и тех же участников проекта."""
+    ids = people.subgroup_ids
+    if ids is not None:
+        if not ids:
+            return None
+        return ids[0] if len(ids) == 1 else tuple(ids)
+    return ss.work_group(
+        people.subgroup_id, records.get(people.assignee_employee_id or "", []), start, end,
+    )
+
+
 class ProjectPinConflict(ValueError):
     """Перенос ручной раскладки требует решения руководителя."""
 
@@ -81,7 +103,7 @@ class ResourceItem:
 def resource_items(db: Session, plan: ResourcePlan, items: List[BacklogItem]) -> Dict[str, ResourceItem]:
     """Расчёт и диаграмма используют квартал плана и зафиксированные решения утверждённой версии."""
     period = project_period(plan)
-    sources = team_sources(db, plan.team, items, period=period)
+    sources = team_sources(db, plan.team, items, period=period, historical=True)
     frozen = approved_projects(db, plan.scenario_id, plan.team)
     ranks = team_priorities(db, [it.issue_id for it in items if it.issue_id], plan.team, period)
     return {
@@ -1896,16 +1918,18 @@ class ResourcePlanningService:
         """
         if not plan.scenario_id:
             return {}
-        rows = (
-            self.db.execute(
-                select(ScenarioAllocation).where(
-                    ScenarioAllocation.scenario_id == plan.scenario_id,
-                    ScenarioAllocation.included_flag == True,  # noqa: E712
-                )
-            )
-            .scalars()
-            .all()
+        scenario = self.db.get(PlanningScenario, plan.scenario_id)
+        query = select(ScenarioAllocation).where(
+            ScenarioAllocation.scenario_id == plan.scenario_id,
+            ScenarioAllocation.included_flag.is_(True),
         )
+        if scenario and scenario.status == "draft":
+            from app.services.team_estimates import draft_rows, scenario_estimates
+
+            query = query.options(joinedload(ScenarioAllocation.backlog_item).joinedload(BacklogItem.issue))
+            rows = draft_rows(self.db, scenario, self.db.scalars(query), scenario_estimates(self.db, scenario))
+        else:
+            rows = self.db.scalars(query).all()
         return {a.backlog_item_id: a for a in rows}
 
     def _phase_hours(
@@ -2074,7 +2098,7 @@ class ResourcePlanningService:
         pinned: Optional[Dict[Tuple[str, str, int], str]] = None,
         alloc_by_item: Optional[Dict[str, ScenarioAllocation]] = None,
         emp_group: Optional[Dict[str, Set[str]]] = None,
-        item_group: Optional[Dict[str, str]] = None,
+        item_group: Optional[Dict[str, WorkGroup]] = None,
         capacity: Optional[Dict[str, float]] = None,
         jira_dev: Optional[Dict[str, str]] = None,
         borrowed: Optional[set] = None,
@@ -2258,7 +2282,7 @@ class ResourcePlanningService:
     def _pick_in_group(
         self,
         pool: List[str],
-        group: Optional[str],
+        group: Optional[WorkGroup],
         load: Dict[str, float],
         hours: float,
         emp_group: Dict[str, Set[str]],
@@ -2281,7 +2305,8 @@ class ResourcePlanningService:
         best = min(pool, key=lambda eid: load[eid])
         if not group or not emp_group:
             return best
-        own = [eid for eid in pool if group in emp_group.get(eid, ())]
+        participants = set(work_group_ids(group))
+        own = [eid for eid in pool if not participants.isdisjoint(emp_group.get(eid, ()))]
         if not own:
             return best
         best_own = min(own, key=lambda eid: load[eid])
@@ -2305,7 +2330,7 @@ class ResourcePlanningService:
         q_start: date,
         q_end: date,
         context: Optional[Dict[str, ResourceItem]] = None,
-    ) -> Tuple[Dict[str, Set[str]], Dict[str, str]]:
+    ) -> Tuple[Dict[str, Set[str]], Dict[str, WorkGroup]]:
         """({сотрудник: его группы в квартале}, {item_id: группа}) для команды с делением.
 
         «Свои» для группы — все, у кого в квартале плана есть в ней доля: общий
@@ -2327,15 +2352,11 @@ class ResourcePlanningService:
                 self.db, team, records, q_start, q_end
             ).items()
         }
-        item_group: Dict[str, str] = {}
+        if context is None:
+            context = resource_items(self.db, plan, items)
+        item_group: Dict[str, WorkGroup] = {}
         for it in items:
-            people = context[it.id].people if context else None
-            gid = ss.work_group(
-                people.subgroup_id if people else getattr(it.issue, "effective_subgroup_id", None),
-                records.get((people.assignee_employee_id if people else it.assignee_employee_id) or "", []),
-                q_start,
-                q_end,
-            )
+            gid = resource_group(context[it.id].people, records, q_start, q_end)
             if gid:
                 item_group[it.id] = gid
         return emp_group, item_group

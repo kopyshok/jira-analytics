@@ -1,9 +1,10 @@
 import type { TableColumnType } from 'antd';
 import type { BacklogItemResponse as Row } from '../types/api';
 import type { Stage } from '../hooks/useProjectStages';
+import { projectGroupIds } from '../utils/projectGroups';
 
 // Если в выдаче только эпики, добавляем строку для раскрытия без действий над задачей.
-export function groupStages(rows: Row[] | undefined, stages: Map<string, Stage>) {
+export function groupStages(rows: Row[] | undefined, stages: Map<string, Stage>, approved = false) {
   if (!rows) return;
   const roots = new Set(rows.map(r => r.jira_key));
   const groups = new Map<string, Row>();
@@ -25,7 +26,9 @@ export function groupStages(rows: Row[] | undefined, stages: Map<string, Stage>)
         project_priorities: ranks ?? {},
         project_included: context?.project_included,
         people_source_key: context?.people_source_key,
-        subgroup_id: context?.subgroup_id,
+        subgroup_id: approved ? undefined : context?.subgroup_id,
+        subgroup_ids: approved ? [] : context?.subgroup_ids,
+        subgroup_hours: approved ? undefined : context?.subgroup_hours,
         assignee_display_name: context?.assignee_display_name,
         developer_display_name: context?.developer_display_name,
         customer: context?.customer,
@@ -34,6 +37,10 @@ export function groupStages(rows: Row[] | undefined, stages: Map<string, Stage>)
       } as unknown as Row;
       groups.set(id, parent);
       result.push(parent);
+    }
+    if (approved || context?.subgroup_ids == null) {
+      // Прежние планы утверждали этапы отдельно. Собираем их группы без повторения проекта.
+      parent.subgroup_ids = [...new Set([...projectGroupIds(parent), ...projectGroupIds(row)])];
     }
     if (row.approved_scenarios?.length) {
       const plans = new Map((parent.approved_scenarios ?? []).map(plan => [plan.id, plan]));
@@ -56,6 +63,10 @@ export function projectColumns(columns: TableColumnType<Row>[]): TableColumnType
   return columns.map(column => ({
     ...column,
     render(value, row, i) {
+      // Текущие этапы — справка. Этапы, отдельно утверждённые в старых планах, сохраняют часы и действия.
+      if (row.referenceStage &&
+        column.dataIndex !== 'title' && column.dataIndex !== 'jira_status' &&
+        !['stage', 'assignee', 'developer', 'customer', 'subgroup'].includes(String(column.key))) return null;
       if (row.id.startsWith('project:')) {
         if (column.dataIndex !== 'title' && column.dataIndex !== 'priority' &&
           !['assignee', 'developer', 'customer', 'subgroup', 'roles', 'total_hours', 'in_plan', 'scenario'].includes(String(column.key))) return null;

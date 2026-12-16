@@ -494,6 +494,9 @@ class SnapshotWriter:
             return
 
         sources = team_sources(self.db, scenario.team, [bi for _, bi in rows], period=project_period(scenario))
+        from app.services.project_groups import estimate_split
+        from app.services.team_estimates import scenario_estimates
+        estimates = scenario_estimates(self.db, scenario)
         ranks = team_priorities(self.db, [bi.issue_id for _, bi in rows if bi.issue_id], scenario.team, project_period(scenario))
         for alloc, bi in rows:
             people = people_for(bi, sources)
@@ -531,6 +534,8 @@ class SnapshotWriter:
                         "developer_display_name": people.developer_display_name,
                         "assignee_manual": people.assignee_manual,
                         "subgroup_id": people.subgroup_id,
+                        "subgroup_ids": people.subgroup_ids,
+                        "subgroup_hours": estimate_split(estimates.get(bi.issue_id), people.subgroup_ids),
                         "people_source_key": people.people_source_key,
                     } if bi.issue_id in ranks else None,
                 )

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AllocationResponse } from '../types/api';
-import { computeDeficitByRole, demandByEmployee, scenarioRows } from './planning';
+import { allocationsByGroup, computeDeficitByRole, demandByEmployee, reorderVisibleIds, scenarioRows, visibleAllocations } from './planning';
+import { sectionId, teamGroupFilter } from './projectGroups';
 
 const alloc = (p: Partial<AllocationResponse>): AllocationResponse =>
   ({
@@ -25,6 +26,51 @@ const team = [
   { employee_id: 'dev1', role: 'dev', display_name: 'Шутов Сергей' },
   { employee_id: 'dev2', role: 'dev', display_name: 'Пряничников Алексей' },
 ];
+
+describe('совместное планирование', () => {
+  it('перенос меняет только видимые места своей секции и сохраняет полный набор строк', () => {
+    const all = ['1', 'hidden', '2', 'other', '3'];
+    const visible = ['1', '2', '3'];
+    expect(reorderVisibleIds(all, visible, '3', '1')).toEqual(['3', 'hidden', '1', 'other', '2']);
+    expect(reorderVisibleIds(all, visible, '1', 'other')).toBeNull();
+  });
+  const teams = [{ id: 'a', name: 'Первая' }, { id: 'b', name: 'Вторая' }, { id: 'c', name: 'Третья' }];
+  const project = alloc({
+    project_priority: true, subgroup_ids: ['a', 'b'], assignee_employee_id: 'an',
+    developer_employee_id: 'dev1', subgroup_hours: {
+      a: { analyst: 10, dev: 0, qa: 10, opo: 0 },
+      b: { analyst: 50, dev: 40, qa: 10, opo: 0 },
+    },
+  });
+
+  it('у проекта одна секция, а у каждой группы только её часть работы', () => {
+    const split = allocationsByGroup([project]);
+    expect(sectionId(project)).toBe('__shared__');
+    expect(Object.keys(split)).toEqual(['a', 'b']);
+    expect(demandByEmployee(split.a, team)).toMatchObject({ an: 10 });
+    expect(demandByEmployee(split.b, team)).toMatchObject({ an: 50, dev1: 40 });
+    expect(demandByEmployee([project], team)).toMatchObject({ an: 60, dev1: 40 });
+  });
+
+  it('без разбивки общая оценка учитывается один раз', () => {
+    const shared = { ...project, subgroup_hours: {} };
+    expect(allocationsByGroup([shared])).toEqual({ __shared__: [shared] });
+  });
+
+  it('показывает свою строку и долю общего проекта, не меняет общий план и состав участников', () => {
+    const own = alloc({ subgroup_id: 'a' });
+    const work = [project, own, alloc({ subgroup_id: 'b' }), alloc({ subgroup_ids: [] })];
+    const shown = visibleAllocations(work, teamGroupFilter(['a', 'other'], teams));
+    expect(shown).toHaveLength(2);
+    expect(shown[0]).toMatchObject({ subgroup_ids: ['a', 'b'], override_estimate_analyst_hours: 10 });
+    expect(shown[1]).toBe(own);
+    expect(project.override_estimate_analyst_hours).toBeNull();
+    expect(visibleAllocations(work, teamGroupFilter(['b', 'a'], teams))).toHaveLength(3);
+    expect(visibleAllocations(work, teamGroupFilter(['__none__'], teams))).toEqual([work[3]]);
+    expect(visibleAllocations(work, teamGroupFilter(['other'], teams))).toBe(work);
+    expect(visibleAllocations(work, teamGroupFilter(['a', '__none__'], []))).toBe(work);
+  });
+});
 
 describe('demandByEmployee', () => {
   it('часы назначенного сотрудника другой команды не переходят его тёзке', () => {

@@ -3,7 +3,7 @@ from typing import Iterable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import false, or_, update
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, joinedload
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -13,6 +13,7 @@ from app.models.team_estimate import TeamEstimate
 from app.models.base import generate_uuid
 from app.core.auth_deps import get_current_user
 from app.services.project_stages import _initiative, _participates
+from app.services.project_groups import estimate_split, project_groups
 from app.services.event_bus import get_event_bus
 
 router = APIRouter()
@@ -50,6 +51,8 @@ class EstimateInput(BaseModel):
     scenario: Optional[str] = None
     version: Optional[str] = None
     hours: Hours
+    subgroup_ids: list[str] | None = None
+    subgroup_hours: dict[str, Hours] | None = None
 
 
 def period(db,team,year,quarter):
@@ -110,23 +113,45 @@ def _hours(row):
 
 def candidate_hours(db: Session, scenario: PlanningScenario, rows: Iterable[tuple[ScenarioAllocation, BacklogItem]],
                     saved: dict[str, TeamEstimate]) -> dict[str, dict[str, float]]:
-    """Часы неотмеченных проектов для показа, выгрузки и включения в черновик."""
+    """Что подставить в строки черновика сверх уже учтённых часов проекта."""
+    from app.services.allocation_estimates import effective_estimate_hours
     from app.services.project_quarters import epic_estimates
+    if scenario.status != "draft":
+        return {}
     result = {}
     pending = {}
     for alloc, item in rows:
-        if alloc.included_flag or not item.issue or not _initiative(item.issue):
+        if not item.issue or not _initiative(item.issue):
             continue
         if item.issue_id in saved:
+            # В том числе явная нулевая оценка команды.
             result[item.id] = _hours(saved[item.issue_id])
-        elif not any(getattr(alloc, f"override_estimate_{r}_hours") for r in ROLES):
-            # Пустые строки старого формата содержат NULL, новые — нули.
+            continue
+        if alloc.included_flag:
+            # Ранее выбранный проект мог попасть в план ещё до появления этапа.
+            if alloc.planned_hours or any(effective_estimate_hours(alloc).values()):
+                continue
+        elif any(getattr(alloc, f"override_estimate_{r}_hours") for r in ROLES):
+            continue
+        else:
+            # Не показываем общую оценку Jira у неотмеченного проекта.
             result[item.id] = dict.fromkeys(ROLES, 0.0)
+        if scenario.team and _participates(item.issue, scenario.team):
             pending[item.issue_id] = item.id
     if pending and (q := _quarter(scenario)):
         for pid, row in epic_estimates(db, scenario.team, scenario.year, q, set(pending)).items():
             result[pending[pid]] = {r: row[r] for r in ROLES}
     return result
+
+
+def draft_rows(db: Session, scenario: PlanningScenario, allocations: Iterable[ScenarioAllocation],
+               saved: dict[str, TeamEstimate]) -> list[ScenarioAllocation]:
+    """Одинаковый расчёт для экрана, выгрузки и ресурсов без записи при чтении."""
+    from app.services.project_quarters import view_hours
+
+    rows = list(allocations)
+    hours = candidate_hours(db, scenario, ((a, a.backlog_item) for a in rows), saved)
+    return [view_hours(a, hours[a.backlog_item_id]) if a.backlog_item_id in hours else a for a in rows]
 
 
 def stage_groups(db, scenario):
@@ -183,26 +208,31 @@ def fold_stages(db, scenario, only=None):
     return True
 
 
-def apply(db,scenario):
+def apply(db, scenario, *, fill_missing=False):
     """Записать оценку проекта в его строку черновика. Один источник для итогов,
     ресурсного плана, снимков утверждения и выгрузок."""
     if scenario.status != "draft":
         return False
     estimates = scenario_estimates(db, scenario)
-    if not estimates:
+    if not estimates and not fill_missing:
         return False
+    query = db.query(ScenarioAllocation).join(BacklogItem).filter(
+        ScenarioAllocation.scenario_id == scenario.id,
+    ).options(joinedload(ScenarioAllocation.backlog_item).joinedload(BacklogItem.issue))
+    condition = BacklogItem.issue_id.in_(estimates.keys())
+    if fill_missing:
+        condition = or_(condition, ScenarioAllocation.included_flag.is_(True))
+    rows = query.filter(condition).all()
+    hours = candidate_hours(db, scenario, ((a, a.backlog_item) for a in rows), estimates)
     changed = False
-    for pid, alloc in _project_allocs(db, scenario, list(estimates)).items():
-        h = _hours(estimates[pid])
-        values=[h[r] for r in ROLES]
-        if [getattr(alloc,f"override_estimate_{r}_hours") for r in ROLES]!=values:
-            for r,v in zip(ROLES,values):
-                setattr(alloc,f"override_estimate_{r}_hours",v)
-            changed=True
-        planned=sum(values) if alloc.included_flag else 0
-        if alloc.planned_hours!=planned:
-            alloc.planned_hours=planned
-            changed=True
+    for alloc in rows:
+        h = hours.get(alloc.backlog_item_id)
+        if h is None:
+            continue
+        planned = sum(h.values()) if alloc.included_flag else 0
+        if alloc.planned_hours != planned or any(getattr(alloc, f"override_estimate_{r}_hours") != h[r] for r in ROLES):
+            set_hours(alloc, h)
+            changed = True
     return changed
 
 
@@ -238,8 +268,19 @@ def estimates(team:str,year:int,quarter:int=Query(ge=1,le=4),scenario:Optional[s
     if scope == "base" or scope.startswith("draft:"):
         for pid, hours in epic_estimates(db, team, year, quarter).items():
             values.setdefault(pid, hours)
-    return {i.key: values[i.id] for i in db.query(Issue).filter(Issue.id.in_(list(values)))
-            if _initiative(i) and _participates(i, team)} if values else {}
+    if not values:
+        return {}
+    projects = [i for i in db.query(Issue).filter(Issue.id.in_(values.keys()))
+                if _initiative(i) and _participates(i, team)]
+    frozen = scope.startswith("revision:")
+    groups = {} if frozen else project_groups(db, team, projects, (year, quarter))
+    for project in projects:
+        row = saved.get(project.id)
+        if row:
+            split = row.hours.get("subgroup_hours") if frozen else estimate_split(row, groups.get(project.id))
+            if split:
+                values[project.id]["subgroup_hours"] = split
+    return {i.key: values[i.id] for i in projects}
 
 
 @router.get("/project-quarters/{key}")
@@ -274,10 +315,23 @@ def save(key:str,body:EstimateInput,db:Session=Depends(get_db),user=Depends(get_
     row=selected(query,scope).get(project.id)
     if (row.version if row else None)!=body.version:
         raise HTTPException(409,"Оценка изменилась. Откройте её заново")
+    ids = project_groups(db, body.team, [project], (body.year, body.quarter)).get(project.id, [])
+    if body.subgroup_ids is not None and sorted(body.subgroup_ids) != sorted(ids):
+        raise HTTPException(409, "Состав групп изменился. Откройте оценку заново")
+    split = body.subgroup_hours or {}
+    if set(split) != (set(ids) if len(ids) > 1 else set()):
+        raise HTTPException(422, "Распределите часы по выбранным группам проекта")
+    hours = body.hours.model_dump()
+    if split:
+        from math import isclose
+        totals = {role: sum(getattr(h, role) for h in split.values()) for role in ROLES}
+        if any(not isclose(hours[r], totals[r], abs_tol=1e-8, rel_tol=0) for r in ROLES):
+            raise HTTPException(422, "Сумма часов групп по ролям не совпадает с оценкой проекта")
+        hours["subgroup_hours"] = {gid: h.model_dump() for gid, h in split.items()}
     if not row or row.scope!=scope:
         row=TeamEstimate(team=body.team,year=body.year,quarter=body.quarter,project_id=project.id,scope=scope)
         db.add(row)
-    row.hours=dict(body.hours.model_dump(),mode="project")
+    row.hours=dict(hours, mode="project")
     row.version=generate_uuid()
     try:
         db.flush()

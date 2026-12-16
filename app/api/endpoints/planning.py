@@ -57,6 +57,9 @@ from app.schemas.multi_team_progress import MultiTeamProgressOut
 from app.schemas.scenario_override import AllocationOverrideRequest
 from app.services import opo_policy, team_membership
 from app.services import subgroup_shares as ss
+from app.models.team_estimate import TeamEstimate
+from app.services.project_groups import estimate_split
+from app.services.team_estimates import scenario_estimates
 from app.services.capacity_service import CapacityService
 from app.services.allocation_estimates import effective_estimate_hours
 from app.services.continuation_service import ContinuationService
@@ -232,6 +235,8 @@ class ScenarioRulesReplaceBody(BaseModel):
 
 
 class AllocationPatch(BaseModel):
+    # Метка вкладки нужна только для исключения собственного уведомления.
+    tab_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     included: Optional[bool] = None
     planned_hours: Optional[float] = Field(default=None, ge=0)
     # Поднимать ли включённую задачу в начало списка. Личная настройка
@@ -283,6 +288,8 @@ class AllocationResponse(BaseModel):
     has_children_in_backlog: bool = False
     # Группа внутри команды. None — команда без деления либо группа не определена.
     subgroup_id: Optional[str] = None
+    subgroup_ids: list[str] | None = None
+    subgroup_hours: dict[str, dict[str, float]] = {}
     # Эпик мультикомандной RFA: сколько команд RFA уже взяли работу. Только в списке.
     multi_team_progress: Optional[MultiTeamProgressOut] = None
 
@@ -450,6 +457,7 @@ def _to_allocation_resp(
     ranks: dict | None = None,
     sources: dict | None = None,
     approved: ApprovedProject | None = None,
+    estimate: TeamEstimate | None = None,
 ) -> AllocationResponse:
     people = approved.people if approved else people_for(item, sources or {}, employee_role_by_name)
     has_children = bool(
@@ -458,7 +466,7 @@ def _to_allocation_resp(
     # Группа берётся из материализованного поля задачи — там уже отработала
     # лесенка резолвера. Идея без задачи опирается на группу исполнителя.
     subgroup_id = people.subgroup_id
-    if not subgroup_id and subgroup_by_employee and people.assignee_employee_id:
+    if people.subgroup_ids is None and not subgroup_id and subgroup_by_employee and people.assignee_employee_id:
         subgroup_id = subgroup_by_employee.get(people.assignee_employee_id)
     # У неотмеченных проектов прежних черновиков ещё нет квартальных полей.
     # Общие часы Jira не должны появляться в строке сценария.
@@ -500,6 +508,8 @@ def _to_allocation_resp(
         issue_id=item.issue_id,
         has_children_in_backlog=has_children,
         subgroup_id=subgroup_id,
+        subgroup_ids=people.subgroup_ids,
+        subgroup_hours=people.subgroup_hours if approved else estimate_split(estimate, people.subgroup_ids),
         multi_team_progress=multi_team_progress,
     )
 
@@ -599,7 +609,6 @@ def list_scenarios(
 
 
 def _append_candidates(db, scenario, items, offset=0):
-    from app.services.team_estimates import scenario_estimates
 
     ranks = team_priorities(db, [i.issue_id for i in items if i.issue_id], scenario.team, project_period(scenario))
     estimates = scenario_estimates(db, scenario)
@@ -732,6 +741,8 @@ def approve_scenario(
         issues = {i.id: i for i in db.query(Issue).filter(Issue.id.in_([iid for _, iid in picked]))
                   .order_by(Issue.id).populate_existing().with_for_update()}
         project_ids = {iid for bid, iid in picked if bid in projects}
+        from app.services.project_groups import check_distribution
+        check_distribution(db, scenario, [issues[iid] for iid in project_ids])
         from app.services.backlog_service import is_cancel_like
         archived = {iid for iid, in db.query(BacklogItem.issue_id).filter(
             BacklogItem.issue_id.in_(project_ids), BacklogItem.archived_at.isnot(None))}
@@ -845,7 +856,7 @@ def approve_scenario(
 
     # Оценки проектов — в строки до снимков: в историю попадают учтённые часы.
     from app.services.team_estimates import apply as apply_project_estimates
-    if apply_project_estimates(db, scenario):
+    if apply_project_estimates(db, scenario, fill_missing=True):
         db.flush()
 
     # --- Снапшоты ревизии (v2) ---
@@ -1219,6 +1230,7 @@ def revert_scenario(
     quarter_results.check_team(scenario, user)
 
     from app.services.project_quarters import approved_items
+    from app.services.team_estimates import apply as apply_project_estimates
     from app.services.team_estimates import set_hours
     frozen = approved_items(db, scenario.id)
     scenario.status = "draft"
@@ -1235,6 +1247,7 @@ def revert_scenario(
                 set_hours(alloc, hours)
 
     apply_exclusions(db, scenario)
+    apply_project_estimates(db, scenario, fill_missing=True)
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"]})
     db.refresh(scenario)
@@ -1448,21 +1461,20 @@ def list_scenario_allocations(
             team=scenario.team if scenario.team and _initiative(item.issue) else item.issue.team,
         ))
 
-    sources = team_sources(db, scenario.team, [item for _, item in rows], period=project_period(scenario))
+    sources = team_sources(db, scenario.team, [item for _, item in rows],
+                           period=project_period(scenario), historical=scenario.status == "approved")
     frozen = approved_projects(db, scenario.id, scenario.team) if scenario.status == "approved" else {}
     ranks = team_priorities(db, [i.id for i in row_issues], scenario.team, project_period(scenario))
-    from app.services.team_estimates import candidate_hours, scenario_estimates
-    from app.services.project_quarters import view_hours
+    from app.services.team_estimates import draft_rows
     saved = scenario_estimates(db, scenario)
     if scenario.status == "draft":
-        hours = candidate_hours(db, scenario, rows, saved)
-        rows = [(view_hours(alloc, hours[item.id]) if item.id in hours else alloc, item)
-                for alloc, item in rows]
+        rows = [(a, a.backlog_item) for a in draft_rows(db, scenario, (a for a, _ in rows), saved)]
     result = [
         _to_allocation_resp(
             alloc, item, emp_role_by_name, parents_in_backlog, subgroup_by_employee,
             multi_team_progress=_progress(item), ranks=ranks, sources=sources,
             approved=frozen.get(item.id),
+            estimate=saved.get(item.issue_id),
         )
         for alloc, item in rows
     ]
@@ -1533,6 +1545,7 @@ def patch_allocation(
     data: AllocationPatch,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Обновить одну раскладку: toggle ``included`` и/или задать ``planned_hours``.
 
@@ -1545,6 +1558,7 @@ def patch_allocation(
     if not scenario:
         raise HTTPException(status_code=404, detail="Scenario not found")
     _require_draft(scenario)
+    quarter_results.check_team(scenario, current_user)
 
     alloc = db.get(ScenarioAllocation, alloc_id)
     if not alloc or alloc.scenario_id != scenario_id:
@@ -1556,16 +1570,18 @@ def patch_allocation(
 
     patch = data.model_dump(exclude_unset=True)
 
+    project_row = bool(item.issue and _initiative(item.issue))
     if patch.get("included") and not alloc.included_flag:
-        projects, stages, orphans = project_rows(db)
-        if item.id in stages:
-            raise HTTPException(409, "Этап планируется в составе проекта: отметьте проект")
-        if item.id in orphans:
-            raise HTTPException(409, "У эпика проекта нет инициативы: укажите её или смените категорию")
-        if item.id not in {i.id for i in candidates(db, scenario)}:
+        if item.issue and item.issue.issue_type in EPICS:
+            _, stages, orphans = project_rows(db, item_id=item.id)
+            if item.id in stages:
+                raise HTTPException(409, "Этап планируется в составе проекта: отметьте проект")
+            if item.id in orphans:
+                raise HTTPException(409, "У эпика проекта нет инициативы: укажите её или смените категорию")
+        if not candidates(db, scenario, only=item):
             raise HTTPException(409, "Задача больше недоступна для планирования. Обновите сценарий")
-        if item.id in projects:
-            from app.services.team_estimates import candidate_hours, scenario_estimates, set_hours
+        if project_row:
+            from app.services.team_estimates import candidate_hours, set_hours
             if scenario.team and (period := project_period(scenario)):
                 project = db.get(Issue, item.issue_id, with_for_update=True, populate_existing=True)
                 db.add(project_for_edit(db, project, scenario.team, period))
@@ -1607,11 +1623,11 @@ def patch_allocation(
 
     if "planned_hours" in patch:
         alloc.planned_hours = patch["planned_hours"]
-    from app.services.team_estimates import apply as apply_project_estimates
-    apply_project_estimates(db, scenario)
-
     db.commit()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["planning", "backlog"]})
+    change = {"type": "entity_changed", "entities": ["planning", "backlog"]}
+    if data.tab_id:
+        change["allocation_change"] = {"scenario_id": scenario_id, "tab_id": data.tab_id}
+    event_bus.publish_nowait(change)
     # Re-load with issue join for response.
     item = (
         db.query(BacklogItem)
@@ -1623,10 +1639,14 @@ def patch_allocation(
         .filter(BacklogItem.id == alloc.backlog_item_id)
         .first()
     )
+    from app.services.team_estimates import draft_rows
+    estimates = scenario_estimates(db, scenario) if project_row else {}
+    shown = draft_rows(db, scenario, [alloc], estimates)[0] if project_row else alloc
     return _to_allocation_resp(
-        alloc, item, subgroup_by_employee=_subgroup_by_employee(db, scenario),
+        shown, item, subgroup_by_employee=_subgroup_by_employee(db, scenario),
         ranks=team_priorities(db, [item.issue_id], scenario.team, project_period(scenario)),
         sources=team_sources(db, scenario.team, [item], period=project_period(scenario)),
+        estimate=estimates.get(item.issue_id),
     )
 
 
@@ -1669,6 +1689,7 @@ def _change_person(
         alloc, item, subgroup_by_employee=_subgroup_by_employee(db, scenario),
         ranks=team_priorities(db, [item.issue_id], team, project_period(scenario)),
         sources=team_sources(db, team, [item], period=project_period(scenario)),
+        estimate=scenario_estimates(db, scenario).get(item.issue_id) if item.issue and _initiative(item.issue) else None,
     )
 
 

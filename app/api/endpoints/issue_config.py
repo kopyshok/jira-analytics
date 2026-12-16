@@ -42,6 +42,7 @@ ARCHIVE_CATEGORY_CODES = {"archive", "archive_target"}
 # --- Schemas ---
 
 class IssueTreeNode(BaseModel):
+    team: Optional[str] = None
     id: str
     key: str
     summary: str
@@ -114,6 +115,7 @@ class TreeCountsResponse(BaseModel):
 
 
 class IssueTreeRootNode(BaseModel):
+    team: Optional[str] = None
     id: str
     key: str
     summary: str
@@ -260,6 +262,7 @@ def _apply_subgroups(db: Session, nodes: list, issues: list) -> list:
                 stage=None
             node.stage_info=dict(team=issue.team,kind=resolved(issue,stage),auto=issue.auto_stage,
                                  manual=bool(stage or issue.manual_stage),linked=keys.get(stage.peer_id) if stage else None)
+        node.team = issue.team
         node.assigned_subgroup_id = issue.assigned_subgroup_id
         node.subgroup_verified = (
             issue.subgroup_verified if issue.subgroup_verified is not None else True
@@ -950,6 +953,7 @@ def set_issue_subgroup(
     body: SetSubgroupRequest,
     db: Session = Depends(get_db),
     event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
 ):
     """Назначить группу внутри команды на задачу и снять её со стопки.
 
@@ -960,6 +964,11 @@ def set_issue_subgroup(
     if not issue:
         raise HTTPException(status_code=404, detail="Задача не найдена")
 
+    _check_team(current_user, issue.team)
+    if body.subgroup_id is not None:
+        from app.services.subgroup_shares import team_subgroups
+        if body.subgroup_id not in dict(team_subgroups(db, issue.team)):
+            raise HTTPException(422, "Выберите группу команды этой задачи")
     issue.assigned_subgroup_id = body.subgroup_id
     issue.subgroup_verified = True
     resolution = SubgroupResolver(db).resolve_for_issue(issue)

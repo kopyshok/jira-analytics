@@ -106,6 +106,8 @@ export interface AssignmentOut {
   worklog_hours_actual: number;
   /** Группа внутри команды, к которой отнесена работа. */
   subgroup_id?: string | null;
+  subgroup_ids?: string[] | null;
+  subgroup_hours?: Record<string, Record<string, number>>;
   /** Работа на группу, где у исполнителя нет доли во все дни назначения — помощь соседней группе. */
   other_subgroup?: boolean;
   /** Даты, когда работа идёт на соседнюю группу (перевод посреди назначения — с даты перевода). */

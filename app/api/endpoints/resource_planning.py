@@ -47,11 +47,14 @@ from app.services.resource_planning_service import (
     ProjectPinConflict,
     ResourceItem,
     ResourcePlanningService,
+    WorkGroup,
     _resolve_parallel_count_legacy,
     lock_plan,
     opo_part,
     queue_positions,
+    resource_group,
     resource_items,
+    work_group_ids,
 )
 
 router = APIRouter()
@@ -343,7 +346,7 @@ def _assignment_to_out(
     worklog_hours_actual: float = 0.0,
     other_subgroup: bool = False,
     other_subgroup_ranges: Optional[List["DateSpan"]] = None,
-    subgroup_id: Optional[str] = None,
+    subgroup_id: Optional[WorkGroup] = None,
     context: Optional[ResourceItem] = None,
     queue_position: Optional[int] = None,
 ) -> "AssignmentOut":
@@ -396,8 +399,10 @@ def _assignment_to_out(
         out_of_quarter=a.out_of_quarter,
         daily_hours=_parse_daily_hours(a.daily_hours_json),
         worklog_hours_actual=worklog_hours_actual,
-        subgroup_id=subgroup_id
+        subgroup_id=None if isinstance(subgroup_id, tuple) else subgroup_id
         or (people.subgroup_id if people else getattr(issue, "effective_subgroup_id", None)),
+        subgroup_ids=people.subgroup_ids if people else None,
+        subgroup_hours=people.subgroup_hours if people else {},
         other_subgroup=other_subgroup,
         other_subgroup_ranges=other_subgroup_ranges or [],
     )
@@ -406,7 +411,7 @@ def _assignment_to_out(
 def _plan_subgroups(
     db: Session, plan: ResourcePlan, assignments: Sequence[ResourcePlanAssignment],
     context: Optional[Dict[str, ResourceItem]] = None,
-) -> tuple[Dict[str, str], Dict[str, List[str]]]:
+) -> tuple[Dict[str, WorkGroup], Dict[str, List[str]]]:
     """Группы на диаграмме плана команды с делением.
 
     Возвращает ({assignment_id: группа работы}, {сотрудник: его группы}).
@@ -429,17 +434,12 @@ def _plan_subgroups(
     records = ss.load_team(db, team)
     if context is None:
         context = resource_items(db, plan, list({a.backlog_item for a in assignments if a.backlog_item}))
-    work: Dict[str, str] = {}
+    work: Dict[str, WorkGroup] = {}
     for a in assignments:
         if a.backlog_item_id not in context:
             continue
         people = context[a.backlog_item_id].people
-        gid = ss.work_group(
-            people.subgroup_id,
-            records.get(people.assignee_employee_id or "", []),
-            q_start,
-            q_end,
-        )
+        gid = resource_group(people, records, q_start, q_end)
         if gid:
             work[a.id] = gid
     order = {gid: i for i, (gid, _) in enumerate(groups)}
@@ -456,7 +456,7 @@ def _other_subgroup_marks(
     db: Session,
     plan: ResourcePlan,
     assignments: Sequence[ResourcePlanAssignment],
-    work_groups: Optional[Dict[str, str]] = None,
+    work_groups: Optional[Dict[str, WorkGroup]] = None,
 ) -> tuple[set[str], Dict[str, List[tuple[date, date]]]]:
     """Где исполнитель работает на группу, в которой у него нет доли.
 
@@ -485,10 +485,11 @@ def _other_subgroup_marks(
         recs = records.get(a.employee_id) if a.employee_id else None
         if not group or not recs or not a.start_date or not a.end_date:
             continue
+        participants = set(work_group_ids(group))
         segs = ss.segments(recs, a.start_date, a.end_date)
         out: List[tuple[date, date]] = []
         for lo, hi, rec in segs:
-            if group in rec.groups:
+            if not participants.isdisjoint(rec.groups):
                 continue
             if out and out[-1][1] + _timedelta(days=1) == lo:
                 out[-1] = (out[-1][0], hi)
@@ -496,7 +497,7 @@ def _other_subgroup_marks(
                 out.append((lo, hi))
         if out:
             spans[a.id] = out
-            if all(group not in rec.groups for _, _, rec in segs):
+            if all(participants.isdisjoint(rec.groups) for _, _, rec in segs):
                 whole.add(a.id)
     return whole, spans
 
@@ -699,6 +700,8 @@ class AssignmentOut(BaseModel):
     # в выдаче диаграммы без неё — группа главного исполнителя из сценария на
     # опорный день (правило планировщика). Фронт режет график на секции групп.
     subgroup_id: Optional[str] = None
+    subgroup_ids: Optional[List[str]] = None
+    subgroup_hours: Dict[str, Dict[str, float]] = {}
     # Исполнитель работает на группу, где у него нет доли, во все дни назначения
     # (задача старой группы после перевода или сосед, взятый на подмогу).
     # Заполняется только в выдаче диаграммы; в ответе правки и разборе — всегда false.

@@ -19,6 +19,7 @@ import { useEmployees } from './useCapacity';
 import { useGlobalTeamFilter } from './useGlobalTeamFilter';
 import { usePersistedSearchParam } from './usePersistedSearchParam';
 import { buildSectionByItem, sortBySection } from '../utils/rpSections';
+import { teamGroupFilter } from '../utils/projectGroups';
 import { sortAssignmentsByScenarioAssignee } from '../utils/sortAssignments';
 import { filterByPeople } from '../utils/rpPeople';
 import { decideAutoPlan, groupScenarioOptions, isOutsideHeader, resolvePageTeam } from '../utils/rpTeams';
@@ -34,7 +35,7 @@ type NewPlan = { scenario_id: string; team: string; quarter: string; year: numbe
 export function useResourcePlanningPage() {
   const { message } = App.useApp();
   const [searchParams] = useSearchParams();
-  const { selectedTeams } = useGlobalTeamFilter();
+  const { selectedTeams, selectedSubgroups } = useGlobalTeamFilter();
   const headerTeams = selectedTeams.join(',') || undefined;
 
   const navigate = useNavigate();
@@ -107,10 +108,13 @@ export function useResourcePlanningPage() {
   const { data: allEmployees = [] } = useEmployees({ isActive: true, withTeams: true });
   const employees = team ? allEmployees.filter(e => e.team === team) : allEmployees;
 
-  // Группы внутри команды. План остаётся общекомандным — группы дают только
-  // секции строк; занятость человека по-прежнему считается сквозь все группы.
+  // Отбираем строки диаграммы. Занятость и пересчёт остаются общими для команды.
   const { data: teamRegistry = [] } = useTeamRegistry();
   const registryRow = teamRegistry.find(t => t.name === team);
+  const groupFilter = useMemo(
+    () => registryRow?.has_subgroups ? teamGroupFilter(selectedSubgroups, registryRow.subgroups) : null,
+    [registryRow, selectedSubgroups],
+  );
   const subgroupOrder = useMemo(
     () => (registryRow?.has_subgroups ? registryRow.subgroups.map(g => g.name) : []),
     [registryRow],
@@ -249,8 +253,11 @@ export function useResourcePlanningPage() {
 
   // Фильтр по людям: только их фазы и их брони в других командах.
   const shownAssignments = useMemo(
-    () => filterByPeople(displayedAssignments, peopleFilter),
-    [displayedAssignments, peopleFilter],
+    () => filterByPeople(groupFilter ? displayedAssignments.filter(groupFilter.matches) : displayedAssignments, peopleFilter),
+    [displayedAssignments, peopleFilter, groupFilter],
+  );
+  const groupNotice = groupFilter && (
+    `Группы · ${groupFilter.label}. ${shownAssignments.length ? 'Полосы показывают полную длительность фаз.' : 'Нет работ по фильтру.'} Загрузка, конфликты и распределение остаются общими для команды.`
   );
   const shownBookings = useMemo(
     () => filterByPeople(gantt?.external_bookings ?? [], peopleFilter),
@@ -388,7 +395,7 @@ export function useResourcePlanningPage() {
     prefs, patchPrefs, layout, layoutSwitchKey, changeLayout,
     plans, plansLoading, approvedScenarios, gantt, ganttLoading,
     team, blocks, employees, candidateEmployees, blockMembers,
-    subgroupOrder, subgroupByEmployee,
+    subgroupOrder, subgroupByEmployee, subgroupNameById, groupFilter, groupNotice,
     compute, createPlan, createFailure, createPlanFor, handleCompute, handlePickScenario,
     sortedAssignments, sectionByItem, shownAssignments, shownBookings, conflictAssignmentIds,
     handleToggleCollapse, toggleCollapseAll, createDependency, deleteDependency,

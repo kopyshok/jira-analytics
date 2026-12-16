@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildSectionByItem, sortBySection } from './rpSections';
+import { teamGroupFilter } from './projectGroups';
 import type { AssignmentOut } from '../api/resourcePlanning';
 
 const a = (over: Partial<AssignmentOut>): AssignmentOut =>
@@ -30,6 +31,19 @@ const a = (over: Partial<AssignmentOut>): AssignmentOut =>
 const names = new Map([['g1', 'Группа 1'], ['g2', 'Группа 2']]);
 
 describe('buildSectionByItem', () => {
+  it('в срезе группы остаются только её фазы и общий проект, длительности прежние', () => {
+    const all = [a({ subgroup_id: 'g1' }), a({ subgroup_ids: ['g1', 'g2'] }), a({ subgroup_id: 'g2' }), a({})];
+    const groups = [...names].map(([id, name]) => ({ id, name }));
+    const selected = teamGroupFilter(['g1'], groups)!;
+    expect(all.filter(selected.matches)).toEqual(all.slice(0, 2));
+    expect(all.filter(teamGroupFilter(['__none__'], groups)!.matches)).toEqual([all[3]]);
+  });
+  it('все фазы общего проекта входят в одну секцию', () => {
+    const shared = { backlog_item_id: 'p', subgroup_ids: ['g1', 'g2'] };
+    expect(buildSectionByItem([a(shared), a({ ...shared, phase: 'qa' })], names))
+      .toEqual({ p: 'Общие проекты' });
+  });
+
   it('берёт группу по subgroup_id назначения (сервер уже разложил фолбэк на исполнителя), иначе пусто', () => {
     const map = buildSectionByItem(
       [

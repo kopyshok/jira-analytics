@@ -36,7 +36,7 @@ export const getScenarioAllocations = (id: string) =>
 export const patchAllocation = (
   scenarioId: string,
   allocId: string,
-  data: { included?: boolean; planned_hours?: number; lift?: boolean },
+  data: { included?: boolean; planned_hours?: number; lift?: boolean; tab_id?: string },
 ) => api.patch<AllocationResponse>(
   `/planning/scenarios/${scenarioId}/allocations/${allocId}`, data,
 );

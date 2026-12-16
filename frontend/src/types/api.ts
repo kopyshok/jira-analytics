@@ -191,6 +191,7 @@ export interface JiraEpicItem {
 // === Issue Tree ===
 
 export interface IssueTreeNode {
+  team?: string | null;
   id: string;
   key: string;
   summary: string;
@@ -215,6 +216,7 @@ export interface IssueTreeNode {
 }
 
 export interface IssueTreeRootNode {
+  team?: string | null;
   recommended_category?: string | null;
   stage_info?: {kind:string|null;team:string;manual:boolean;auto:string|null;linked:string|null}|null;
   id: string;
@@ -564,6 +566,7 @@ interface StagePeople {
 }
 
 export interface BacklogChild extends StagePeople {
+  stage_kind?: 'discovery' | 'delivery' | null;
   priority?: number | null;
   team?: string | null;
   id: string;            // backlog_item.id (нужен для PATCH /included)
@@ -592,8 +595,15 @@ export interface BacklogChild extends StagePeople {
   multi_team_progress?: MultiTeamProgress | null;
 }
 
-export interface BacklogItemResponse {
+export interface ProjectGroupFields {
+  subgroup_ids?: string[] | null;
+  subgroup_hours?: Record<string, Record<string, number>> | null;
+}
+
+export interface BacklogItemResponse extends ProjectGroupFields {
   project_included?: boolean | null;
+  current_people?: StagePeople | null;
+  referenceStage?: { kind: BacklogChild['stage_kind'] };
   people_source_key?: string | null;
   project_priorities?: Record<string, number | null> | null;
   id: string;
@@ -626,7 +636,7 @@ export interface BacklogItemResponse {
   participating_teams?: string[];
   is_multi_team?: boolean;
   planning_mode_locked?: boolean;
-  parent_context?: StagePeople & {
+  parent_context?: StagePeople & ProjectGroupFields & {
     project_included?: boolean | null;
     subgroup_id?: string | null;
     project_priorities?: Record<string, number | null> | null;
@@ -800,7 +810,7 @@ export interface SubgroupFlowItem {
   in_hours: number;
 }
 
-export interface AllocationResponse {
+export interface AllocationResponse extends ProjectGroupFields {
   people_source_key?: string | null;
   project_priority?: boolean;
   id: string;

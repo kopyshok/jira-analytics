@@ -48,6 +48,19 @@ def save(client, ids, goal=GOAL, **extra):
     return client.put(URL + "/row", json={**body, **extra})
 
 
+@pytest.mark.parametrize("ids", [["E"], ["E", "F"]])
+def test_delivery_sufficient_without_comment(plan, ids):
+    client, db = plan
+    assert save(client, ids, goal="  ").is_success
+    row = client.get(URL).json()["row"]
+    assert row["mode"] == "deliver" and row["goal"] == "" and row["ids"] == ids
+    assert save(client, [], goal="", version=row["version"]).status_code == 422
+    assert client.post(BASE + "/approve").is_success
+    frozen = db.query(ScenarioAllocationSnapshot).one().quarter_result
+    assert frozen["mode"] == "deliver" and frozen["ids"] == ids and frozen["goal"] == ""
+    assert client.get(URL).json()["row"]["total"] == len(ids)
+
+
 def test_late_link_and_partial_result(plan):
     client, db = plan
     db.get(Issue, "E").manual_stage = None
@@ -85,7 +98,8 @@ def test_team_approval_and_version_guards(plan):
     client, db = plan
     for ids in [["D"], ["X"], ["P"], ["missing"], ["E", "E"]]:
         assert save(client, ids).status_code in (409, 422)
-    assert save(client, ["E"], " ").status_code == 422
+    assert save(client, [], " ").status_code == 422
+    assert save(client, ["D"], "").status_code == 409
     assert save(client, ["E"], team="B").status_code == 409
     assert save(client, ["E"]).is_success
     assert save(client, ["F"]).status_code == 409

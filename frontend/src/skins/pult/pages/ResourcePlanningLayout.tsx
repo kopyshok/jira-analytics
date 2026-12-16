@@ -91,7 +91,7 @@ export default function PultResourcePlanningLayout({ rp }: { rp: ResourcePlannin
     peopleFilter, setPeopleFilter, peopleOptions, togglePerson, highlightedEmployeeId,
     appearanceSettings, prefs, layout, layoutSwitchKey, changeLayout,
     plansLoading, gantt, ganttLoading, blocks, employees, candidateEmployees,
-    subgroupOrder, subgroupByEmployee, compute, createPlan, createFailure, createPlanFor,
+    subgroupOrder, subgroupByEmployee, subgroupNameById, compute, createPlan, createFailure, createPlanFor,
     handleCompute, handlePickScenario, approvedScenarios,
     sortedAssignments, sectionByItem, shownAssignments, shownBookings, conflictAssignmentIds,
     handleToggleCollapse, createDependency, deleteDependency,
@@ -298,6 +298,8 @@ export default function PultResourcePlanningLayout({ rp }: { rp: ResourcePlannin
           highlightedEmployeeId={highlightedEmployeeId}
           selectedEmployeeIds={peopleFilter}
           sectionByItem={sectionByItem}
+          subgroupNameById={subgroupNameById}
+          selectedGroupIds={rp.groupFilter?.ids}
           subgroupByEmployee={subgroupOrder.length > 0 ? subgroupByEmployee : undefined}
           collapsedSections={collapsedSections}
           onToggleSection={toggleSection}
@@ -340,6 +342,7 @@ export default function PultResourcePlanningLayout({ rp }: { rp: ResourcePlannin
         />
       )}
 
+      {gantt && rp.groupNotice && <Alert showIcon type="info" title={rp.groupNotice} />}
       {gantt && viewMode !== 'plane' && (
         <PultConflicts
           conflicts={gantt.conflicts}

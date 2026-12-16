@@ -49,7 +49,11 @@ beforeEach(() => {
       { id: 'one', name: 'План', team: 'А', year: 2027, quarter: 'Q1', status: 'approved' },
     ];
     if (path === '/backlog/project-quarters/P-2') return { key: 'P-2', periods: [], drafts: [], stages: [] };
-    if (path === '/backlog' && params?.view === 'quarterly') return [approved];
+    if (path === '/backlog' && params?.view === 'quarterly') return [approved, {
+      ...excluded, id: 'whole', estimate_hours: 100, approved_scenarios: approved.approved_scenarios,
+      current_people: { ...people, people_source_key: 'S-2' },
+      children: [{ ...project.children[0], key: 'S-2', id: 'context', stage_kind: 'delivery' }],
+    }];
     if (path === '/planning/scenarios/one/results') return {
       allocation: {
         key: 'P-2', title: 'Альфа', team: 'А', mode: 'deliver', goal: 'Внедрить', ids: [],
@@ -236,8 +240,25 @@ it('на этапе можно исправить исходные часы, н�
   expect(dialog.textContent).toContain('В сценарий входит весь проект');
 });
 
+it('показывает текущих участников и этапы утверждённого проекта без второй оценки', async () => {
+  fireEvent.click(await screen.findByText(/Утверждённые \(2\)/));
+  const stage = (await screen.findByText('S-2')).closest('tr')!;
+  const row = document.querySelector('tr[data-row-key="whole"]')!;
+  expect(row.textContent).toContain('По этапу S-2');
+  expect(row.textContent).toContain('100 ч');
+  for (const person of Object.values(people)) {
+    expect(row.textContent).toContain(person);
+    expect(stage.textContent).toContain(person);
+  }
+  expect(stage.textContent).toContain('Delivery');
+  expect(stage.textContent).not.toContain('0 ч');
+  expect(stage.querySelector('input, [data-tour="backlog-gear"]')).toBeNull();
+  fireEvent.click(row.querySelector('[aria-label="Свернуть P-1"]')!);
+  expect(row.querySelector('[aria-label="Развернуть P-1"]')).toBeTruthy();
+});
+
 it('показывает ответственных на утверждённом Delivery, разрешает править только исходные данные этапа', async () => {
-  fireEvent.click(await screen.findByText(/Утверждённые \(1\)/));
+  fireEvent.click(await screen.findByText(/Утверждённые \(2\)/));
   await screen.findByText('D-1');
   const row = document.querySelector('tr[data-row-key="delivery"]')!;
   expect(parseInt(row.closest('table')!.style.width)).toBeLessThanOrEqual(1600);

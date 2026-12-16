@@ -20,7 +20,7 @@ class ResultInput(BaseModel):
     approved: bool
     version: str | None
     mode: Literal["work", "deliver"]
-    goal: str = Field(max_length=500)
+    goal: str = Field(default="", max_length=500)
     ids: list[str]
 
 
@@ -101,7 +101,7 @@ def scenario_results(db: Session, plan: PlanningScenario) -> dict:
 
 
 def _record(team: str, goal: str, ids: list[str]) -> dict:
-    return dict(team=team, goal=goal, mode="deliver" if goal else "work", ids=ids, version=generate_uuid())
+    return dict(team=team, goal=goal, mode="deliver" if goal or ids else "work", ids=ids, version=generate_uuid())
 
 
 def save_result(db: Session, plan: PlanningScenario, alloc_id: str, data: ResultInput) -> None:
@@ -123,8 +123,8 @@ def save_result(db: Session, plan: PlanningScenario, alloc_id: str, data: Result
     ids = set(data.ids)
     if len(ids) != len(data.ids) or (data.mode == "work" and (goal or ids)):
         raise HTTPException(422, "Проверьте состав Delivery и вид результата")
-    if data.mode == "deliver" and not goal:
-        raise HTTPException(422, "Опишите, что будет готово к концу квартала")
+    if data.mode == "deliver" and not ids and not goal:
+        raise HTTPException(422, "Выберите Delivery или опишите результат квартала")
     if approved and (old.get("mode") != "deliver" or old.get("goal") != goal or not set(old["ids"]) < ids):
         raise HTTPException(409, "После утверждения можно только добавить Delivery к принятому результату")
     options = _deliveries(db, {issue.id}, {plan.team}, *quarter_bounds(*period))[issue.id, plan.team]
