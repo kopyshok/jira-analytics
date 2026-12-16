@@ -50,6 +50,16 @@ it('бэклог открывает выбранный сценарий, пер�
   expect(pick).toHaveBeenCalledWith('saved');
 });
 
+it('в бэклоге кнопка «Оценки» не меняет название после заполнения часов', async () => {
+  const { result } = open();
+  await waitFor(() => expect(result.current.estimates?.P?.dev).toBe(40));
+  const project = { title: 'Проект', project_priorities: { A: 1 } };
+  render(<>{result.current.button({ ...project, jira_key: 'P' })}{result.current.button({ ...project, jira_key: 'Q' })}</>);
+  for (const key of ['P', 'Q']) {
+    expect(screen.getByRole('button', { name: 'Оценки ' + key }).textContent).toBe('Оценки');
+  }
+});
+
 it('переход из пустого черновика в бэклоге сохраняет выбор для сценариев', async () => {
   localStorage.setItem('planning_scenario_id', 'empty');
   const { result } = open();

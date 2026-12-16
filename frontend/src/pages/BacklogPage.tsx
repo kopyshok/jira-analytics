@@ -399,7 +399,10 @@ export default function BacklogPage() {
           );
         })() : isProject(r) && <span className="backlog-arrow-gap" />}
         <Space orientation="vertical" size={3}>
-          <Typography.Text className="backlog-title" title={v}>{v}</Typography.Text>
+          <Typography.Text className="backlog-title" title={v}>
+            {isProject(r) && <span className="backlog-project-label">Проект</span>}
+            {v}
+          </Typography.Text>
           {r.parent_context && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               в составе {r.parent_context.key}
@@ -410,7 +413,6 @@ export default function BacklogPage() {
             </Typography.Text>
           )}
           <Space size={7} wrap className="backlog-meta">
-            {isProject(r) && <span className="backlog-project-label">Проект</span>}
             {r.jira_key && (
               jiraBaseUrl
                 ? (

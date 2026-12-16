@@ -169,7 +169,7 @@ export default function BacklogPlanningParamsModal({ item, isProject, isStage, r
             </Typography.Title>
             {(isProject || isStage) && (
               <Typography.Paragraph type="secondary">
-                Здесь показаны исходные часы. Для оценки работы своей команды на квартал откройте «Оценить» у проекта в сценарии.
+                Здесь показаны исходные часы. Для оценки работы своей команды на квартал нажмите «Оценки» под названием проекта в бэклоге.
               </Typography.Paragraph>
             )}
             {!readOnly && <PlanConflictBanner issueId={issueId} />}

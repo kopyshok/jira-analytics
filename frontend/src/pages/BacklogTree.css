@@ -32,7 +32,9 @@ html[data-theme] .ant-table-tbody > tr.backlog-expandable:hover > td.ant-table-c
 }
 .backlog-project-label {
   display: inline-block;
-  margin-right: 1px;
+  vertical-align: 1px;
+  margin-right: 8px;
+  line-height: 18px;
   color: var(--project-ink);
   text-transform: uppercase;
   letter-spacing: .08em;

@@ -45,6 +45,10 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.mocked(api.get).mockImplementation(async (path, params) => {
     if (path === '/employees') return [{ id: '1', display_name: 'Ирина', is_active: true }];
+    if (path === '/planning/scenarios') return [
+      { id: 'one', name: 'План', team: 'А', year: 2027, quarter: 'Q1', status: 'approved' },
+    ];
+    if (path === '/backlog/project-quarters/P-2') return { key: 'P-2', periods: [], drafts: [], stages: [] };
     if (path === '/backlog' && params?.view === 'quarterly') return [approved];
     if (path === '/planning/scenarios/one/results') return {
       allocation: {
@@ -69,6 +73,17 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('в утверждённом сценарии «Оценки» открывают историю проекта без редактирования', async () => {
+  const button = await screen.findByRole('button', { name: 'Оценки P-2' });
+  expect(button.textContent).toBe('Оценки');
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(button);
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('Часы по кварталам · P-2');
+  expect(dialog.querySelector('input')).toBeNull();
+  expect(screen.queryByText('Сохранить оценку')).toBeNull();
 });
 
 it('из бэклога привязывает Delivery к утверждённой сдаче своей команды без смены оценки', async () => {

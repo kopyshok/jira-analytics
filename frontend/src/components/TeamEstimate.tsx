@@ -70,16 +70,17 @@ export function useTeamEstimate(team: string, enabled: boolean, opoOff: boolean,
   }
   function button(row: Pick<Row, 'jira_key' | 'title' | 'project_priorities'>) {
     if (!row.jira_key || !row.project_priorities || !(team in row.project_priorities)
-      || !enabled || !team || (!fixed && !query.isSuccess)) return null;
+      || !enabled || !team) return null;
     const key = row.jira_key;
     const saved = estimates?.[key];
-    return <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} aria-label={'Оценка команды ' + key}
-      disabled={!query.isSuccess} icon={fixed ? <CalculatorOutlined /> : undefined}
-      title={fixed ? saved?.epic ? 'Оценка из ' + saved.epic : 'Оценка команды на квартал' : undefined}
+    return <Button size="small" type={fixed ? 'link' : 'default'} style={fixed ? { padding: 0, height: 'auto' } : undefined}
+      aria-label={(fixed ? 'Оценка команды ' : 'Оценки ') + key}
+      disabled={!query.isSuccess} icon={<CalculatorOutlined />}
+      title={approved ? 'Часы по кварталам · Только просмотр' : saved?.epic ? 'Оценка из ' + saved.epic : 'Оценка команды на квартал'}
       onClick={e => {
         e.stopPropagation();
         setEditor({ key, title: row.title, scope: scopeKey, data: saved ? { ...saved } : {} });
-      }}>{approved ? 'По кварталам' : fixed ? 'Оценка' : saved?.epic ? 'Из ' + saved.epic : saved ? 'Оценка команды' : 'Оценить'}</Button>;
+      }}>{fixed ? approved ? 'По кварталам' : 'Оценка' : 'Оценки'}</Button>;
   }
   async function save() {
     if (!current || !data || !hasInput || approved) return;
