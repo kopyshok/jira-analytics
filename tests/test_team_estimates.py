@@ -106,7 +106,7 @@ def test_named_drafts_keep_independent_manual_estimates_including_zero(planning)
 
 
 def _included_project(db, *, zeros=False):
-    """Проект уже отмечен. Как у RFA-5007, часы есть только на этапе команды."""
+    """Проект уже отмечен. Как у RFA-1, часы есть только на этапе команды."""
     project = db.get(BacklogItem, "P")
     row = ScenarioAllocation(scenario_id="one", backlog_item_id="P", included_flag=True, planned_hours=0)
     for role in HOURS:
