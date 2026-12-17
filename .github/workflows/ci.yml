@@ -133,7 +133,7 @@ jobs:
       - run: npm run lint
         working-directory: frontend
       - run: npx vitest run --dir src
-        if: inputs.release_sha
+        if: inputs.release_sha || github.event_name == 'workflow_dispatch'
         working-directory: frontend
       # Проверка дизайн-антипаттернов отключена 2026-07-28: её находки —
       # осознанные решения по внешнему виду (градиентный текст Aurora,
