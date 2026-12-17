@@ -190,19 +190,19 @@ function ImportDialog({ employees, selectedTeams, absences, reasons, close }: Pr
           title={sheet.name + ' · Готово ' + ready + ' из ' + rows.length + ' · Пропущено ' + skipped + ' · Требует проверки ' + (rows.length - ready - skipped)}
           description="Будут добавлены только готовые записи со всех страниц. Исправьте строки или снимите галочки. Шаблон сохранится для вас в этой команде." />
         <Table<Draft & { n: number }> size="small" rowKey="n" dataSource={rows.map((r, n) => ({ ...r, n }))}
-          pagination={{ pageSize: 10, showSizeChanger: false }} scroll={{ x: 900 }}
+          pagination={{ pageSize: 10, showSizeChanger: false }} scroll={{ x: 980 }}
           columns={[
-            { title: 'Строка', render: (_, r) => <Checkbox checked={!r.skip} disabled={busy} onChange={e => revise(r.n, { skip: !e.target.checked })}>{r.line}</Checkbox> },
+            { title: 'Строка', width: 90, render: (_, r) => <Checkbox checked={!r.skip} disabled={busy} onChange={e => revise(r.n, { skip: !e.target.checked })}>{r.line}</Checkbox> },
             { title: 'В файле', dataIndex: 'name', width: 155, ellipsis: true },
-            { title: 'Сотрудник', render: (_, r) => <Select style={{ width: 215 }} disabled={busy || r.skip} value={r.employee_id}
+            { title: 'Сотрудник', render: (_, r) => <Select style={{ width: '100%' }} disabled={busy || r.skip} value={r.employee_id}
               showSearch={{ optionFilterProp: 'label' }} placeholder="Выберите" onChange={employee_id => revise(r.n, { employee_id })}
               options={members.map(m => ({ value: m.id, label: m.display_name + ' · ' + (m.email || m.jira_account_id) }))} /> },
             ...(['start_date', 'end_date'] as const).map(key => ({
-              title: key === 'start_date' ? 'Начало' : 'Конец', render: (_: unknown, r: Draft & { n: number }) =>
+              title: key === 'start_date' ? 'Начало' : 'Конец', width: 156, render: (_: unknown, r: Draft & { n: number }) =>
                 <Input style={{ width: 136 }} disabled={busy || r.skip} type={iso(r[key]) ? 'date' : 'text'} value={r[key]}
                   placeholder="ДД.ММ.ГГГГ" onChange={e => revise(r.n, { [key]: iso(e.target.value) || e.target.value })} />,
             })),
-            { title: 'Проверка', render: (_, r) => <Typography.Text type={r.skip ? 'secondary' : problems[r.n] ? 'danger' : 'success'}>{problems[r.n] || 'Готово'}</Typography.Text> },
+            { title: 'Проверка', width: 190, render: (_, r) => <Typography.Text type={r.skip ? 'secondary' : problems[r.n] ? 'danger' : 'success'}>{problems[r.n] || 'Готово'}</Typography.Text> },
           ]} />
       </>}
     </Space>
