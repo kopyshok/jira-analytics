@@ -12,10 +12,15 @@ test('global team filter persists across reload', async ({ page }) => {
   const pill = page.locator('button:has(.anticon-team)').first();
   await pill.click();
   await page.getByTestId('team-filter-option').filter({ hasText: 'E2E Squad' }).click();
+  // Кнопка меняется до ответа сервера: перезагружать страницу можно только после него.
+  const saved = page.waitForResponse(r => r.request().method() !== 'GET' && r.url().includes('/teams'));
   await page.getByRole('button', { name: 'Применить' }).click();
   await expect(pill).toContainText('E2E Squad');
+  await saved;
 
+  const me = page.waitForResponse(r => r.url().endsWith('/auth/me'));
   await page.reload();
+  await me;
   await expect(pill).toContainText('E2E Squad');
 
   // Остальные проверки рассчитывают на «все команды».

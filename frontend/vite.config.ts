@@ -21,6 +21,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // На загруженной машине GitHub страницы целиком рисуются дольше стандартных 5 с.
+    testTimeout: 20_000,
     // Остальной CSS в тестах подменяется пустой строкой; этот файл тест
     // читает как текст, чтобы проверить правила тем оформления.
     css: { include: [/aurora\/styles\/antdGlass\.css/] },
