@@ -83,7 +83,8 @@ export default function LoginPage() {
           <Form.Item name="email" label="Email" rules={[{ required: true, message: 'Введите email' }]}>
             <Input type="email" size="large" />
           </Form.Item>
-          <Form.Item name="password" label="Пароль" rules={[{ required: true, message: 'Введите пароль' }]}>
+          {/* Локальный запуск: у администраторов пустой пароль. В рабочей сборке поле обязательно. */}
+          <Form.Item name="password" label="Пароль" initialValue="" rules={[{ required: !import.meta.env.DEV, message: 'Введите пароль' }]}>
             <Input.Password size="large" />
           </Form.Item>
         </>
