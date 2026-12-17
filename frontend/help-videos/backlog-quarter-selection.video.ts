@@ -1,6 +1,6 @@
-// Ролик «Как отобрать задачи к кварталу»: вкладки «Активные» / «Бэклог» / «Архив»,
-// группировка по кварталам, метки «Только спорные» и «В плане», приоритет →
-// выключили «В план» — кандидат пропал из черновика сценария → архивирование
+// Ролик «Как отобрать задачи к кварталу»: вкладки «Утверждённые» / «Бэклог» / «Архив»,
+// метки «Только спорные» и «В плане», приоритет → выключили «В план» — кандидат
+// пропал из черновика сценария → архивирование, группировка архива по кварталам
 // и возврат из архива.
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { Director } from './director.ts';
@@ -85,6 +85,12 @@ test('backlog-quarter-selection', async ({ page }) => {
   const d = new Director(page);
   await d.install();
 
+  // Съёмочный стенд не ходит в Jira: ответ на обновление подменяем.
+  await page.route('**/api/v1/backlog/refresh-from-jira/stream', (route) => route.fulfill({
+    contentType: 'text/event-stream',
+    body: `data: ${JSON.stringify({ type: 'done', created: 0, updated: 12, archived: 0, restored: 0, jira_refreshed: 12 })}\n\n`,
+  }));
+
   await d.open('/backlog', 'Как отобрать задачи к кварталу');
   const pane = page.locator('[data-tour="backlog-tabs"] .ant-tabs-tabpane-active');
   await expect(pane.locator('tbody tr.ant-table-row').first()).toBeVisible();
@@ -94,25 +100,17 @@ test('backlog-quarter-selection', async ({ page }) => {
 
   await d.click(
     page.getByRole('button', { name: /Обновить с Jira/ }),
-    'Данные из Jira подтягиваются кнопкой «Обновить с Jira»',
+    'Свежие данные подтягивает кнопка «Обновить с Jira»',
   );
-  const refreshNotice = page.locator('.ant-notification-notice', { hasText: 'Jira не подключена' });
+  const refreshNotice = page.locator('.ant-notification-notice', { hasText: 'Данные обновлены из Jira' });
   await expect(refreshNotice).toBeVisible({ timeout: 30_000 });
-  await d.caption('Если подключения нет, обновятся только данные сервиса');
-  await d.show(refreshNotice);
-  await d.pause(600);
   await d.waitVoice();
   await page.mouse.move(700, 120);
 
   const tabs = page.locator('[data-tour="backlog-tabs"] .ant-tabs-nav');
-  await d.caption('Три вкладки: задачи квартала, бэклог кандидатов и архив');
+  await d.caption('Три вкладки: утверждённые проекты квартала, бэклог кандидатов и архив');
   await d.show(tabs);
   await d.pause(1400);
-
-  const groupBtn = page.getByRole('button', { name: /Группировать по кварталам|Сгруппировано по кварталам/ });
-  await d.click(groupBtn, 'Активные задачи можно сгруппировать по кварталам');
-  await d.pause(1200);
-  await d.click(groupBtn);
 
   await d.click(
     page.locator('[data-tour="backlog-tabs"] .ant-tabs-tab', { hasText: 'Бэклог' }),
@@ -121,26 +119,35 @@ test('backlog-quarter-selection', async ({ page }) => {
 
   const row = pane.locator(`tr[data-row-key="${c.itemId}"]`);
   await expect(row).toBeVisible({ timeout: 15_000 });
-  await row.scrollIntoViewIfNeeded();
+  await d.pause(1500); // шапка вкладки дорисовывается и сдвигает таблицу
 
   const disputedTag = page.locator('.ant-tag', { hasText: 'Только спорные' });
   if (await disputedTag.count()) {
-    await d.click(disputedTag, 'Метка «Только спорные» оставляет задачи с расхождением оценок в Jira');
+    await d.click(disputedTag, 'Метка «Только спорные» оставляет проекты с расхождением оценок в Jira');
     await d.pause(1400);
     await d.click(disputedTag);
   }
 
-  const prioInput = row.locator('td').first().locator('input');
-  await d.click(prioInput, 'Расставьте приоритет — чем меньше число, тем выше идея');
+  const search = page.getByPlaceholder('Ключ или название', { exact: true });
+  await d.type(search, c.itemTitle, 'Нужную задачу проще найти по названию');
+  await expect(row).toBeVisible();
+  await d.waitVoice();
+
+  const prioInput = row.getByLabel(`Приоритет ${c.itemTitle}`);
+  await d.click(prioInput, 'Расставьте приоритет: 1 — самый высокий');
   await prioInput.press('Control+A');
   await prioInput.pressSequentially('2', { delay: 90 });
-  await prioInput.press('Tab');
-  await d.pause(600);
+  await prioInput.press('Tab'); // Enter в этом поле значение сбрасывает
+  await d.pause(1200);
+  await expect(prioInput).toHaveValue('2');
 
   const inPlanSwitch = row.getByRole('switch');
   await d.click(inPlanSwitch, 'Заведомо непроходную идею выключите из плана');
   await expect(inPlanSwitch).not.toBeChecked();
   await page.mouse.move(1100, 160);
+
+  await d.waitVoice();
+  await search.fill('');
 
   const inPlanTag = page.getByRole('checkbox', { name: /В плане ·/ });
   await expect(inPlanTag).toBeVisible({ timeout: 15_000 });
@@ -159,32 +166,45 @@ test('backlog-quarter-selection', async ({ page }) => {
   const candidateRow = page.locator('[data-flip-wrapper]', { hasText: c.itemTitle });
   await expect(page.locator('[data-flip-wrapper]').first()).toBeVisible({ timeout: 15_000 });
   await expect(candidateRow).toHaveCount(0);
-  await d.caption('Выключенной задачи в черновике сценария больше нет');
-  await d.show(page.locator('[data-tour="planning-capacity-panel"]'));
+  await d.caption('Выключенной идеи в черновике сценария больше нет');
+  await d.show(page.locator('.ant-card', { hasText: 'Элементы бэклога' }).first());
   await d.pause(2000);
 
   await d.click(page.locator('.side-item', { hasText: 'Целевые задачи' }), 'Вернитесь в «Целевые задачи»');
   await d.click(page.locator('[data-tour="backlog-tabs"] .ant-tabs-tab', { hasText: 'Бэклог' }));
   const row2 = pane.locator(`tr[data-row-key="${c.itemId}"]`);
   await expect(row2).toBeVisible({ timeout: 15_000 });
+  await d.pause(1500);
+  await search.fill(c.itemTitle);
 
-  await d.click(row2.locator('[data-tour="backlog-archive"]'), 'Инициативу можно отправить в архив');
+  await d.click(row2.locator('[data-tour="backlog-archive"]'), 'Отложенную идею отправьте в архив');
   const archivePopconfirm = page.locator('.ant-popconfirm:visible');
   await expect(archivePopconfirm).toBeVisible();
+  await page.mouse.move(700, 120); // иначе подсказка кнопки закрывает подтверждение
+  await d.pause(500);
   await d.click(archivePopconfirm.getByRole('button', { name: 'OK' }), 'Подтвердите');
   await expect(row2).toHaveCount(0);
+  await search.fill('');
 
   await d.click(
     page.locator('[data-tour="backlog-tabs"] .ant-tabs-tab', { hasText: 'Архив' }),
-    'Задача переехала в «Архив»',
+    'Идея переехала в «Архив»',
   );
   const archivedRow = pane.locator(`tr[data-row-key="${c.itemId}"]`);
   await expect(archivedRow).toBeVisible({ timeout: 15_000 });
-  await archivedRow.scrollIntoViewIfNeeded();
+  const groupBtn = page.getByRole('button', { name: /Группировать по кварталам|Сгруппировано по кварталам/ });
+  await d.click(groupBtn, 'Большой архив удобно сгруппировать по кварталам');
+  await d.pause(1400);
+  await d.waitVoice();
+  await d.click(groupBtn);
+  await archivedRow.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await d.pause(600);
 
   await d.click(archivedRow.locator('[data-tour="backlog-restore"]'), 'И вернуть обратно в бэклог');
   const restorePopconfirm = page.locator('.ant-popconfirm:visible');
   await expect(restorePopconfirm).toBeVisible();
+  await page.mouse.move(700, 120);
+  await d.pause(500);
   await d.click(restorePopconfirm.getByRole('button', { name: 'OK' }), 'Подтвердите');
   await expect(archivedRow).toHaveCount(0);
 
@@ -194,7 +214,7 @@ test('backlog-quarter-selection', async ({ page }) => {
   );
   const backRow = pane.locator(`tr[data-row-key="${c.itemId}"]`);
   await expect(backRow).toBeVisible({ timeout: 15_000 });
-  await backRow.scrollIntoViewIfNeeded();
+  await d.pause(1500);
   await d.show(backRow);
   await d.pause(1600);
 

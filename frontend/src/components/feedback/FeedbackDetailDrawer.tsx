@@ -1,5 +1,6 @@
 import { Drawer, Descriptions, Typography, Tag, Empty, Space, Button } from 'antd';
 import { BASE_URL } from '../../api/client';
+import { formatDate } from '../../utils/format';
 import type { FeedbackItem } from '../../api/feedback';
 
 interface Props {
@@ -45,7 +46,7 @@ export default function FeedbackDetailDrawer({ item, onClose }: Props) {
             {item.author.display_name} ({item.author.email})
           </Descriptions.Item>
           <Descriptions.Item label="Создан">
-            {new Date(item.created_at).toLocaleString('ru-RU')}
+            {formatDate(item.created_at)}
           </Descriptions.Item>
           {item.page_url && (
             <Descriptions.Item label="URL">{item.page_url}</Descriptions.Item>

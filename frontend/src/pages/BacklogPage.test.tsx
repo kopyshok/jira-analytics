@@ -183,6 +183,15 @@ it('приоритет вводится на проекте своей кома�
     { team: 'А', year: 2027, quarter: 1, priority: 2, previous: 8 }));
 });
 
+it('приоритет сохраняется по Enter', async () => {
+  const input = await screen.findByLabelText('Приоритет P-2');
+  input.focus();
+  fireEvent.change(input, { target: { value: '3' } });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, which: 13 });
+  await waitFor(() => expect(api.patch).toHaveBeenCalledExactlyOnceWith('/backlog/projects/P-2/priority',
+    { team: 'А', year: 2027, quarter: 1, priority: 3, previous: 8 }));
+});
+
 it('не отправляет приоритет за пределами шкалы', async () => {
   const input = await screen.findByLabelText('Приоритет P-2');
   fireEvent.change(input, { target: { value: '11' } });

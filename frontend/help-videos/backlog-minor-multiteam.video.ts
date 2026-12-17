@@ -1,4 +1,4 @@
-// Ролик «Как увидеть минорные изменения и кто взял общую задачу»: Целевые задачи →
+// Ролик «Как увидеть минорные изменения и кто взял общий проект»: Целевые задачи →
 // переключатель «Минорные изменения» → карточки по командам (открыто, с оценкой,
 // без оценки, запас на квартал, список задач) → у мультикомандной RFA метка
 // «мультикоманда» и плашка «в работе у K из N» с подсказкой по командам.
@@ -85,7 +85,7 @@ test('backlog-minor-multiteam', async ({ page }) => {
   const d = new Director(page);
   await d.install();
 
-  await d.open('/backlog?view=active', 'Как увидеть минорные изменения и кто взял общую задачу');
+  await d.open('/backlog?view=active', 'Как увидеть минорные изменения и кто взял общий проект');
   const pane = page.locator('[data-tour="backlog-tabs"] .ant-tabs-tabpane-active');
   await expect(pane.locator('tbody tr.ant-table-row').first()).toBeVisible();
   await d.pause(800);
@@ -134,12 +134,12 @@ test('backlog-minor-multiteam', async ({ page }) => {
   await expect(row).toBeVisible({ timeout: 15_000 });
   await row.scrollIntoViewIfNeeded();
   const multiTag = row.locator('.ant-tag', { hasText: 'мультикоманда' }).first();
-  await d.caption('Над такой задачей работают сразу несколько команд');
+  await d.caption('Над таким проектом работают сразу несколько команд');
   await d.show(multiTag);
   await d.pause(600);
 
   const plate = row.locator('.ant-tag', { hasText: /в работе у/ }).first();
-  await d.caption('Плашка показывает, сколько команд уже взяли задачу в работу');
+  await d.caption('Плашка показывает, сколько команд уже взяли проект в работу');
   await d.point(plate);
   await plate.hover();
   const tip = page.locator('.ant-tooltip:visible', { hasText: 'команд' });

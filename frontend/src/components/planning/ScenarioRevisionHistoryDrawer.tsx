@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useScenarioRevisions, useRevisionDiff } from '../../hooks/usePlanning';
 import { DARK_THEME, FONTS } from '../../utils/constants';
 import type { RevisionDiffEmployee, RevisionDiffMonth } from '../../types/api';
+import { formatDate } from '../../utils/format';
 import { plural } from '../../utils/plural';
 
 interface Props {
@@ -13,13 +14,6 @@ interface Props {
 
 const MONTH_NAMES = ['', 'Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн',
                      'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString('ru-RU', {
-    day: '2-digit', month: '2-digit', year: 'numeric',
-    hour: '2-digit', minute: '2-digit',
-  });
-}
 
 export default function ScenarioRevisionHistoryDrawer({ open, onClose, scenarioId }: Props) {
   const { data: revisions = [], isLoading } = useScenarioRevisions(scenarioId ?? undefined, open);

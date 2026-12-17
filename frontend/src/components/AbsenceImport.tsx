@@ -41,6 +41,7 @@ function ImportDialog({ employees, selectedTeams, absences, reasons, close }: Pr
   const [rows, setRows] = useState<Draft[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [fileName, setFileName] = useState('');
   const [hint, setHint] = useState('');
   const sheet = sheets[index];
   const preview = rows.length > 0;
@@ -151,8 +152,12 @@ function ImportDialog({ employees, selectedTeams, absences, reasons, close }: Pr
         <input key={team} type="file" accept=".xlsx" disabled={!team || busy} onChange={e => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file) void run(() => upload(file));
+          if (file) {
+            setFileName(file.name);
+            void run(() => upload(file));
+          }
         }} />
+        {fileName && <Typography.Text>Файл: {fileName}</Typography.Text>}
         {busy && <Typography.Text>Обработка…</Typography.Text>}
         {sheet && <>
           <Space wrap>

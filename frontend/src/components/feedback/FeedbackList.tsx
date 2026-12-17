@@ -1,6 +1,7 @@
 import { Table, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CheckCircleTwoTone, ClockCircleOutlined } from '@ant-design/icons';
+import { formatDate } from '../../utils/format';
 import type { FeedbackItem } from '../../api/feedback';
 
 interface Props {
@@ -58,7 +59,7 @@ export default function FeedbackList({
       title: 'Создан',
       dataIndex: 'created_at',
       width: 160,
-      render: (s: string) => new Date(s).toLocaleString('ru-RU'),
+      render: (s: string) => formatDate(s),
     },
     ...(showReadStatus
       ? ([
@@ -68,7 +69,7 @@ export default function FeedbackList({
             width: 110,
             render: (s: string | null) =>
               s ? (
-                <Tooltip title={`Прочитано ${new Date(s).toLocaleString('ru-RU')}`}>
+                <Tooltip title={`Прочитано ${formatDate(s)}`}>
                   <Tag icon={<CheckCircleTwoTone twoToneColor="#52c41a" />} color="success">
                     Прочитано
                   </Tag>

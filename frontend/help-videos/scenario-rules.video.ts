@@ -4,6 +4,7 @@
 // ролям и личная настройка сотрудника → ресурс пересчитался.
 import { expect, test } from '@playwright/test';
 import { Director } from './director.ts';
+import { Prep } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
 
@@ -16,12 +17,6 @@ interface WorkTypeItem {
   id: string;
   label: string;
   subtracts_from_pool: boolean;
-}
-interface AllocationItem {
-  id: string;
-  estimate_analyst_hours: number | null;
-  estimate_dev_hours: number | null;
-  estimate_qa_hours: number | null;
 }
 interface RoleItem {
   code: string;
@@ -79,18 +74,16 @@ test.beforeAll(async ({ playwright }, testInfo) => {
   expect(created.ok()).toBeTruthy();
   scenarioId = (await created.json()).id;
 
-  // Пара включённых инициатив — иначе панель ресурса пуста и правку не на чем показать.
-  const allocs = await getJson<AllocationItem[]>(`${api}/planning/scenarios/${scenarioId}/allocations`);
-  const withHours = allocs
-    .filter((a) => (a.estimate_analyst_hours ?? 0) + (a.estimate_dev_hours ?? 0) + (a.estimate_qa_hours ?? 0) > 0)
-    .slice(0, 2);
-  expect(withHours.length, 'в бэклоге нет задач с часами').toBeGreaterThan(0);
-  for (const a of withHours) {
-    const res = await request.patch(`${api}/planning/scenarios/${scenarioId}/allocations/${a.id}`, {
-      data: { included: true, lift: true },
-    });
-    expect(res.ok()).toBeTruthy();
+  // Пара включённых проектов с часами — иначе панель ресурса пуста и правку не на чем показать.
+  const prep = await Prep.open(playwright, testInfo);
+  for (const [key, hours] of [
+    ['PRH-33067', { analyst: 40, dev: 80, qa: 0 }],
+    ['PRH-33058', { analyst: 24, dev: 60, qa: 0 }],
+  ] as const) {
+    await prep.estimate(key, { team: TEAM, year: freeYear, quarter: freeQuarter, scenario: scenarioId }, hours);
+    await prep.include(scenarioId, (await prep.row(scenarioId, key)).id, true);
   }
+  await prep.close();
 
   const workTypes = await getJson<WorkTypeItem[]>(`${api}/mandatory-work-types`, { is_active: 'true' });
   expect(workTypes.length, 'нет ни одного вида работ').toBeGreaterThan(0);
@@ -131,7 +124,7 @@ test('scenario-rules', async ({ page }) => {
   const api = String(test.info().config.metadata.backendUrl);
 
   await d.open(`/planning?scenario=${scenarioId}`, 'Как задать нормированные работы и вовлечённость');
-  await expect(page.getByText('Черновик')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.ant-badge-status-text', { hasText: 'Черновик' })).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('[data-tour="planning-capacity-panel"]')).toBeVisible();
   await d.pause(800);
   await d.poster();
@@ -170,7 +163,7 @@ test('scenario-rules', async ({ page }) => {
   await d.click(rulesCard.getByRole('button', { name: 'Сохранить' }), 'Сохраните правило');
   await expect(rulesCard.getByRole('button', { name: 'Сбросить' })).toHaveCount(0, { timeout: 10_000 });
 
-  await d.caption('Нормы уменьшают часы на задачи');
+  await d.caption('Нормы уменьшают часы на проекты');
   await d.show(roleCard);
   await d.pause(1200);
   await expect.poll(() => roleCard.innerText()).not.toBe(beforeRuleText);

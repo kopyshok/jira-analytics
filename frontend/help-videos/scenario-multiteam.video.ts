@@ -1,7 +1,7 @@
-// Ролик «Как увидеть, какие команды уже взяли общую задачу»: черновик сценария
+// Ролик «Как увидеть, какие команды уже взяли общий проект»: черновик сценария
 // «Команды Альфа» → жёлтая полоса «N задач уже взяли соседи» → плашка «в работе
 // у K из N» у строки общей задачи → подсказка со статусами команд → «Показать
-// только их» → задача включается галочкой, полоса исчезает.
+// только их» → проект включается галочкой, полоса исчезает.
 // Данные подсаживаем в одноразовую копию базы (как scenario-review): общую
 // задачу (RFA) делаем общей для трёх команд, эпик соседней команды «Дельта» с
 // утверждённым сценарием переносим под неё, а эпик команды «Эта» помечаем
@@ -10,12 +10,14 @@ import { expect, test } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Director } from './director.ts';
+import { Prep, toTop } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
-// Общая задача (RFA), под которой у Альфы есть невключённый эпик.
+// Общий проект (RFA) — не включён в сценарий квартала Альфы.
 const RFA_KEY = 'PRH-32212';
-// Эпик Альфы под ней — не включён в сценарий квартала.
-const OWN_EPIC_KEY = 'PRE-123330';
+// Ещё один общий проект, который взяли соседи: на время ролика убираем его из подбора,
+// чтобы полоса исчезла, когда включат первый.
+const OTHER_RFA_KEY = 'PRH-29929';
 // Эпик «Дельты» (включён в её утверждённый сценарий Q4) — переезжает под RFA.
 const NEIGHBOR_EPIC_KEY = 'PRE-122804';
 // Эпик «Эты» под той же RFA — становится выполненным.
@@ -24,14 +26,6 @@ const DONE_EPIC_KEY = 'PRE-122739';
 function runDbPath(): string {
   const port = process.env.VIDEOS_BACKEND_PORT ?? '8012';
   return fileURLToPath(new URL(`../../data/demo_run_${port}.db`, import.meta.url));
-}
-
-interface ScenarioItem {
-  id: string;
-  year: number | null;
-  quarter: string | null;
-  team: string | null;
-  status: 'draft' | 'approved';
 }
 
 interface IssueRow {
@@ -56,25 +50,16 @@ function issueByKey(db: DatabaseSync, key: string): IssueRow {
 
 // Данные готовим до открытия окна — запись идёт с момента создания страницы.
 test.beforeAll(async ({ playwright }, testInfo) => {
-  const api = `${String(testInfo.config.metadata.backendUrl)}/api/v1`;
-  const request = await playwright.request.newContext({
-    storageState: testInfo.project.use.storageState as string,
-  });
-
-  const teamsRes = await request.put(`${api}/auth/me/teams`, { data: { teams: [TEAM], subgroups: [] } });
-  expect(teamsRes.ok()).toBeTruthy();
-
-  const listRes = await request.get(`${api}/planning/scenarios?teams=${encodeURIComponent(TEAM)}`);
-  expect(listRes.ok()).toBeTruthy();
-  const scenarios = (await listRes.json()) as ScenarioItem[];
-  const scenario = scenarios.find((s) => s.team === TEAM && s.year === 2026 && s.quarter === 'Q4');
-  expect(scenario, `нет сценария Q4 2026 команды ${TEAM}`).toBeTruthy();
-  scenarioId = scenario!.id;
+  const prep = await Prep.open(playwright, testInfo);
+  await prep.header(TEAM, 2026, 4);
   // Полоса «взяли соседи» бывает только в черновике; в конце вернём утверждённым.
-  if (scenario!.status !== 'draft') {
-    const res = await request.post(`${api}/planning/scenarios/${scenarioId}/revert-to-draft`);
-    expect(res.ok()).toBeTruthy();
-  }
+  const scenario = await prep.scenario(TEAM, 2026, 4);
+  scenarioId = scenario.id;
+  await prep.draft(scenario);
+  await prep.call('PATCH', `/backlog/projects/${OTHER_RFA_KEY}/included`, { team: TEAM, included: false });
+  const own = await prep.row(scenarioId, RFA_KEY);
+  ownAllocId = own.id;
+  if (own.included) await prep.include(scenarioId, ownAllocId, false);
 
   const db = new DatabaseSync(runDbPath());
   db.exec('PRAGMA busy_timeout=5000');
@@ -85,17 +70,6 @@ test.beforeAll(async ({ playwright }, testInfo) => {
     saved.rfa = rfa;
     saved.neighbor = neighbor;
     saved.done = done;
-    const own = db
-      .prepare(
-        `SELECT sa.id AS id FROM scenario_allocations sa
-         JOIN backlog_items bi ON bi.id = sa.backlog_item_id
-         JOIN issues i ON i.id = bi.issue_id
-         WHERE sa.scenario_id = ? AND i.key = ?`,
-      )
-      .get(scenarioId, OWN_EPIC_KEY) as { id: string } | undefined;
-    expect(own, `в сценарии нет строки ${OWN_EPIC_KEY}`).toBeTruthy();
-    ownAllocId = own!.id;
-    db.prepare('UPDATE scenario_allocations SET included_flag = 0 WHERE id = ?').run(ownAllocId);
 
     db.prepare('UPDATE issues SET participating_teams = ? WHERE id = ?').run(
       JSON.stringify([TEAM, 'Команда Дельта', 'Команда Эта']),
@@ -107,20 +81,17 @@ test.beforeAll(async ({ playwright }, testInfo) => {
     db.close();
   }
 
-  await request.dispose();
+  await prep.close();
 });
 
 test.afterAll(async ({ playwright }, testInfo) => {
-  const api = `${String(testInfo.config.metadata.backendUrl)}/api/v1`;
-  const request = await playwright.request.newContext({
-    storageState: testInfo.project.use.storageState as string,
-  });
+  const prep = await Prep.open(playwright, testInfo);
+  if (ownAllocId) await prep.include(scenarioId, ownAllocId, false);
 
   if (saved.rfa) {
     const db = new DatabaseSync(runDbPath());
     db.exec('PRAGMA busy_timeout=5000');
     try {
-      if (ownAllocId) db.prepare('UPDATE scenario_allocations SET included_flag = 0 WHERE id = ?').run(ownAllocId);
       db.prepare('UPDATE issues SET participating_teams = ? WHERE id = ?').run(
         saved.rfa.participating_teams,
         saved.rfa.id,
@@ -135,20 +106,16 @@ test.afterAll(async ({ playwright }, testInfo) => {
       db.close();
     }
   }
-  if (scenarioId) {
-    const res = await request.get(`${api}/planning/scenarios/${scenarioId}`);
-    if (res.ok()) {
-      const s = (await res.json()) as { status: string };
-      if (s.status !== 'approved') await request.post(`${api}/planning/scenarios/${scenarioId}/approve`);
-    }
-  }
-  await request.dispose();
+  await prep.call('PATCH', `/backlog/projects/${OTHER_RFA_KEY}/included`, { team: TEAM, included: true });
+  if (scenarioId) await prep.approve(scenarioId);
+  await prep.header(TEAM, 2026, 3);
+  await prep.close();
 });
 
 test('scenario-multiteam', async ({ page }) => {
   const d = new Director(page);
   await d.install();
-  await d.open(`/planning?scenario=${scenarioId}`, 'Как увидеть, какие команды уже взяли общую задачу');
+  await d.open(`/planning?scenario=${scenarioId}`, 'Как увидеть, какие команды уже взяли общий проект');
 
   const banner = page.locator('.ant-alert', { hasText: 'уже взяли соседи' });
   await expect(banner).toBeVisible({ timeout: 20_000 });
@@ -156,33 +123,32 @@ test('scenario-multiteam', async ({ page }) => {
   await d.poster();
   await d.pause(1200);
 
-  const toBanner = async () => {
-    await banner.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
-    await d.pause(900);
-  };
-  await toBanner();
+  await toTop(d, banner);
   await d.caption('Сценарий в черновике — над списком появилась жёлтая полоса');
   await d.show(banner);
   await d.pause(800);
-  await d.caption('Эти общие задачи соседи уже взяли, а у нас они не включены');
+  await d.caption('Этот общий проект соседи уже взяли, а у нас он не включён');
   await d.pause(600);
 
   const row = page.locator(`[data-flip-wrapper][data-alloc-id="${ownAllocId}"]`);
+  await d.waitVoice();
+  await d.click(banner.getByRole('switch'), 'Включите «Показать только их» — останутся только такие проекты');
+  await expect(banner.getByRole('switch')).toBeChecked();
+  await page.mouse.move(700, 120);
+  await d.pause(800);
   await expect(row).toBeVisible();
   await d.waitVoice();
-  await row.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
-  await d.pause(900);
 
   const tag = row.locator('.ant-tag', { hasText: /в работе у \d+ из \d+/ });
   await expect(tag).toBeVisible();
-  await d.caption('У общей задачи — плашка: сколько команд уже взяли свою часть');
+  await d.caption('У общего проекта — плашка: сколько команд уже взяли свою часть');
   await d.show(tag);
   await d.pause(600);
 
   await tag.hover();
   const tooltip = page.locator('.ant-tooltip:visible', { hasText: 'В работе у' });
   await expect(tooltip).toBeVisible({ timeout: 5_000 });
-  await d.caption('В подсказке — каждая команда и что у неё с этой задачей');
+  await d.caption('В подсказке — каждая команда и что у неё с этим проектом');
   await d.show(tooltip);
   await d.pause(600);
   await d.caption('«Взят в работу» — эпик команды есть в утверждённом сценарии');
@@ -196,30 +162,21 @@ test('scenario-multiteam', async ({ page }) => {
   await d.waitVoice();
   await page.mouse.move(700, 120);
 
-  await toBanner();
-  await d.click(banner.getByRole('switch'), 'Включите «Показать только их» — останутся только такие задачи');
-  await expect(banner.getByRole('switch')).toBeChecked();
-  await page.mouse.move(700, 120);
-  await d.pause(800);
-  await expect(row).toBeVisible();
-
-  await d.waitVoice();
-  await row.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
-  await d.pause(700);
-  await d.click(row.getByRole('checkbox'), 'Нужную задачу включите в сценарий галочкой');
+  await d.click(row.getByRole('checkbox'), 'Нужный проект включите в сценарий галочкой');
   await expect(row.getByRole('checkbox')).toBeChecked({ timeout: 10_000 });
   await expect(banner).toBeHidden({ timeout: 10_000 });
   await page.mouse.move(700, 120);
 
-  await d.caption('Задача включена — полоса пропала');
+  await d.caption('Проект включён — полоса пропала');
   await d.show(row);
   await d.waitVoice();
 
   await d.click(page.locator('.side-item', { hasText: 'Целевые задачи' }), 'Та же плашка есть и в «Целевых задачах»');
+  await d.click(page.locator('[data-tour="backlog-tabs"] .ant-tabs-tab', { hasText: 'Бэклог' }));
   const backlogTag = page.locator('.ant-table-row .ant-tag', { hasText: /в работе у \d+ из \d+/ }).first();
   await expect(backlogTag).toBeVisible({ timeout: 20_000 });
   await d.pause(600);
-  await d.caption('Там она стоит рядом с эпиками общих задач');
+  await d.caption('Там она стоит под названием, рядом с ключом');
   await d.show(backlogTag);
   await d.pause(800);
 

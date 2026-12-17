@@ -58,7 +58,11 @@
 
 [Как отобрать задачи к кварталу](video:backlog-quarter-selection)
 
-[Как увидеть минорные изменения и кто взял общую задачу](video:backlog-minor-multiteam)
+[Как увидеть минорные изменения и кто взял общий проект](video:backlog-minor-multiteam)
+
+[Как отметить этапы проекта: Discovery и Delivery](video:project-stages)
+
+[Как оценить проект и задать результат квартала](video:project-estimate)
 
 ---
 

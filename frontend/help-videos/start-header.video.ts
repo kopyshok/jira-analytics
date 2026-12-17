@@ -1,6 +1,6 @@
 // Ролик «Как начать: команда, период, справка»: шапка приложения — общий
 // фильтр команды (включая переключение на команду с группами и обратно),
-// период (год/квартал/месяц), индикатор синхронизации, справка раздела
+// период (стрелки, таблица кварталов, месяц), индикатор синхронизации, справка раздела
 // (в т.ч. карточка ролика в ней), «Первые шаги», тема оформления. Отдельная
 // подпись показывает, что команда и период меняют цифры во всех разделах —
 // на примере плитки Дашборда.
@@ -91,16 +91,31 @@ test('start-header', async ({ page }) => {
   await expect(page.getByRole('button', { name: new RegExp(TEAM) })).toBeVisible({ timeout: 15_000 });
   await page.mouse.move(1100, 140);
 
-  // Период: год, квартал, месяц.
-  const periodSelects = page.locator('[data-tour="header-period"] .ant-select');
-  await d.click(periodSelects.nth(1), 'Период — год, квартал, месяц — общий для всех разделов');
+  // Период: стрелки — соседний квартал, кнопка — таблица кварталов, рядом месяц.
+  const period = page.locator('[data-tour="header-period"]');
+  await d.caption('Период — квартал и месяц — общий для всех разделов');
+  await d.show(period);
   await d.waitVoice();
-  await d.click(page.locator('.ant-select-dropdown:visible .ant-select-item-option', { hasText: /^Q2 \(/ }));
+  await d.click(period.getByRole('button', { name: 'Предыдущий квартал' }), 'Стрелки листают кварталы по одному');
+  await expect(period.getByRole('button', { name: 'Выбрать квартал, Q2 2026' })).toBeVisible();
   await expect(kpiFactTile).toBeVisible({ timeout: 15_000 });
-  await d.caption('Смените квартал — цифры пересчитаются');
+  await d.caption('Квартал сменился — цифры пересчитались');
   await d.show(kpiFactTile);
-  await d.pause(600);
-  await d.point(periodSelects.nth(2));
+  await d.waitVoice();
+  await d.click(period.getByRole('button', { name: /^Выбрать квартал/ }), 'Чтобы перейти сразу на нужный квартал, откройте таблицу');
+  const quarters = page.locator('.ant-popover:visible .quarter-picker');
+  await expect(quarters).toBeVisible();
+  await d.show(quarters);
+  await d.waitVoice();
+  await d.click(quarters.getByRole('button', { name: 'Q3 2026' }), 'Строка — год, столбец — квартал');
+  await expect(period.getByRole('button', { name: 'Выбрать квартал, Q3 2026' })).toBeVisible();
+  await expect(kpiFactTile).toBeVisible({ timeout: 15_000 });
+  const month = period.locator('.ant-select');
+  await d.click(month, 'Рядом можно выбрать один месяц квартала');
+  const monthList = page.locator('.ant-select-dropdown:visible');
+  await d.show(monthList);
+  await d.waitVoice();
+  await d.click(monthList.locator('.ant-select-item-option', { hasText: 'Весь квартал' }));
   await page.mouse.move(1100, 140);
   await d.pause(300);
 
@@ -125,6 +140,7 @@ test('start-header', async ({ page }) => {
   await expect(drawer).toBeVisible();
   const videoCard = drawer.getByRole('button', { name: /Смотреть видео/ }).first();
   await expect(videoCard).toBeVisible();
+  await videoCard.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await d.caption('В справке бывают короткие ролики');
   await d.show(videoCard);
   await d.waitVoice();

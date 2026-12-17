@@ -64,6 +64,7 @@ it('показывает файл и отправляет только пров�
   fireEvent.click(screen.getByText('Импорт отпусков из Excel'));
   fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['test'], 'test.xlsx')] } });
   await screen.findByText(/Проверьте строку/);
+  expect(screen.getByText('Файл: test.xlsx')).toBeTruthy();
   fireEvent.click(screen.getByText('Проверить строки'));
   await screen.findByText('Готово');
   expect(api.post).toHaveBeenCalledTimes(1);

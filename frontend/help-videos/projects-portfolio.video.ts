@@ -103,6 +103,11 @@ test('projects-portfolio', async ({ page }) => {
   const signals = page.locator('[data-testid="portfolio-signals"]');
   if (await signals.count()) {
     await d.caption('Внизу — сигналы: куда стоит посмотреть в первую очередь');
+    // Сигналы — последний блок страницы: добавляем место снизу, чтобы их не закрыла подпись.
+    await signals.evaluate((el) => {
+      (el as HTMLElement).style.marginBottom = '420px';
+      el.scrollIntoView({ block: 'center' });
+    });
     await d.show(signals);
     await d.pause(500);
   }

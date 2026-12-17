@@ -103,6 +103,28 @@ def _make_allocation(db, scenario_id, item_id, included=True):
 
 
 class TestApproveCreatesRevision:
+    def test_diff_uses_whole_chain_not_last_delta(self, client, db_session):
+        scenario = _make_scenario(db_session)
+        items = [_make_item(db_session, f"Task {n}") for n in "ABC"]
+        allocs = [_make_allocation(db_session, scenario.id, i.id, included=n < 2) for n, i in enumerate(items)]
+        db_session.commit()
+        url = f"/api/v1/planning/scenarios/{scenario.id}"
+
+        assert client.post(f"{url}/approve", json={}).status_code == 200
+        client.post(f"{url}/revert-to-draft")
+        allocs[2].included_flag = True
+        db_session.commit()
+        assert client.post(f"{url}/approve", json={}).status_code == 200
+        client.post(f"{url}/revert-to-draft")
+        allocs[0].included_flag = False
+        db_session.commit()
+        assert client.post(f"{url}/approve", json={}).status_code == 200
+
+        diff = client.get(f"{url}/revisions/diff", params={"r1": 2, "r2": 3}).json()
+        assert [i["backlog_item_name"] for i in diff["removed"]] == ["Task A"]
+        assert diff["added"] == []
+        assert (diff["r1"]["included_count"], diff["r2"]["included_count"]) == (3, 2)
+
     def test_first_approve_creates_revision_number_1(self, client, db_session):
         scenario = _make_scenario(db_session)
         item = _make_item(db_session)

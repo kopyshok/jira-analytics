@@ -819,20 +819,13 @@ def approve_scenario(
     }
 
     if prev_revision:
-        prev_items = (
-            db.query(ScenarioRevisionItem)
-            .filter(
-                ScenarioRevisionItem.revision_id == prev_revision.id,
-                ScenarioRevisionItem.action == "included",
-            )
-            .all()
-        )
+        # Ревизия хранит только изменения, поэтому прежний состав собираем по всей цепочке.
         # Deleted backlog items (backlog_item_id=NULL via SET NULL FK) are silently
         # omitted from prev_included — their exclusion won't appear in this revision's diff.
         prev_included: dict[str, str] = {
-            i.backlog_item_id: i.backlog_item_name
-            for i in prev_items
-            if i.backlog_item_id is not None
+            key: name
+            for key, name in _state_at_revision(scenario_id, prev_revision.revision_number, db).items()
+            if not key.startswith("__deleted__")
         }
         added = {k: v for k, v in current_included.items() if k not in prev_included}
         removed = {k: v for k, v in prev_included.items() if k not in current_included}

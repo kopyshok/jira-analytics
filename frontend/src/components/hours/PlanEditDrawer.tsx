@@ -7,6 +7,7 @@ import {
   revertPlan,
   type PlanAuditRow,
 } from '../../api/issues';
+import { formatDate } from '../../utils/format';
 
 type RoleKey = 'analyst' | 'dev' | 'qa' | 'opo';
 
@@ -32,6 +33,16 @@ const ROLE_ROWS: Array<{ role: string; key: RoleKey }> = [
   { role: 'Тестирование', key: 'qa' },
   { role: 'ОПЭ', key: 'opo' },
 ];
+
+const SOURCE_LABELS: Record<string, string> = {
+  jira_sync: 'Из Jira',
+  jira_sync_conflict: 'Из Jira, расходится с ручной правкой',
+  manual_edit: 'Изменено вручную',
+  manual_revert: 'Возврат к прежнему значению',
+  conflict_accepted: 'Принято значение из Jira',
+  conflict_ignored: 'Оставлена ручная правка',
+  dispute_choice: 'Выбор по спорной оценке',
+};
 
 export default function PlanEditDrawer({
   open,
@@ -178,9 +189,13 @@ function PlanHistorySection({ issueId }: { issueId: string }) {
         {
           title: 'Дата',
           dataIndex: 'created_at',
-          render: (v: string) => new Date(v).toLocaleString('ru'),
+          render: (v: string) => formatDate(v),
         },
-        { title: 'Роль', dataIndex: 'role' },
+        {
+          title: 'Роль',
+          dataIndex: 'role',
+          render: (v: string) => ROLE_ROWS.find(r => r.key === v)?.role ?? v,
+        },
         {
           title: 'Было',
           dataIndex: 'value_before',
@@ -193,7 +208,7 @@ function PlanHistorySection({ issueId }: { issueId: string }) {
           align: 'right',
           render: (v: number | null) => v ?? '—',
         },
-        { title: 'Источник', dataIndex: 'source' },
+        { title: 'Источник', dataIndex: 'source', render: (v: string) => SOURCE_LABELS[v] ?? v },
         {
           title: 'Комментарий',
           dataIndex: 'comment',

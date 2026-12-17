@@ -1,5 +1,5 @@
 // Ролик «Как подключить Jira, проекты и поля»: Настройки (демо-администратор) → «Подключение к Jira»
-// (адрес, e-mail, токен, «Проверить подключение») → «Проекты в scope» («Загрузить из Jira», переключатели,
+// (адрес, ключ и срок его действия, «Проверить подключение», «Сохранить») → «Проекты в scope» («Загрузить из Jira», переключатели,
 // «Сохранить») → «Поля Jira» (список полей для роли, «Альтернатива»/«Слагаемое», «Длительности»).
 // Съёмочный стенд не ходит в Jira, поэтому ответы Jira подменяются в браузере (page.route), а записи
 // настроек перехватываются и в базу не попадают: реальных адресов и токенов нет, база не меняется.
@@ -45,6 +45,10 @@ const SAVED: Record<string, string> = {
   jira_sprint_field_id: 'customfield_10401',
 };
 
+/** Срок ключа в кадре: вымышленный, полгода вперёд от съёмки. */
+const KEY_UNTIL_LOCAL = `${new Date(Date.now() + 182 * 86_400_000).toISOString().slice(0, 10)}T18:00`;
+const KEY_UNTIL = new Date(KEY_UNTIL_LOCAL);
+
 const json = (body: unknown) => ({ contentType: 'application/json', body: JSON.stringify(body) });
 
 test('settings-jira-connection', async ({ page }) => {
@@ -64,17 +68,26 @@ test('settings-jira-connection', async ({ page }) => {
   ];
 
   // Ответы Jira и запись настроек — подмена в браузере.
+  let saved: Record<string, unknown> = {
+    base_url: 'https://jira.example.com', has_token: false, token_expiry_known: false, token_expires_at: null,
+  };
   await page.route('**/api/v1/settings/jira/test', (route) =>
     route.fulfill(json({ connected: true, user_name: 'Сервисная учётная запись', user_email: 'integrator@example.com', error: null })));
   await page.route('**/api/v1/settings/jira', (route) => {
-    if (route.request().method() === 'GET') return route.fulfill(json({ base_url: 'https://jira.example.com', email: null, has_token: false }));
-    return route.fulfill(json({ base_url: 'https://jira.example.com', email: 'integrator@example.com', has_token: true }));
+    if (route.request().method() === 'GET') return route.fulfill(json(saved));
+    saved = { ...saved, has_token: true, token_expiry_known: true, token_expires_at: KEY_UNTIL.toISOString() };
+    return route.fulfill(json(saved));
   });
-  await page.route('**/api/v1/sync/jira-projects**', (route) => route.fulfill(json(projects.map((p) => ({ ...p, in_scope: realKeys.includes(p.key) })))));
+  await page.route('**/api/v1/sync/jira-projects**', (route) => route.fulfill(json(projects.map((p) => ({ ...p, in_scope: realKeys.includes(p.key) || added.includes(p.key) })))));
   await page.route('**/api/v1/sync/jira-teams', (route) => route.fulfill(json([TEAM, 'Команда Бета', 'Команда Гамма'])));
   await page.route('**/api/v1/sync/jira-fields', (route) => route.fulfill(json(FIELDS)));
+  const added: string[] = [];
+  await page.route('**/api/v1/scope/projects', (route) => (route.request().method() === 'GET'
+    ? route.fulfill(json([...scope, ...added.map((key) => ({ ...scope[0], id: key, jira_project_key: key }))]))
+    : route.continue()));
   await page.route('**/api/v1/scope/projects/batch', (route) => {
     const body = route.request().postDataJSON() as { add: string[]; remove: string[] };
+    added.push(...body.add);
     return route.fulfill(json({ added: body.add.length, removed: body.remove.length }));
   });
   await page.route('**/api/v1/settings/generic**', (route) => {
@@ -101,11 +114,20 @@ test('settings-jira-connection', async ({ page }) => {
   const url = card.locator('input[name="jira-base-url"]');
   await url.fill('');
   await d.type(url, 'https://jira.example.com', 'Укажите адрес вашей Jira');
-  await d.type(card.locator('input[name="jira-email"]'), 'integrator@example.com', 'Затем почту сервисной учётной записи');
-  await d.type(card.locator('input[name="jira-api-token"]'), 'demo-token-123', 'И её токен — он виден только точками');
+  await d.type(card.locator('input[name="jira-api-token"]'), 'demo-token-123', 'Вставьте ключ сервисной учётной записи — он виден только точками');
+  await d.click(card.getByText('До даты', { exact: true }), 'Отметьте, до какой даты действует ключ');
+  const until = card.locator('input[type="datetime-local"]');
+  await expect(until).toBeVisible();
+  await d.point(until);
+  await until.fill(KEY_UNTIL_LOCAL);
+  await d.show(until);
+  await d.waitVoice();
   await d.click(card.getByRole('button', { name: /Проверить подключение/ }), 'Проверьте подключение до первой синхронизации');
   await expect(page.locator('.ant-message').getByText(/Подключение успешно/)).toBeVisible();
   await d.show(page.locator('.ant-message').getByText(/Подключение успешно/));
+  await d.waitVoice();
+  await d.click(card.getByRole('button', { name: /Сохранить/ }), 'Сохраните настройки — сервис начнёт работать с этим ключом');
+  await expect(page.locator('.ant-message').getByText('Настройки сохранены')).toBeVisible();
   await d.waitVoice();
   await page.mouse.move(60, 120);
 
@@ -127,6 +149,7 @@ test('settings-jira-connection', async ({ page }) => {
   await d.show(page.getByText(/Изменений: 2/));
   await d.click(page.locator('.ant-card-extra').getByRole('button', { name: /Сохранить/ }));
   await expect(page.locator('.ant-notification').getByText('Scope обновлён')).toBeVisible();
+  await expect(scopeCard.getByText('MOBILE')).toBeVisible();
   await page.mouse.move(60, 120);
   await d.waitVoice();
 
@@ -148,6 +171,7 @@ test('settings-jira-connection', async ({ page }) => {
   const durations = fields.locator('.ant-collapse-header', { hasText: 'Длительности' });
   await center(durations);
   await d.click(durations, 'В «Длительностях» — поля для ресурсного планирования');
+  await d.pause(500);
   await d.show(fields.locator('.ant-collapse-item', { hasText: 'Длительности' }));
   await d.waitVoice();
   await toTop();

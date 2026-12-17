@@ -1,28 +1,26 @@
 // Ролик «Как вести сценарий команды с группами»: «Команда Эта» (группы
 // «Группа 1…4»), черновик сценария квартала — секции групп в списке задач,
-// «Ресурс по группам» и «Переток внутри команды», смена группы у задачи,
+// «Ресурс по группам» и «Переток внутри команды», «Группы проекта»: проект на две
+// группы → «Общие проекты» → часы делятся между группами в «Оценке»;
 // плашка «Без группы» блокирует «Утвердить» → карточка сотрудника → группа.
 // В конце — всё изменённое возвращено, шапка снова на «Команда Альфа».
 import { expect, test } from '@playwright/test';
+import { ADMIN_STATE } from './admin.ts';
 import { Director } from './director.ts';
+import { Prep, setNumber, toTop } from './scenario-prep.ts';
+
+// Демо-пользователь руководит «Командой Альфа»: менять чужой сценарий ему нельзя.
+test.use({ storageState: ADMIN_STATE });
 
 const TEAM = 'Команда Эта';
-const HOME_TEAM = 'Команда Альфа';
-
-interface ScenarioItem {
-  id: string;
-  year: number | null;
-  quarter: string | null;
-  team: string | null;
-  status: 'draft' | 'approved';
-}
-
-interface AllocationItem {
-  id: string;
-  issue_id: string | null;
-  subgroup_id: string | null;
-  included: boolean;
-}
+/** Проект Q4 2026 одной группы: 40 ч анализа и 120 ч разработки. */
+const PROJECT = 'PRH-33226';
+const PROJECT_HOURS = { analyst: 40, dev: 120, qa: 0 };
+/** Как 160 часов делятся между двумя группами. */
+const SPLIT = [{ analyst: 40, dev: 70 }, { analyst: 0, dev: 50 }];
+/** Вторая группа проекта: в ней есть разработчики, но нет аналитика. */
+const SECOND_GROUP = 'Группа 4';
+const QUARTER = { team: TEAM, year: 2026, quarter: 4 };
 
 interface Subgroup {
   id: string;
@@ -60,21 +58,19 @@ interface ResourceEmployee {
 
 let scenarioId = '';
 let targetAllocId = '';
-let targetIssueId = '';
-let originalSubgroupId: string | null = null;
-let newSubgroupId = '';
+let originalGroupId = '';
+let newGroupId = '';
 let subgroups: Subgroup[] = [];
 let ungroupedId = '';
 let ungroupedName = '';
 let fabricated = false;
-let scenarioWasApproved = false;
 let originalShareRecord: ShareRecord | null = null;
 
 // Данные готовим до открытия окна — запись идёт с момента создания страницы.
 test.beforeAll(async ({ playwright }, testInfo) => {
   const api = `${String(testInfo.config.metadata.backendUrl)}/api/v1`;
   const request = await playwright.request.newContext({
-    storageState: testInfo.project.use.storageState as string,
+    storageState: ADMIN_STATE,
   });
   const getJson = async <T,>(url: string): Promise<T> => {
     const res = await request.get(url);
@@ -91,23 +87,16 @@ test.beforeAll(async ({ playwright }, testInfo) => {
   subgroups = teamRow!.subgroups;
   expect(subgroups.length, `у команды ${TEAM} меньше двух групп`).toBeGreaterThan(1);
 
-  const scenarios = await getJson<ScenarioItem[]>(`${api}/planning/scenarios?teams=${encodeURIComponent(TEAM)}`);
-  const scenario = scenarios.find((s) => s.team === TEAM && s.year === 2026 && s.quarter === 'Q4');
-  expect(scenario, `нет сценария Q4 2026 команды ${TEAM}`).toBeTruthy();
-  scenarioId = scenario!.id;
-  if (scenario!.status !== 'draft') {
-    scenarioWasApproved = true;
-    const res = await request.post(`${api}/planning/scenarios/${scenarioId}/revert-to-draft`);
-    expect(res.ok()).toBeTruthy();
-  }
-
-  const allocs = await getJson<AllocationItem[]>(`${api}/planning/scenarios/${scenarioId}/allocations`);
-  const withGroup = allocs.find((a) => a.included && a.issue_id && a.subgroup_id);
-  expect(withGroup, 'нет включённой задачи со своей группой').toBeTruthy();
-  targetAllocId = withGroup!.id;
-  targetIssueId = withGroup!.issue_id!;
-  originalSubgroupId = withGroup!.subgroup_id;
-  newSubgroupId = subgroups.find((g) => g.id !== originalSubgroupId)!.id;
+  const prep = await Prep.open(playwright, testInfo, ADMIN_STATE);
+  const scenario = await prep.scenario(TEAM, 2026, 4);
+  scenarioId = scenario.id;
+  await prep.draft(scenario);
+  const project = await prep.row(scenarioId, PROJECT);
+  expect(project.subgroup_ids?.length, `у проекта ${PROJECT} должна быть одна группа`).toBe(1);
+  targetAllocId = project.id;
+  originalGroupId = project.subgroup_ids![0];
+  newGroupId = subgroups.find((g) => g.name === SECOND_GROUP)!.id;
+  await prep.close();
 
   // Сотрудник без группы в этом квартале — либо уже есть в демо-данных, либо
   // фабрикуем разрыв: снимаем единственную запись «с начала участия» у кого-то
@@ -147,13 +136,14 @@ test.beforeAll(async ({ playwright }, testInfo) => {
 test.afterAll(async ({ playwright }, testInfo) => {
   const api = `${String(testInfo.config.metadata.backendUrl)}/api/v1`;
   const request = await playwright.request.newContext({
-    storageState: testInfo.project.use.storageState as string,
+    storageState: ADMIN_STATE,
   });
 
-  if (targetIssueId) {
-    await request.put(`${api}/issues/${targetIssueId}/subgroup`, {
-      data: { subgroup_id: originalSubgroupId },
-    });
+  const prep = await Prep.open(playwright, testInfo, ADMIN_STATE);
+  const current = targetAllocId ? (await prep.row(scenarioId, PROJECT)).subgroup_ids ?? [] : [];
+  if (current.length > 1) {
+    await prep.call('PUT', `/backlog/project-groups/${PROJECT}`, { ...QUARTER, subgroup_ids: [originalGroupId], previous: current });
+    await prep.estimate(PROJECT, { ...QUARTER, scenario: scenarioId }, PROJECT_HOURS);
   }
   if (ungroupedId) {
     if (fabricated && originalShareRecord) {
@@ -169,10 +159,8 @@ test.afterAll(async ({ playwright }, testInfo) => {
     }
   }
   // Ролик возвращал сценарий в черновик — снова утверждаем, как было в демо-базе.
-  if (scenarioWasApproved) {
-    await request.post(`${api}/planning/scenarios/${scenarioId}/approve`);
-  }
-  await request.put(`${api}/auth/me/teams`, { data: { teams: [HOME_TEAM], subgroups: [] } });
+  if (scenarioId) await prep.approve(scenarioId);
+  await prep.close();
   await request.dispose();
 });
 
@@ -210,7 +198,7 @@ test('scenario-groups', async ({ page }) => {
 
   const sectionHeader = backlogCard.locator('[data-tour="planning-subgroup-section"]').first();
   await expect(sectionHeader).toBeVisible({ timeout: 15_000 });
-  await d.caption('Список задач разбит по группам команды');
+  await d.caption('Список проектов разбит по группам команды');
   await d.show(sectionHeader);
   await d.pause(2400);
 
@@ -218,35 +206,50 @@ test('scenario-groups', async ({ page }) => {
   await expect(row).toBeVisible();
   await row.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   await d.pause(600);
-  // У команды с делением третий select строки — «Группа» (после аналитика и разработчика).
-  const groupSelect = row.locator(':scope > div > div > .ant-select').nth(2);
-  await d.click(groupSelect, 'Колонка «Группа» — у задачи есть своя группа');
-  await d.waitVoice();
-  const dropdown = page.locator('.ant-select-dropdown:visible');
-  const newGroupName = subgroups.find((g) => g.id === newSubgroupId)!.name;
-  await expect(dropdown.locator('.ant-select-item-option').first()).toBeVisible({ timeout: 10_000 });
+  const groupName = (id: string) => subgroups.find((g) => g.id === id)!.name;
   await d.click(
-    dropdown.locator('.ant-select-item-option', { hasText: newGroupName }),
-    `Смените группу задачи на «${newGroupName}»`,
+    row.getByRole('button', { name: `Группы проекта ${PROJECT}` }),
+    'Проект ведут две группы? Нажмите на группу в его строке',
   );
-  await expect(groupSelect).toContainText(newGroupName);
+  const groups = page.locator('.ant-modal', { hasText: 'Группы проекта' });
+  await expect(groups).toBeVisible();
+  await d.waitVoice();
+  await d.click(groups.locator('label.ant-checkbox-wrapper', { hasText: groupName(newGroupId) }), `Добавьте вторую группу — «${groupName(newGroupId)}»`);
+  await d.waitVoice();
+  await d.click(groups.getByRole('button', { name: 'Сохранить' }), 'Сохраните выбор');
+  await expect(groups).toBeHidden();
   await page.mouse.move(700, 120);
-  await d.caption('Задача перешла в секцию другой группы');
-  await d.pause(2500);
 
-  const resourceGroupsAfter = page.locator('[data-tour="planning-resource-subgroups"]');
-  await d.caption('Часы задачи сразу учтены в новой группе');
-  await page.evaluate(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    for (const el of document.querySelectorAll<HTMLElement>('*')) {
-      if (el.scrollTop > 0 && /(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY)) {
-        el.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }
-  });
-  await d.pause(1200);
-  await d.show(resourceGroupsAfter);
-  await d.pause(2700);
+  const shared = backlogCard.locator('[data-tour="planning-subgroup-section"]', { hasText: 'Общие проекты' });
+  await expect(shared).toBeVisible({ timeout: 15_000 });
+  await toTop(d, shared);
+  await d.caption('Проект перешёл в секцию «Общие проекты»');
+  await d.show(shared);
+  await d.waitVoice();
+
+  // Часы общего проекта делятся между группами.
+  await d.click(row.getByRole('button', { name: `Оценка команды ${PROJECT}` }), 'Теперь разделите часы. Нажмите «Оценка»');
+  const estimate = page.locator('.ant-modal', { hasText: 'Оценка проекта на квартал' });
+  await expect(estimate).toBeVisible();
+  const order = subgroups.map((g) => g.id).filter((id) => id === originalGroupId || id === newGroupId);
+  for (const [i, id] of order.entries()) {
+    const name = groupName(id);
+    await setNumber(d, estimate.getByLabel(`${name} АН`, { exact: true }), SPLIT[i].analyst, i ? 'Затем второй. Если работ нет, поставьте ноль' : 'Введите часы первой группы');
+    await setNumber(d, estimate.getByLabel(`${name} ПР`, { exact: true }), SPLIT[i].dev);
+  }
+  const sum = estimate.getByText(/Итого по проекту/);
+  await expect(sum).toContainText('160');
+  await d.caption('Сумма по группам — это и есть часы проекта');
+  await d.show(sum);
+  await d.waitVoice();
+  await d.click(estimate.getByRole('button', { name: 'Сохранить оценку' }));
+  await expect(estimate).toBeHidden();
+  await page.mouse.move(700, 120);
+
+  const roleCard = page.locator('.ant-card', { hasText: 'Ресурс по ролям' });
+  await d.caption('Каждой группе досталась своя часть часов');
+  await d.show(roleCard);
+  await d.pause(1800);
 
   const peopleCard = page.locator('.ant-card', { hasText: 'По сотрудникам' });
   const sharedTag = peopleCard.locator('.ant-tag', { hasText: /^(общий|в группе)/ });
@@ -259,8 +262,9 @@ test('scenario-groups', async ({ page }) => {
   const alert = page.locator('.ant-alert', { hasText: 'сценарий нельзя утвердить' });
   await expect(alert).toBeVisible({ timeout: 10_000 });
   await d.caption('Пока у кого-то из команды нет группы — утвердить сценарий нельзя');
+  await toTop(d, alert, 150);
   await d.show(alert);
-  await d.pause(2000);
+  await d.waitVoice();
 
   const approveWrap = page.locator('span', { has: page.locator('[data-tour="planning-approve"]') });
   await approveWrap.hover();
@@ -269,11 +273,11 @@ test('scenario-groups', async ({ page }) => {
   await expect(tooltip).toBeVisible({ timeout: 5_000 });
   await d.caption('Кнопка «Утвердить» подскажет, кого именно поправить');
   await d.show(tooltip);
-  await d.pause(2000);
+  await d.waitVoice();
+  await d.pause(800);
   await page.mouse.move(700, 500);
 
   const nameLink = alert.getByText(ungroupedName, { exact: true });
-  await d.waitVoice();
   await d.click(nameLink, `Нажмите на имя «${ungroupedName}»`);
   const drawer = page.locator('.ant-drawer-open');
   await expect(drawer).toBeVisible({ timeout: 10_000 });

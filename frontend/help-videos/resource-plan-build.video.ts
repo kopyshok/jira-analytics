@@ -4,11 +4,12 @@
 // цвета) → карточка фазы (разбор расчёта) → «Загрузка сотрудников по дням».
 // Данные готовятся в beforeAll — запись идёт с момента открытия окна.
 import { expect, test } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { Director } from './director.ts';
 import { TEAM } from './rp-setup.ts';
 
 type Scenario = { id: string; name: string; quarter: string | null; year: number | null };
-type Plan = { id: string; scenario_id: string | null };
 
 const OTHER_TEAM = 'Команда Эта';
 let scenarioLabel = '';
@@ -47,12 +48,11 @@ test.beforeAll(async ({ playwright }, testInfo) => {
   scenarioLabel = `${scenario.quarter} ${scenario.year} — ${scenario.name}`;
 
   // Существующий план сценария удаляем — ролик строит план заново, с нуля.
-  for (let i = 0; i < 20; i++) {
-    const plans: Plan[] = await (await request.get(`${rp}/resource-plans`, { params: { team: TEAM } })).json();
-    const plan = plans.find((p) => p.scenario_id === scenario.id);
-    if (!plan) break;
-    ok(await request.delete(`${rp}/resource-plans/${plan.id}`));
-  }
+  // Удаления плана в сервисе нет, поэтому — прямо в рабочей копии демо-базы.
+  const db = new DatabaseSync(fileURLToPath(new URL(`../../data/demo_run_${process.env.VIDEOS_BACKEND_PORT ?? '8012'}.db`, import.meta.url)));
+  db.exec('PRAGMA busy_timeout=5000');
+  db.prepare('DELETE FROM resource_plans WHERE scenario_id = ?').run(scenario.id);
+  db.close();
 
   await request.dispose();
 });

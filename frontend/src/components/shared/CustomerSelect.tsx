@@ -23,6 +23,7 @@ export default function CustomerSelect({ label, title, value, options, onChange 
       placeholder="Заказчик…"
       allowClear
       value={value ?? undefined}
+      labelRender={({ value: name }) => name}
       popupMatchSelectWidth={280}
       showSearch={{ searchValue: query, onSearch: setQuery, filterOption: false }}
       options={canAdd ? [...matches, { value: name, label: `Указать «${name}»` }] : matches}

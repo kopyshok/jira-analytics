@@ -1,31 +1,16 @@
 // Ролик «Как назначить разработчика в сценарии»: утверждённый сценарий квартала
-// возвращаем в черновик → в строке назначаем аналитика и разработчика (группы
+// возвращаем в черновик → в строке проекта назначаем аналитика и разработчика (группы
 // «Из Jira / Моя команда / Другие команды», загрузка %, взаимная блокировка) →
 // «Утвердить» → «Диаграмма» → «Распределить» → разработчик сам встал на фазу
-// «Разработка» этой же задачи.
+// «Разработка» этого же проекта.
 import { expect, test } from '@playwright/test';
 import { Director } from './director.ts';
 import { phaseBar } from './rp-setup.ts';
+import { approveOnCamera, Prep } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
-
-interface ScenarioItem {
-  id: string;
-  year: number | null;
-  quarter: string | null;
-  team: string | null;
-  status: 'draft' | 'approved';
-}
-
-interface AllocationItem {
-  id: string;
-  backlog_item_id: string;
-  included: boolean;
-  estimate_dev_hours: number | null;
-  override_estimate_dev_hours: number | null;
-  assignee_employee_id: string | null;
-  developer_employee_id: string | null;
-}
+/** Проект с часами анализа и разработки в сценарии Q4 2026. */
+const PROJECT = 'PRH-33428';
 
 type Candidate = { employee_id: string; display_name: string; role: string | null };
 type CandidateGroup = { key: string; label: string; employees: Candidate[] };
@@ -39,62 +24,37 @@ let dev: Candidate | undefined;
 // Данные готовим до открытия окна: запись идёт с момента создания страницы,
 // подготовка внутри теста дала бы секунды тёмного экрана в начале ролика.
 test.beforeAll(async ({ playwright }, testInfo) => {
-  const api = `${String(testInfo.config.metadata.backendUrl)}/api/v1`;
-  const request = await playwright.request.newContext({
-    storageState: testInfo.project.use.storageState as string,
-  });
-  const getJson = async <T,>(url: string): Promise<T> => {
-    const res = await request.get(url);
-    expect(res.ok(), url).toBeTruthy();
-    return (await res.json()) as T;
-  };
-
-  const scenarios = await getJson<ScenarioItem[]>(
-    `${api}/planning/scenarios?teams=${encodeURIComponent(TEAM)}`,
-  );
-  const scenario = scenarios.find((s) => s.team === TEAM && s.year === 2026 && s.quarter === 'Q4');
-  expect(scenario, `нет сценария Q4 2026 команды ${TEAM}`).toBeTruthy();
-  scenarioId = scenario!.id;
-
+  const prep = await Prep.open(playwright, testInfo);
+  await prep.header(TEAM, 2026, 4);
   // Выбирать людей можно только в черновике — утверждённый возвращаем на время видео,
   // в конце снова утвердим (см. test ниже).
-  if (scenario!.status !== 'draft') {
-    const res = await request.post(`${api}/planning/scenarios/${scenarioId}/revert-to-draft`);
-    expect(res.ok()).toBeTruthy();
-  }
-
-  const allocs = await getJson<AllocationItem[]>(`${api}/planning/scenarios/${scenarioId}/allocations`);
-  const alloc = allocs.find(
-    (a) => a.included && (a.override_estimate_dev_hours ?? a.estimate_dev_hours ?? 0) > 0,
-  );
-  expect(alloc, 'нет подходящей строки сценария').toBeTruthy();
-  allocId = alloc!.id;
-  backlogItemId = alloc!.backlog_item_id;
+  const scenario = await prep.scenario(TEAM, 2026, 4);
+  scenarioId = scenario.id;
+  await prep.draft(scenario);
+  const alloc = await prep.row(scenarioId, PROJECT);
+  allocId = alloc.id;
+  backlogItemId = alloc.backlog_item_id;
 
   // Снимаем текущих аналитика и разработчика строки — в ролике их выбирают заново.
-  if (alloc!.assignee_employee_id) {
-    const r = await request.patch(
-      `${api}/planning/scenarios/${scenarioId}/allocations/${allocId}/assignee`,
-      { data: { assignee_employee_id: null } },
-    );
-    expect(r.ok()).toBeTruthy();
-  }
-  if (alloc!.developer_employee_id) {
-    const r = await request.patch(
-      `${api}/planning/scenarios/${scenarioId}/allocations/${allocId}/developer`,
-      { data: { developer_employee_id: null } },
-    );
-    expect(r.ok()).toBeTruthy();
+  const people = alloc as typeof alloc & { assignee_employee_id: string | null; developer_employee_id: string | null };
+  for (const [path, field] of [['assignee', 'assignee_employee_id'], ['developer', 'developer_employee_id']] as const) {
+    if (!people[field]) continue;
+    await prep.call('PATCH', `/planning/scenarios/${scenarioId}/allocations/${allocId}/${path}`, {
+      [field]: null, previous: people[field],
+    });
   }
 
-  const analystGroups = await getJson<CandidateGroup[]>(
-    `${api}/planning/scenarios/${scenarioId}/assignee-candidates?backlog_item_id=${backlogItemId}&phase=analyst`,
+  const analystGroups = await prep.call<CandidateGroup[]>(
+    'GET',
+    `/planning/scenarios/${scenarioId}/assignee-candidates?backlog_item_id=${backlogItemId}&phase=analyst`,
   );
-  analyst = (analystGroups.find((g) => g.key === 'team')?.employees ?? [])[0];
+  const analysts = analystGroups.filter((g) => g.key !== 'other').flatMap((g) => g.employees);
+  analyst = analysts.find((e) => e.role?.toLowerCase() === 'analyst') ?? analysts[0];
   expect(analyst, 'в команде некого назначить аналитиком').toBeTruthy();
 
-  const devGroups = await getJson<CandidateGroup[]>(
-    `${api}/planning/scenarios/${scenarioId}/assignee-candidates?backlog_item_id=${backlogItemId}&phase=dev`,
+  const devGroups = await prep.call<CandidateGroup[]>(
+    'GET',
+    `/planning/scenarios/${scenarioId}/assignee-candidates?backlog_item_id=${backlogItemId}&phase=dev`,
   );
   const devTeam = devGroups.find((g) => g.key === 'team')?.employees ?? [];
   dev =
@@ -102,7 +62,14 @@ test.beforeAll(async ({ playwright }, testInfo) => {
     devTeam.find((e) => e.employee_id !== analyst!.employee_id);
   expect(dev, 'в команде некого назначить разработчиком').toBeTruthy();
 
-  await request.dispose();
+  await prep.close();
+});
+
+test.afterAll(async ({ playwright }, testInfo) => {
+  const prep = await Prep.open(playwright, testInfo);
+  await prep.approve(scenarioId);
+  await prep.header(TEAM, 2026, 3);
+  await prep.close();
 });
 
 test('scenario-developer', async ({ page }) => {
@@ -127,14 +94,13 @@ test('scenario-developer', async ({ page }) => {
   await row.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   await d.pause(900);
 
-  // Аналитик — первый select ячейки строки, разработчик — второй; у команды
-  // без деления на группы колонки «Группа» нет.
-  const cells = row.locator(':scope > div > div > .ant-select');
-  const analystSelect = cells.nth(0);
-  const devSelect = cells.nth(1);
+  const personSelect = (label: string) =>
+    row.locator('.ant-select', { has: page.locator(`[aria-label="${label}"]`) }).first();
+  const analystSelect = personSelect('Аналитик');
+  const devSelect = personSelect('Разработчик');
   const dropdown = page.locator('.ant-select-dropdown:visible');
 
-  await d.click(analystSelect, 'Назначьте аналитика — кто ведёт анализ задачи');
+  await d.click(analystSelect, 'Назначьте аналитика — кто ведёт анализ проекта');
   await expect(dropdown.locator('.ant-select-item-option').first()).toBeVisible({ timeout: 20_000 });
   await d.caption('Список поделён на группы: «Из Jira», «Моя команда», «Другие команды»');
   await d.show(dropdown.locator('.rc-virtual-list'));
@@ -158,7 +124,7 @@ test('scenario-developer', async ({ page }) => {
   await page.keyboard.type(analystSurname, { delay: 100 });
   const busy = dropdown.locator('.ant-select-item-option-disabled', { hasText: 'уже аналитик этой задачи' });
   await expect(busy).toBeVisible();
-  await d.caption('Один человек не может быть и аналитиком, и разработчиком задачи');
+  await d.caption('Один человек не может быть и аналитиком, и разработчиком проекта');
   await d.show(busy);
   await d.pause(600);
   await d.waitVoice();
@@ -170,7 +136,7 @@ test('scenario-developer', async ({ page }) => {
   await expect(devSelect).toContainText(dev!.display_name);
   await page.mouse.move(700, 120);
 
-  await d.caption('Разработчик задачи назначен');
+  await d.caption('Разработчик проекта назначен');
   await d.show(devSelect);
   await d.pause(1600);
 
@@ -192,9 +158,7 @@ test('scenario-developer', async ({ page }) => {
   await d.show(roleCard);
   await d.pause(2200);
 
-  await d.click(page.locator('[data-tour="planning-approve"]'), 'Нажмите «Утвердить»');
-  await expect(page.locator('.ant-badge-status-text', { hasText: 'Утверждён' })).toBeVisible({ timeout: 15_000 });
-  await d.pause(900);
+  await approveOnCamera(d, page);
 
   await d.click(page.getByRole('button', { name: 'Диаграмма' }), 'Откройте «Диаграмма»');
   await expect(page.locator('[data-tour="rp-gantt"]')).toBeVisible({ timeout: 20_000 });
@@ -206,7 +170,7 @@ test('scenario-developer', async ({ page }) => {
 
   const bar = phaseBar(page, { backlog_item_id: backlogItemId, phase: 'dev', part_number: 1 });
   await expect(bar).toBeVisible({ timeout: 20_000 });
-  await d.click(bar, 'Откройте фазу «Разработка» этой задачи');
+  await d.click(bar, 'Откройте фазу «Разработка» этого проекта');
   const drawer = page.locator('.ant-drawer-open .ant-drawer-section');
   await expect(drawer).toBeVisible();
   const employeeField = drawer

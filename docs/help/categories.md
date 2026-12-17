@@ -18,6 +18,8 @@ Jira присылает в систему сотни задач каждый к�
 
 [Как инициатива попадает в сценарий](video:category-to-scenario)
 
+[Как отметить этапы проекта: Discovery и Delivery](video:project-stages)
+
 [Как разобрать часы без категории прямо из отчёта](video:analytics-categorize)
 
 ---

@@ -1,9 +1,10 @@
 // Ролик «Как собрать сценарий квартала»: «Новый сценарий» на свободный квартал
 // (название и команда подставились) → «Правила» → копия правил прошлого
-// квартала → «Распределение»: галочки, «На бэклог» тает, дефицит по роли
-// появляется и уходит, приоритет (число, стрелки, очистка), «поднимать наверх».
+// квартала → «Распределение»: проект без часов → «Оценка» → галочки, «На бэклог» тает,
+// дефицит по роли появляется и уходит, «поднимать наверх».
 import { expect, test } from '@playwright/test';
 import { Director } from './director.ts';
+import { Prep, setNumber } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
 
@@ -21,15 +22,14 @@ interface ApprovedScenario {
   quarter: string | null;
 }
 
-interface AllocLite {
-  id: string;
-  estimate_analyst_hours: number | null;
-  estimate_dev_hours: number | null;
-  estimate_qa_hours: number | null;
-}
-
-const totalHrs = (a: AllocLite): number =>
-  (a.estimate_analyst_hours ?? 0) + (a.estimate_dev_hours ?? 0) + (a.estimate_qa_hours ?? 0);
+/** Проект, который оценивают в кадре. */
+const ESTIMATED = 'PRH-33471';
+/** Эти проекты команда оценила заранее; последний требует тестировщика, которого в команде нет. */
+const READY = [
+  { key: 'PRH-33067', hours: { analyst: 40, dev: 80, qa: 0 } },
+  { key: 'PRH-33058', hours: { analyst: 24, dev: 60, qa: 0 } },
+  { key: 'PRH-33056', hours: { analyst: 32, dev: 56, qa: 24 } },
+];
 
 let freeYear = 0;
 let freeQuarter = 0;
@@ -69,6 +69,11 @@ test.beforeAll(async ({ playwright }, testInfo) => {
   sourceScenario = withPeriod.sort((a, b) => `${a.year} ${a.quarter}`.localeCompare(`${b.year} ${b.quarter}`)).at(-1)!;
 
   await request.dispose();
+
+  // Оценки проектов на новый квартал — до создания сценария: черновик возьмёт их сам.
+  const prep = await Prep.open(playwright, testInfo);
+  for (const { key, hours } of READY) await prep.estimate(key, { team: TEAM, year: freeYear, quarter: freeQuarter }, hours);
+  await prep.close();
 });
 
 test.afterAll(async ({ playwright }, testInfo) => {
@@ -126,7 +131,7 @@ test('scenario-create', async ({ page }) => {
   await expect(modal).toBeHidden();
 
   await expect(page.getByText(`Q${freeQuarter} ${freeYear}`, { exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Черновик')).toBeVisible();
+  await expect(page.locator('.ant-badge-status-text', { hasText: 'Черновик' })).toBeVisible();
 
   const createdUrl = new URL(page.url());
   createdScenarioId = createdUrl.searchParams.get('scenario');
@@ -150,21 +155,21 @@ test('scenario-create', async ({ page }) => {
   await d.click(popover.getByRole('button', { name: 'Скопировать' }));
   await expect(page.getByText(/Скопировано правил/)).toBeVisible({ timeout: 10_000 });
 
-  await d.caption('Правила скопированы — ресурс на задачи уменьшился');
+  await d.caption('Правила скопированы — часов на проекты стало меньше');
   await d.show(rulesCard);
   await d.pause(1400);
 
-  // === Распределение: галочки, «На бэклог», дефицит ===
+  // === Распределение ===
   await d.click(page.locator('[data-tour="planning-tab-distribution"]'), 'Откройте «Распределение»');
 
   const allocsRes = await page.request.get(`${api}/api/v1/planning/scenarios/${createdScenarioId}/allocations`);
   expect(allocsRes.ok()).toBeTruthy();
-  const allocs: AllocLite[] = await allocsRes.json();
-  // По возрастанию часов: дефицит (если вообще случится) набежит постепенно,
-  // от нескольких задач, а не от одной огромной — тогда снятие последней
-  // гарантированно вернёт баланс, а не оставит дефицит от первой же строки.
-  const byHoursAsc = [...allocs].filter((a) => totalHrs(a) > 0).sort((a, b) => totalHrs(a) - totalHrs(b));
-  expect(byHoursAsc.length, 'в бэклоге нет задач с часами').toBeGreaterThan(0);
+  const allocs = (await allocsRes.json()) as { id: string; jira_key: string | null }[];
+  const rowOf = (key: string) => {
+    const found = allocs.find((a) => a.jira_key === key);
+    expect(found, `в новом сценарии нет проекта ${key}`).toBeTruthy();
+    return page.locator(`[data-flip-wrapper][data-alloc-id="${found!.id}"] .backlog-row`);
+  };
 
   const badge = page.locator('[data-testid="scenario-deficit-badge"]');
   const roleCard = page.locator('.ant-card', { hasText: 'Ресурс по ролям' });
@@ -172,84 +177,61 @@ test('scenario-create', async ({ page }) => {
   // одновременно) — берём тот, что сейчас показан.
   const resourceRow = page.locator('div[aria-hidden="false"]', { hasText: 'На бэклог' }).first();
 
-  await d.caption('Отмечайте галочками задачи квартала');
-  // Клик по центру всей широкой строки (.backlog-row) иногда попадает не по
-  // пустому месту, а по ячейке «Аналитик»/«Разработчик» — те гасят всплытие
-  // клика к строке и открывают свой список вместо переключения галочки.
-  // Кликаем прицельно по самой галочке — там нет такой ловушки.
-  const checkedIds: string[] = [];
-  for (const a of byHoursAsc.slice(0, 6)) {
-    const row = page.locator(`[data-flip-wrapper][data-alloc-id="${a.id}"] .backlog-row`);
-    const checkbox = row.locator('.ant-checkbox');
-    await d.click(checkbox);
-    await expect(row.locator('input[type="checkbox"]')).toBeChecked({ timeout: 5_000 });
-    checkedIds.push(a.id);
-    await d.pause(400);
-    // Останавливаемся не раньше второй отмеченной задачи — иначе демонстрация
-    // снятия дефицита оставит список пустым.
-    if (checkedIds.length >= 2 && (await badge.isVisible())) break;
-  }
-  expect(checkedIds.length, 'ни одна задача не была отмечена').toBeGreaterThan(0);
+  // === Оценка проекта на квартал ===
+  const first = rowOf(ESTIMATED);
+  await expect(first).toBeVisible();
+  await d.caption('Одна строка — один проект. Сначала оцените его на квартал');
+  await d.show(first.getByText('Нет оценки на квартал'));
+  await d.waitVoice();
+  await d.click(first.getByRole('button', { name: `Оценка команды ${ESTIMATED}` }), 'Нажмите «Оценка» в строке проекта');
+  const estimate = page.locator('.ant-modal', { hasText: 'Оценка проекта на квартал' });
+  await expect(estimate).toBeVisible();
+  await setNumber(d, estimate.getByLabel('Проект АН'), 50, 'Введите часы команды на этот квартал: сначала аналитика');
+  await setNumber(d, estimate.getByLabel('Проект ПР'), 70, 'Затем разработчика');
+  await d.waitVoice();
+  await d.click(estimate.getByRole('button', { name: 'Сохранить оценку' }), 'Сохраните оценку');
+  await expect(estimate).toBeHidden();
+  await expect(first.getByText('120 ч')).toBeVisible({ timeout: 10_000 });
+  await d.caption('Часы проекта появились в строке');
+  await d.show(first.getByText('120 ч'));
+  await d.waitVoice();
 
-  await d.caption('Остаток ресурса тает по мере включения задач');
+  // === Галочки ===
+  // Кликаем прицельно по галочке: в центре строки — поля «Аналитик» и «Разработчик».
+  const toggle = async (key: string, on: boolean, caption?: string) => {
+    const row = rowOf(key);
+    await d.click(row.locator('.ant-checkbox'), caption);
+    await expect(row.locator('input[type="checkbox"]')).toBeChecked({ checked: on, timeout: 5_000 });
+    await d.pause(300);
+  };
+  await toggle(ESTIMATED, true, 'Отметьте галочками проекты квартала');
+  await toggle(READY[0].key, true);
+  await toggle(READY[1].key, true);
+
+  await d.caption('Остаток времени команды тает с каждым проектом');
   await d.show(resourceRow);
-  await d.pause(1400);
-
+  await d.waitVoice();
   await d.caption('Справа сразу видно нагрузку команды по ролям');
   await d.show(roleCard);
-  await d.pause(1400);
+  await d.waitVoice();
 
-  if (await badge.isVisible()) {
-    await d.caption('Роли не хватает часов — появилась метка дефицита');
-    await d.show(badge);
-    await d.pause(1600);
+  await toggle(READY[2].key, true, 'Добавим проект, которому нужен тестировщик');
+  await expect(badge).toBeVisible();
+  await d.caption('Роли не хватает часов — появилась метка дефицита');
+  await d.show(badge);
+  await d.waitVoice();
+  await toggle(READY[2].key, false, 'Снимите отметку — дефицит уходит');
+  await expect(badge).toBeHidden();
+  await d.waitVoice();
 
-    // Снимаем задачи с конца, пока дефицит не исчезнет — но хотя бы одну
-    // оставляем отмеченной для дальнейшей демонстрации приоритета.
-    let firstRemoval = true;
-    while ((await badge.isVisible()) && checkedIds.length > 1) {
-      const id = checkedIds[checkedIds.length - 1];
-      const row = page.locator(`[data-flip-wrapper][data-alloc-id="${id}"] .backlog-row`);
-      await d.click(row.locator('.ant-checkbox'), firstRemoval ? 'Снимите задачу — дефицит уходит' : undefined);
-      await expect(row.locator('input[type="checkbox"]')).not.toBeChecked({ timeout: 5_000 });
-      checkedIds.pop();
-      firstRemoval = false;
-      await d.pause(500);
-    }
-    await d.pause(600);
-  }
-  expect(checkedIds.length, 'не осталось отмеченных задач').toBeGreaterThan(0);
-
-  // === Приоритет: число, стрелки, очистка поля ===
-  const includedRow = page.locator(`[data-flip-wrapper][data-alloc-id="${checkedIds[0]}"] .backlog-row`);
-  const priorityInput = includedRow.locator('.backlog-priority-input input');
-  await d.click(priorityInput, 'Поменяйте приоритет задачи числом');
-  await priorityInput.press('Control+A');
-  await priorityInput.pressSequentially('3', { delay: 90 });
-  await priorityInput.press('Tab');
-  await d.pause(500);
-
-  await d.click(
-    includedRow.getByRole('button', { name: 'Приоритет: прибавить 1' }),
-    'Стрелки прибавляют или убавляют приоритет на единицу',
-  );
-  await expect(priorityInput).toHaveValue('4');
-  await d.pause(400);
-  await d.click(includedRow.getByRole('button', { name: 'Приоритет: убавить 1' }));
-  await expect(priorityInput).toHaveValue('3');
-  await d.pause(400);
-
-  await d.click(priorityInput, 'Если стереть число, вернётся прежнее');
-  await priorityInput.press('Control+A');
-  await priorityInput.press('Delete');
-  await priorityInput.press('Tab');
-  await expect(priorityInput).toHaveValue('3');
-  await d.pause(1000);
+  await d.caption('Порядок подскажет приоритет проекта. Он задаётся в «Целевых задачах»');
+  await d.show(first.locator('strong[title^="Приоритет"]'));
+  await d.waitVoice();
 
   // === «поднимать наверх» ===
   await d.click(
     page.locator('[data-tour="planning-lift-toggle"] .ant-switch'),
-    'Переключатель «поднимать наверх» ставит отмеченные задачи выше',
+    'Переключатель «поднимать наверх» ставит отмеченные проекты выше',
   );
   await d.pause(1200);
 

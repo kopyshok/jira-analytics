@@ -1,7 +1,7 @@
 // Ролик «Как пересмотреть сценарий в середине квартала»: у утверждённого
 // сценария новый отпуск сотрудника (заведён через «Ресурсы») показывает полосу
-// «Доступность изменилась» → «Пересмотреть сценарий» → переоценка переходящей
-// задачи → «Утвердить» снова (новая ревизия) → «История» (состав и доступность
+// «Доступность изменилась» → «Пересмотреть сценарий» → «Оценка» проекта меняется
+// с учётом прошлых кварталов → «Утвердить» снова (новая ревизия) → «История» (состав и доступность
 // по ревизиям) → «Сравнить» с другим сценарием → «Экспорт». В конце сценарий
 // остаётся утверждён, отпуск убран.
 // Кнопку «Diff» сознательно не показываем: она сравнивает черновик с первым по
@@ -13,27 +13,11 @@ import { expect, test } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Director } from './director.ts';
+import { approveOnCamera, Prep, setNumber } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
-
-// Категория ворклога → роль (подмножество app/services/continuation_service.py
-// CATEGORY_TO_ROLE — только чтобы найти задачу, куда можно положить «прошлое»
-// списание для фабрикации метки «⚠ продолжение», см. ниже.
-const CATEGORY_TO_ROLE: Record<string, 'analyst' | 'dev' | 'qa'> = {
-  analysis: 'analyst',
-  business_analysis: 'analyst',
-  consult: 'analyst',
-  support_consultation: 'analyst',
-  development: 'dev',
-  tech_debt: 'dev',
-  testing: 'qa',
-};
-
-/** Путь к одноразовой копии базы этого прогона — та же, что открывает бэкенд. */
-function runDbPath(): string {
-  const port = process.env.VIDEOS_BACKEND_PORT ?? '8012';
-  return fileURLToPath(new URL(`../../data/demo_run_${port}.db`, import.meta.url));
-}
+/** Проект сценария Q4 2026: 160 часов, в прошлом квартале по нему уже списывали. */
+const PROJECT = 'PRH-33428';
 
 interface ScenarioItem {
   id: string;
@@ -42,20 +26,6 @@ interface ScenarioItem {
   quarter: string | null;
   team: string | null;
   status: 'draft' | 'approved';
-}
-
-interface AllocationItem {
-  id: string;
-  included: boolean;
-  override_estimate_analyst_hours: number | null;
-  override_estimate_dev_hours: number | null;
-  override_estimate_qa_hours: number | null;
-  override_estimate_opo_hours: number | null;
-}
-
-interface ContinuationRow {
-  is_continuation: boolean;
-  jira_estimate: { analyst: number; dev: number; qa: number; opo: number };
 }
 
 interface Employee {
@@ -76,21 +46,11 @@ interface Absence {
   end_date: string;
 }
 
-const ROLE_LABEL: Record<'analyst' | 'dev' | 'qa', string> = {
-  analyst: 'Аналитика',
-  dev: 'Разработка',
-  qa: 'Тестирование',
-};
-
 let scenarioId = '';
 let allocId = '';
-let roleLabel = '';
 let absenceEmployeeName = '';
 let absenceId = '';
 let compareScenarioName: string | null = null;
-let fabricatedWorklogId: string | null = null;
-let fabricatedCategoryIssueId: string | null = null;
-let fabricatedCategoryOriginal: string | null = null;
 
 // Данные готовим до открытия окна — запись идёт с момента создания страницы.
 test.beforeAll(async ({ playwright }, testInfo) => {
@@ -110,10 +70,18 @@ test.beforeAll(async ({ playwright }, testInfo) => {
   const scenario = scenarios.find((s) => s.team === TEAM && s.year === 2026 && s.quarter === 'Q4');
   expect(scenario, `нет сценария Q4 2026 команды ${TEAM}`).toBeTruthy();
   scenarioId = scenario!.id;
-  if (scenario!.status !== 'approved') {
-    const res = await request.post(`${api}/planning/scenarios/${scenarioId}/approve`);
-    expect(res.ok()).toBeTruthy();
-  }
+  // Демо-сценарий утверждён ещё по эпикам — переутверждаем по проектам, как делают теперь.
+  const prep = await Prep.open(playwright, testInfo);
+  await prep.header(TEAM, 2026, 4);
+  await prep.draft(scenario!);
+  // Прежние ревизии хранят эпики — без них «История» показывает состав по проектам.
+  const db = new DatabaseSync(fileURLToPath(new URL(`../../data/demo_run_${process.env.VIDEOS_BACKEND_PORT ?? '8012'}.db`, import.meta.url)));
+  db.exec('PRAGMA busy_timeout=5000');
+  db.prepare('DELETE FROM scenario_revision_items WHERE revision_id IN (SELECT id FROM scenario_revisions WHERE scenario_id = ?)').run(scenarioId);
+  db.close();
+  await prep.approve(scenarioId);
+  allocId = (await prep.row(scenarioId, PROJECT)).id;
+  await prep.close();
 
   // Второй сценарий для кнопки «Сравнить» — предыдущий квартал той же команды,
   // а если его нет, любой другой утверждённый сценарий команды.
@@ -123,93 +91,6 @@ test.beforeAll(async ({ playwright }, testInfo) => {
         (s.quarter === 'Q3' || s.quarter === 'Q2'),
     ) ?? scenarios.find((s) => s.team === TEAM && s.id !== scenarioId && s.status === 'approved');
   compareScenarioName = compareCandidate?.name ?? null;
-
-  // Строка с меткой «⚠ продолжение», ещё без переоценки — её и переоценим в ролике.
-  const [allocs, continuationFirst] = await Promise.all([
-    getJson<AllocationItem[]>(`${api}/planning/scenarios/${scenarioId}/allocations`),
-    getJson<{ info_by_allocation_id: Record<string, ContinuationRow> }>(
-      `${api}/planning/scenarios/${scenarioId}/continuation-info`,
-    ),
-  ]);
-  let continuation = continuationFirst;
-  let target = allocs.find((a) => {
-    const info = continuation.info_by_allocation_id[a.id];
-    return (
-      a.included &&
-      info?.is_continuation &&
-      a.override_estimate_analyst_hours == null &&
-      a.override_estimate_dev_hours == null &&
-      a.override_estimate_qa_hours == null &&
-      a.override_estimate_opo_hours == null
-    );
-  });
-
-  // Демо-квартал ещё не наступил (сегодня раньше его начала) — списаний из
-  // прошлого у задач нет вовсе, метка «⚠ продолжение» не появится ни у одной
-  // строки. Заводим её сами: списание за пределами квартала на задачу без
-  // переоценки (таблицы ворклогов нет в публичном API — пишем прямо в
-  // одноразовую копию базы этого прогона, как это делает prepare-db.ts).
-  // Категория задачи — по ней определяется роль списания — у корневых
-  // инициатив стоит «Квартальные задачи», а не вид работ; чтобы списание
-  // засчиталось, временно ставим корню вид работ «Разработка» и возвращаем
-  // исходное значение в afterAll.
-  if (!target) {
-    const db = new DatabaseSync(runDbPath());
-    db.exec('PRAGMA busy_timeout=5000');
-    try {
-      const rows = db
-        .prepare(
-          `SELECT sa.id AS alloc_id, i.id AS issue_id, i.assigned_category AS category
-           FROM scenario_allocations sa
-           JOIN backlog_items bi ON bi.id = sa.backlog_item_id
-           JOIN issues i ON i.id = bi.issue_id
-           WHERE sa.scenario_id = ? AND sa.included_flag = 1`,
-        )
-        .all(scenarioId) as { alloc_id: string; issue_id: string; category: string | null }[];
-      let candidate = rows.find((r) => r.category && CATEGORY_TO_ROLE[r.category]);
-      if (!candidate) {
-        candidate = rows[0];
-        expect(candidate, 'у сценария нет включённых строк со своей задачей').toBeTruthy();
-        fabricatedCategoryIssueId = candidate!.issue_id;
-        fabricatedCategoryOriginal = candidate!.category;
-        db.prepare('UPDATE issues SET assigned_category = ? WHERE id = ?').run(
-          'development',
-          fabricatedCategoryIssueId,
-        );
-      }
-      const employeeRow = db.prepare('SELECT id FROM employees LIMIT 1').get() as { id: string };
-      const now = new Date().toISOString().replace('T', ' ').replace('Z', '');
-      fabricatedWorklogId = `help-video-${candidate!.alloc_id}`;
-      db.prepare(
-        `INSERT INTO worklogs
-           (id, jira_worklog_id, started_at, hours, time_spent_seconds, issue_id, employee_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        fabricatedWorklogId,
-        `help-video-scenario-review-${candidate!.alloc_id}`,
-        '2026-09-20 10:00:00',
-        8,
-        28_800,
-        candidate!.issue_id,
-        employeeRow.id,
-        now,
-        now,
-      );
-    } finally {
-      db.close();
-    }
-
-    continuation = await getJson<{ info_by_allocation_id: Record<string, ContinuationRow> }>(
-      `${api}/planning/scenarios/${scenarioId}/continuation-info`,
-    );
-    target = allocs.find((a) => continuation.info_by_allocation_id[a.id]?.is_continuation);
-  }
-
-  expect(target, 'нет переходящей задачи без переоценки').toBeTruthy();
-  allocId = target!.id;
-  const jira = continuation.info_by_allocation_id[allocId].jira_estimate;
-  const roleKey = (['dev', 'analyst', 'qa'] as const).find((r) => (jira[r] ?? 0) > 0) ?? 'analyst';
-  roleLabel = ROLE_LABEL[roleKey];
 
   // Отпуск сотруднику команды — появится полоса «Доступность изменилась».
   const resource = await getJson<{ employees: Employee[] }>(
@@ -260,21 +141,6 @@ test.afterAll(async ({ playwright }, testInfo) => {
     storageState: testInfo.project.use.storageState as string,
   });
   if (absenceId) await request.delete(`${api}/capacity/absences/${absenceId}`);
-  if (fabricatedWorklogId || fabricatedCategoryIssueId) {
-    const db = new DatabaseSync(runDbPath());
-    db.exec('PRAGMA busy_timeout=5000');
-    try {
-      if (fabricatedWorklogId) db.prepare('DELETE FROM worklogs WHERE id = ?').run(fabricatedWorklogId);
-      if (fabricatedCategoryIssueId) {
-        db.prepare('UPDATE issues SET assigned_category = ? WHERE id = ?').run(
-          fabricatedCategoryOriginal,
-          fabricatedCategoryIssueId,
-        );
-      }
-    } finally {
-      db.close();
-    }
-  }
   if (scenarioId) {
     const res = await request.get(`${api}/planning/scenarios/${scenarioId}`);
     if (res.ok()) {
@@ -282,6 +148,7 @@ test.afterAll(async ({ playwright }, testInfo) => {
       if (s.status !== 'approved') await request.post(`${api}/planning/scenarios/${scenarioId}/approve`);
     }
   }
+  await request.put(`${api}/users/me/period`, { data: { year: 2026, quarter: 3 } });
   await request.dispose();
 });
 
@@ -313,44 +180,32 @@ test('scenario-review', async ({ page }) => {
   await row.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   await d.pause(600);
 
-  const contTag = row.locator('.ant-tag', { hasText: '⚠ продолжение' });
-  await expect(contTag).toBeVisible();
-  await d.caption('У переходящей задачи — метка «продолжение»: пора переоценить остаток');
-  await d.show(contTag);
-  await d.pause(1400);
+  await d.click(row.getByRole('button', { name: `Оценка команды ${PROJECT}` }), 'Уточните часы проекта: нажмите «Оценка» в его строке');
+  const estimate = page.locator('.ant-modal', { hasText: 'Оценка проекта на квартал' });
+  await expect(estimate).toBeVisible();
+  const history = estimate.getByRole('region', { name: 'Часы проекта по кварталам' });
+  await expect(history).toBeVisible({ timeout: 10_000 });
+  await d.caption('Ниже видно, сколько часов команда планировала и списала раньше');
+  await d.show(history.locator('table').last());
+  await d.waitVoice();
 
-  await d.click(row.getByTitle('Переоценить план квартала'), 'Нажмите на карандаш рядом с названием');
-  const popover = page.locator('.ant-popover', { hasText: 'Оригинал Jira' });
-  await expect(popover).toBeVisible();
-  await d.caption('Видно, сколько уже списано в прошлых периодах');
-  await d.show(popover.getByText(/Списано в прошлых периодах/));
-  await d.pause(1600);
-
-  const roleRow = popover.locator('.ant-table-tbody tr', { hasText: roleLabel });
-  const input = roleRow.locator('input');
-  const current = Number(await input.inputValue()) || 0;
-  await d.click(input, `Проставьте остаток в «План Q» для роли «${roleLabel}»`);
-  await input.press('Control+A');
-  await input.pressSequentially(String(current + 8), { delay: 90 });
-  await d.pause(500);
-  await d.click(popover.getByRole('button', { name: 'Сохранить' }));
-  await expect(popover).toBeHidden();
+  await setNumber(d, estimate.getByLabel('Проект ПР'), 56, 'Исправьте часы этого квартала. Разработке нужно больше времени');
+  await d.waitVoice();
+  await d.click(estimate.getByRole('button', { name: 'Сохранить оценку' }));
+  await expect(estimate).toBeHidden();
   await page.mouse.move(700, 120);
+  const total = row.getByText('176 ч', { exact: true });
+  await expect(total).toBeVisible({ timeout: 10_000 });
+  await d.caption('Часы проекта обновились, нагрузка справа пересчиталась');
+  await d.show(total);
+  await d.waitVoice();
 
-  const overrideTag = row.locator('.ant-tag', { hasText: 'переоценка' });
-  await expect(overrideTag).toBeVisible({ timeout: 10_000 });
-  await d.caption('Метка сменилась на «переоценка», нагрузка справа пересчиталась');
-  await d.show(overrideTag);
-  await d.pause(2200);
-
-  await d.click(page.locator('[data-tour="planning-approve"]'), 'Нажмите «Утвердить» снова');
-  await expect(page.locator('.ant-badge-status-text', { hasText: 'Утверждён' })).toBeVisible({ timeout: 15_000 });
-  await d.pause(1000);
+  await approveOnCamera(d, page, 'Нажмите «Утвердить» снова');
 
   await d.click(page.getByRole('button', { name: 'История' }), 'Откройте «История»');
   const historyDrawer = page.locator('.ant-drawer-open', { hasText: 'История ревизий сценария' });
   await expect(historyDrawer).toBeVisible({ timeout: 10_000 });
-  await d.caption('Две последние ревизии: состав задач и доступность команды по месяцам');
+  await d.caption('Две последние ревизии: состав проектов и доступность команды по месяцам');
   await d.show(historyDrawer.locator('.ant-tag').first());
   await d.pause(1400);
   await d.show(historyDrawer.getByText('Доступность команды'));

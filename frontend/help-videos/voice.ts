@@ -34,6 +34,8 @@ const SAY: Say[] = [
   [/\b([Кк]) Jira\b/g, '$1 дж+ире'],
   [/\bJira\b/g, 'дж+ира'],
   [/\b(Excel|XLSX)\b/g, 'экс+ель'],
+  [/\bDiscovery\b/g, 'диск+авери'],
+  [/\bDelivery\b/g, 'дел+ивери'],
   [/\bPNG\b/g, 'пи эн джи'],
   [/\bKPI\b/g, 'кей пи ай'],
   [/\bОПЭ\b/g, 'о пэ э'],

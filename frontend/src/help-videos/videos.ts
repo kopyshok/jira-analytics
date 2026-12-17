@@ -28,6 +28,7 @@ export const VIDEOS: Record<string, VideoInfo> = Object.fromEntries([
   // Ресурсы, рабочий стол аналитика
   video('team-member-add', 'Как добавить сотрудника в команду'),
   video('absence-add', 'Как внести отпуск и увидеть сдвиг плана'),
+  video('absence-import', 'Как загрузить отпуска из Excel'),
   video('employee-transfer', 'Как перевести сотрудника в другую группу или команду'),
   video('capacity-team-grid', 'Как читать план и факт команды'),
   video('capacity-roles-desks', 'Как настроить роли и рабочий стол аналитика'),
@@ -36,15 +37,17 @@ export const VIDEOS: Record<string, VideoInfo> = Object.fromEntries([
   video('backlog-idea-add', 'Как завести идею и связать её с Jira'),
   video('backlog-planning-params', 'Как задать параметры планирования'),
   video('backlog-quarter-selection', 'Как отобрать задачи к кварталу'),
-  video('backlog-minor-multiteam', 'Как увидеть минорные изменения и кто взял общую задачу'),
+  video('backlog-minor-multiteam', 'Как увидеть минорные изменения и кто взял общий проект'),
+  video('project-stages', 'Как отметить этапы проекта: Discovery и Delivery'),
   // Сценарии
   video('scenario-create', 'Как собрать сценарий квартала'),
+  video('project-estimate', 'Как оценить проект и задать результат квартала'),
   video('scenario-rules', 'Как задать нормированные работы и вовлечённость'),
   video('scenario-approve', 'Как утвердить сценарий и что дальше'),
   video('scenario-developer', 'Как назначить разработчика в сценарии'),
   video('scenario-review', 'Как пересмотреть сценарий в середине квартала'),
   video('scenario-groups', 'Как вести сценарий команды с группами'),
-  video('scenario-multiteam', 'Как увидеть, какие команды уже взяли общую задачу'),
+  video('scenario-multiteam', 'Как увидеть, какие команды уже взяли общий проект'),
   video('involvement-fact', 'Как сверить план вовлечённости с фактом'),
   // Ресурсное планирование
   video('resource-plan-build', 'Как построить ресурсный план и прочитать его'),
@@ -65,6 +68,7 @@ export const VIDEOS: Record<string, VideoInfo> = Object.fromEntries([
   video('kpi-gaps', 'Как понять, почему в ведомости пусто'),
   // Настройки, синхронизация (администратор)
   video('settings-jira-connection', 'Как подключить Jira, проекты и поля'),
+  video('settings-project-stages', 'Как настроить этапы проектов'),
   video('sync-schedule-history', 'Как настроить автосинхронизацию'),
   video('settings-work-types', 'Как завести вид нормированных работ'),
   video('settings-team-groups', 'Как разделить команду на группы'),

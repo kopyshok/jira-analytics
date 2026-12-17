@@ -499,7 +499,7 @@ export default function BacklogPage() {
             placeholder="—"
             changeOnBlur={false}
             style={{ width: 50 }}
-            onPressEnter={event => event.currentTarget.blur()}
+            onPressEnter={event => (event.target as HTMLInputElement).blur()}
             onBlur={(event) => {
               const raw = event.currentTarget.value.trim();
               const next = raw === '' ? null : Number(raw);

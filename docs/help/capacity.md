@@ -25,6 +25,8 @@
 
 [Как внести отпуск и увидеть сдвиг плана](video:absence-add)
 
+[Как загрузить отпуска из Excel](video:absence-import)
+
 [Как перевести сотрудника в другую группу или команду](video:employee-transfer)
 
 [Как читать план и факт команды](video:capacity-team-grid)

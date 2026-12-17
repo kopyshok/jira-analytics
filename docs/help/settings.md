@@ -16,6 +16,8 @@
 
 [Как подключить Jira, проекты и поля](video:settings-jira-connection)
 
+[Как настроить этапы проектов](video:settings-project-stages)
+
 [Как завести вид нормированных работ](video:settings-work-types)
 
 [Как разделить команду на группы](video:settings-team-groups)

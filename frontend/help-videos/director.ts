@@ -175,6 +175,10 @@ export class Director {
    */
   async install(): Promise<void> {
     await this.page.addInitScript(overlayScript);
+    // Демо-база помечена как ждущая переезда на новую Jira, и кнопки обновления в ней погашены.
+    // У пользователей они работают — показываем обычное состояние (в базе ничего не меняем).
+    await this.page.route('**/api/v1/ui-config/jira-migration-state', (route) =>
+      route.fulfill({ json: { state: 'done', sync_blocked: false } }));
     await this.page.setContent('<body style="margin:0;background:#070a12"></body>');
   }
 
@@ -319,6 +323,26 @@ export class Director {
       box.y = Math.min(box.y, end.y);
       box.width = right - box.x;
       box.height = bottom - box.y;
+    }
+    if (aside) {
+      // Строка таблицы шире своей прокручиваемой области — рамка только по видимой части.
+      const [left, right] = await locator.evaluate((el) => {
+        let l = 0;
+        let r = window.innerWidth;
+        for (let p = el.parentElement; p; p = p.parentElement) {
+          if (getComputedStyle(p).overflowX === 'visible') continue;
+          const b = p.getBoundingClientRect();
+          l = Math.max(l, b.left);
+          r = Math.min(r, b.right);
+        }
+        return [l, r];
+      });
+      const from = Math.max(box.x, left);
+      const till = Math.min(box.x + box.width, right);
+      if (till - from > 20) {
+        box.x = from;
+        box.width = till - from;
+      }
     }
     const x = aside ? box.x + box.width - 10 : box.x + box.width / 2;
     const y = aside ? box.y + box.height + 16 : box.y + box.height / 2;

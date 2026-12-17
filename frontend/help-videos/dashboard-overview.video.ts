@@ -1,4 +1,5 @@
 // Ролик «Как провести утренний обзор команды»: Дашборд — «Проекты квартала»
+// («Результаты команд за квартал»: сколько обязательств выполнено),
 // (плашки «тишина»/перерасход, прогноз, KPI-плитки, «Настройка вида»),
 // «Нормированные работы» (перегруз сотрудника → Аналитика → назад),
 // «Ворклоги по категориям» и «Последний ворклог сотрудника», «Баланс часов
@@ -6,11 +7,54 @@
 // проговаривают связи: список проектов и план — из утверждённого сценария;
 // отпуска уменьшают норму в балансе часов.
 import { expect, test } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { Director } from './director.ts';
+import { toTop } from './scenario-prep.ts';
+import { Prep } from './scenario-prep.ts';
 
 const TEAM = 'Команда Альфа';
 const YEAR = 2026;
 const QUARTER = 3;
+
+/** Что команда обещала сдать за квартал: проект → его Delivery. Первые три уже сданы. */
+const PROMISES: [project: string, epic: string][] = [
+  ['PRH-33086', 'PRE-121758'],
+  ['PRH-33084', 'PRE-121755'],
+  ['PRH-28698', 'PRE-122796'],
+  ['PRH-33067', 'PRE-121738'],
+  ['PRH-33058', 'PRE-121760'],
+];
+const CLOSED_PROJECTS = PROMISES.slice(0, 3).map(([project]) => project);
+
+/**
+ * Демо-сценарий квартала утверждён ещё по эпикам и без результатов — переутверждаем его
+ * по проектам. Сданные проекты утверждали, пока они были в работе, поэтому на время
+ * утверждения возвращаем им рабочий статус.
+ */
+async function seedResults(prep: Prep): Promise<void> {
+  const port = process.env.VIDEOS_BACKEND_PORT ?? '8012';
+  const db = new DatabaseSync(fileURLToPath(new URL(`../../data/demo_run_${port}.db`, import.meta.url)));
+  db.exec('PRAGMA busy_timeout=5000');
+  const setStatus = db.prepare('UPDATE issues SET status = ?, status_category = ? WHERE key = ?');
+  const saved = CLOSED_PROJECTS.map((key) => ({
+    key,
+    ...(db.prepare('SELECT status, status_category FROM issues WHERE key = ?').get(key) as { status: string; status_category: string }),
+  }));
+  try {
+    for (const { key } of saved) setStatus.run('Разработка', 'indeterminate', key);
+    const scenario = await prep.scenario(TEAM, YEAR, QUARTER);
+    await prep.draft(scenario);
+    for (const [project, epic] of PROMISES) {
+      await prep.stage(epic, TEAM, 'delivery');
+      await prep.deliver(scenario.id, TEAM, project, epic);
+    }
+    await prep.approve(scenario.id);
+  } finally {
+    for (const s of saved) setStatus.run(s.status, s.status_category, s.key);
+    db.close();
+  }
+}
 
 interface ProjectItem {
   issue_key: string;
@@ -44,6 +88,10 @@ test.beforeAll(async ({ playwright }, testInfo) => {
 
   ok(await request.put(`${api}/auth/me/teams`, { data: { teams: [TEAM], subgroups: [] } }));
   ok(await request.put(`${api}/users/me/period`, { data: { year: YEAR, quarter: QUARTER } }));
+
+  const prep = await Prep.open(playwright, testInfo);
+  await seedResults(prep);
+  await prep.close();
 
   const projRes = await request.get(`${api}/analytics/dashboard/projects`, {
     params: { year: YEAR, quarter: QUARTER, teams: TEAM },
@@ -92,6 +140,13 @@ test('dashboard-overview', async ({ page }) => {
   await d.show(projectsWidget);
   await d.pause(500);
 
+  const results = projectsWidget.getByText('Результаты команд за квартал').locator('xpath=..');
+  await d.caption('Сверху — сколько обещанного команда уже сдала за квартал');
+  await d.show(results);
+  await d.pause(600);
+  await d.caption('Это результаты, которые вы выбрали в сценарии');
+  await d.pause(500);
+
   if (silentProjectTitle) {
     const row = projectsWidget.locator('[data-testid="dash-project-row"]', { hasText: silentProjectTitle });
     await d.caption('Плашка «тишина» — по проекту давно никто не списывал часы');
@@ -122,6 +177,7 @@ test('dashboard-overview', async ({ page }) => {
   const normWidget = page.locator('[data-tour="dash-normed"]');
   const employeeBlock = normWidget.locator('[data-testid="dash-norm-employee"]', { hasText: overloadedEmployeeName });
   await d.caption('Нормированные работы — план и факт по каждому сотруднику');
+  await toTop(d, normWidget, 110);
   await d.show(normWidget);
   await d.pause(500);
   const foreignBadge = normWidget.getByText(/чужие \d+ ч/).first();
