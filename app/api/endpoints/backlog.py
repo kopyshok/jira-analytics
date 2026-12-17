@@ -687,14 +687,22 @@ def _approved_project_context(
             candidates = [(project, sources), (jira_source(project, sources), sources)]
             if row.team == team and not row.is_multi_team:
                 candidates.append((project, {}))
+            # Заказчик — проектный, участников берём с первого источника, где они есть.
+            customer = next((c for s, m in candidates if s is project and (c := people_for(s, m).customer)), None)
             for source, mapping in candidates:
                 if source is None:
                     continue
                 current = people_for(source, mapping)
-                if current.assignee_display_name or current.developer_display_name or current.customer:
+                if current.assignee_display_name or current.developer_display_name:
                     row.current_people = StagePeople.model_validate(current, from_attributes=True)
-                    row.current_people.people_source_key = source.issue.key
                     break
+            else:
+                source = project
+                if customer:
+                    row.current_people = StagePeople()
+            if row.current_people is not None:
+                row.current_people.customer = customer
+                row.current_people.people_source_key = source.issue.key
 
 
 # === CRUD ===

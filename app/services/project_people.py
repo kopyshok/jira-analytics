@@ -162,8 +162,10 @@ def people_for(item: BacklogItem, sources: dict, roles_by_name=None) -> People:
     if isinstance(source, ProjectSource):
         record, ids = source.people, source.subgroup_ids
         group = ids[0] if ids and len(ids) == 1 else None
+        # Заказчик — свойство проекта: из его карточки в Jira, ручной выбор команды главнее.
+        customer = (record.customer if record else None) or item.customer
         if not record:
-            return People(subgroup_id=group, subgroup_ids=ids)
+            return People(customer=customer, subgroup_id=group, subgroup_ids=ids)
         analyst, dev = record.assignee, record.developer
         name = record.assignee_name or (analyst.display_name if analyst else None)
         return People(
@@ -172,7 +174,7 @@ def people_for(item: BacklogItem, sources: dict, roles_by_name=None) -> People:
             assignee_manual=record.assignee_manual,
             developer_employee_id=record.developer_employee_id,
             developer_display_name=dev.display_name if dev else None,
-            customer=record.customer, subgroup_id=group, subgroup_ids=ids,
+            customer=customer, subgroup_id=group, subgroup_ids=ids,
         )
     if source is None:
         return People()
@@ -232,7 +234,11 @@ def set_project_person(
     field: str, value: str | None, previous: str | None,
 ) -> None:
     row = project_for_edit(db, project, team, period)
-    if getattr(row, field) != previous:
+    current = getattr(row, field)
+    if field == "customer" and not current:
+        # Без ручного выбора экран показывал заказчика из карточки проекта.
+        current = db.query(BacklogItem.customer).filter_by(issue_id=project.id, archived_at=None).scalar()
+    if current != previous:
         raise HTTPException(409, "Значение уже изменено. Проверьте назначения")
     if field == "customer":
         row.customer = (value or "").strip() or None

@@ -69,12 +69,15 @@ def test_project_includes_only_its_planning_teams_stages(approved, teams):
     assert row.assignee_display_name is None and row.customer is None
     assert row.current_people.people_source_key == "D"
     assert row.current_people.developer_display_name == "Разработчик"
-    assert row.current_people.customer == "Заказчик этапа"
+    # Заказчик — проектный: из карточки проекта, а не с этапа.
+    assert row.current_people.customer == "Заказчик владельца"
 
 
 def test_empty_approval_uses_only_own_card_as_reference(approved):
     db = approved
-    assert quarterly(db).current_people is None
+    # Чужая карточка участников не даёт, заказчик проекта общий для команд.
+    current = quarterly(db).current_people
+    assert (current.assignee_display_name, current.customer) == (None, "Заказчик владельца")
     project = db.get(Issue, "P")
     project.team = "A"
     project.participating_teams = '["A"]'
@@ -111,5 +114,5 @@ def test_current_project_assignments_take_precedence_over_stage_as_reference(app
     assert row.assignee_display_name is None
     assert row.current_people.people_source_key == "P"
     assert row.current_people.assignee_display_name == "Аналитик A1"
-    assert row.current_people.customer is None
+    assert row.current_people.customer == "Заказчик владельца"
     assert row.children[0].customer == "Заказчик этапа"
