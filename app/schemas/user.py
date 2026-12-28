@@ -28,6 +28,8 @@ class AppearanceSettings(BaseModel):
     # Сценарии: включённая задача поднимается в начало списка.
     # Выключено — строка остаётся на своём месте.
     scenario_lift_included: bool = True
+    # Сценарии: показывать финансовые колонки проекта.
+    scenario_finance_columns: bool = False
 
     @field_validator("phase_colors")
     @classmethod

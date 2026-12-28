@@ -225,6 +225,14 @@ class Issue(Base, SyncedMixin):
     # только синк. Строка бэклога показывает его, пока заказчика не выбрали вручную.
     customer_display_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Финансовые поля карточки проекта (``app/services/finance_fields.py``), пишет только синк.
+    finance_analysis_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finance_dev_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finance_effect_year: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finance_saving_year: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finance_expected_effect: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    finance_payback_years: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
     # Jira metadata for triage (e.g. «какие Done висят давно — в архив»)
     status_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     # Jira `updated` — дата последнего изменения задачи (любое касание).

@@ -12,10 +12,12 @@ from pydantic import AwareDatetime, BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models import Issue
 from app.models.app_setting import AppSetting
 from app.models.sync_state import SyncState
 from app.connectors.jira_client import JiraClient, JiraClientError, JiraAuthError
 from app.connectors.confluence_client import ConfluenceClient, ConfluenceClientError
+from app.services.finance_fields import BY_SETTING as FINANCE_BY_SETTING
 from app.services.plan_sources import PLAN_HOURS_SETTING_KEYS, field_layout, parse_field_setting
 from app.services.jira_migration.fields import FIELD_SETTING_RE
 from app.services.jira_migration.state import STATE_DONE, get_migration_state
@@ -204,6 +206,21 @@ def _check_plan_hours_fields(db: Session, key: str, value: Optional[str]) -> Non
             state.last_success_at = None
 
 
+def _reset_finance_field(db: Session, key: str, value: Optional[str]) -> None:
+    """Финансовое поле сменили или выключили: суммы прежнего поля стираем.
+
+    Новые значения придут следующей синхронизацией — она перечитает все задачи,
+    иначе у давно не менявшихся проектов колонка осталась бы пустой.
+    """
+    if (_get_setting(db, key) or "").strip() == (value or "").strip():
+        return
+    column = getattr(Issue, FINANCE_BY_SETTING[key].key)
+    db.query(Issue).filter(column.isnot(None)).update({column: None}, synchronize_session=False)
+    if (value or "").strip():
+        for state in db.query(SyncState).filter(SyncState.entity_name == "issues"):
+            state.last_success_at = None
+
+
 class LiteLLMConnection(BaseModel):
     base_url: str
     api_key: str = ""
@@ -266,6 +283,8 @@ def save_generic_setting(body: SettingUpdate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail=FIELDS_LOCKED_MESSAGE)
     if body.key in PLAN_HOURS_SETTING_KEYS:
         _check_plan_hours_fields(db, body.key, body.value)
+    if body.key in FINANCE_BY_SETTING:
+        _reset_finance_field(db, body.key, body.value)
     _set_setting(db, body.key, body.value)
     db.commit()
     return {"key": body.key, "ok": True}

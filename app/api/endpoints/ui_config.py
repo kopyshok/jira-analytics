@@ -16,6 +16,7 @@ from app.core.auth_deps import get_current_user, require_admin
 from app.database import get_db
 from app.models.app_setting import AppSetting
 from app.models.user import User
+from app.services.finance_fields import enabled_fields
 from app.services.jira_migration.state import STATE_PENDING, get_migration_state
 
 router = APIRouter()
@@ -38,6 +39,12 @@ class HiddenSectionsUpdate(BaseModel):
 class JiraMigrationStateResponse(BaseModel):
     state: str
     sync_blocked: bool
+
+
+class FinanceFieldResponse(BaseModel):
+    key: str
+    label: str
+    summable: bool
 
 
 def _read(db: Session) -> list[str]:
@@ -93,6 +100,15 @@ def get_jira_migration_state(
     """Состояние переезда на новую Jira: пока ``pending``, синк остановлен."""
     state = get_migration_state(db)
     return JiraMigrationStateResponse(state=state, sync_blocked=state == STATE_PENDING)
+
+
+@router.get("/finance-fields", response_model=list[FinanceFieldResponse])
+def get_finance_fields(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """Финансовые колонки сценария: поля, для которых в настройках выбрано поле Jira."""
+    return [FinanceFieldResponse(key=f.key, label=f.label, summable=f.summable) for f in enabled_fields(db)]
 
 
 @router.put("/hidden-sections", response_model=HiddenSectionsResponse)

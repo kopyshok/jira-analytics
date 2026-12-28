@@ -66,6 +66,7 @@ from app.services.continuation_service import ContinuationService
 from app.services.resource_base_service import ResourceBaseService
 from app.services.snapshot_writer import SnapshotWriter
 from app.services.event_bus import EventBroadcaster, get_event_bus
+from app.services.finance_fields import finance_values
 from app.services import quarter_results
 from app.services.backlog_service import (
     descendant_backlog_ids_of_included_ancestors,
@@ -281,6 +282,8 @@ class AllocationResponse(BaseModel):
     developer_display_name: Optional[str] = None
     customer: Optional[str] = None
     cost_type: Optional[str] = None
+    # Финансовые поля карточки из Jira: только заполненные, ключ — имя поля.
+    finance: dict[str, float] = {}
     source_category: Optional[str] = None
     status: Optional[str] = None
     status_category: Optional[str] = None
@@ -510,6 +513,7 @@ def _to_allocation_resp(
         customer=people.customer,
         people_source_key=people.people_source_key,
         cost_type=item.cost_type,
+        finance=finance_values(item.issue),
         source_category=item.issue.category if item.issue else None,
         status=item.issue.status if item.issue else None,
         status_category=item.issue.status_category if item.issue else None,

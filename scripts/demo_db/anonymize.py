@@ -148,7 +148,9 @@ COLUMN_POLICY = _parse_policy({
               "category_context category_context_key assignee_display_name assignee_account_id "
               "reporter_account_id reporter_display_name developer_account_id developer_display_name "
               "customer_display_name; "
-              "clear: description goal_text current_behavior impact risk",
+              "clear: description goal_text current_behavior impact risk finance_analysis_cost "
+              "finance_dev_cost finance_effect_year finance_saving_year finance_expected_effect "
+              "finance_payback_years",
     "kpi_approvals": "keep: id; rule: team approved_by payload_json",
     "kpi_cycle_time_norms": "keep: id; rule: team",
     "kpi_metrics": "keep: id code name calc_kind fact_field score_fields empty_policy; "

@@ -45,6 +45,7 @@ from app.services.jira_migration.state import CLOUD_PREFIX, ensure_sync_allowed
 from app.services.backlog_service import (
     follow_jira_customer, is_cancel_like, switch_off_if_became_service_epic,
 )
+from app.services.finance_fields import FINANCE_FIELDS
 from app.services.mapping_service import close_open_card_of_archived
 from app.services.plan_sources import (
     PLAN_HOURS_SETTING_KEYS,
@@ -463,6 +464,7 @@ _HIERARCHY_FIELD_SETTING_KEYS = [
 # при любом чтении задач (расписание, ручной запуск, «Обновить с Jira»).
 _PROJECT_FIELD_SETTING_KEYS = [
     "jira_customer_field_id",
+    *(f.setting for f in FINANCE_FIELDS),
 ]
 _ALL_PLANNED_KEYS = (
     _PLANNED_NUMERIC_SETTING_KEYS
@@ -1360,6 +1362,10 @@ class SyncService:
         customer_field_id = planned_ids.get("jira_customer_field_id")
         if customer_field_id:
             data["customer_display_name"] = _extract_user_name(extra, customer_field_id)
+        # Финансовые поля карточки — по тому же правилу.
+        for finance in FINANCE_FIELDS:
+            if planned_ids.get(finance.setting):
+                data[finance.key] = _fld_float(finance.setting)
         # Спринт и релиз — колонки и отборы на рабочем столе тимлида
         _sprint_last, _sprint_all = _extract_sprints(
             extra, planned_ids.get("jira_sprint_field_id")
@@ -1718,6 +1724,11 @@ class SyncService:
         for key in PLAN_HOURS_SETTING_KEYS:
             now = self.db.query(AppSetting.value).filter(AppSetting.key == key).scalar()
             if field_layout(now) != field_layout(used.get(key)):
+                return True
+        # Финансовое поле сменили — та же история: суммы прочитаны по старому полю.
+        for finance in FINANCE_FIELDS:
+            now = self.db.query(AppSetting.value).filter(AppSetting.key == finance.setting).scalar()
+            if (now or "") != (used.get(finance.setting) or ""):
                 return True
         return False
 
