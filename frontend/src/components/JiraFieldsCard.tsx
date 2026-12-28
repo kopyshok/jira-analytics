@@ -77,6 +77,14 @@ const GROUPS: FieldGroup[] = [
     ],
   },
   {
+    panelKey: 'project',
+    title: 'Проект',
+    subtitle: 'Поля карточки проекта и этапа — приходят при каждой синхронизации',
+    fields: [
+      { key: 'jira_customer_field_id', label: 'Заказчик' },
+    ],
+  },
+  {
     panelKey: 'customer_rating',
     title: 'Оценка заказчика',
     subtitle: 'Шкала 1–5 по трём направлениям',
@@ -222,7 +230,7 @@ export default function JiraFieldsCard() {
         wrapperCol={{ flex: '0 1 420px' }}
       >
         <Collapse
-          defaultActiveKey={['core', 'description_extra', 'planned_hours', 'prioritization', 'customer_rating']}
+          defaultActiveKey={['core', 'description_extra', 'planned_hours', 'prioritization', 'project', 'customer_rating']}
           items={GROUPS.map(g => ({
             key: g.panelKey,
             label: g.title,

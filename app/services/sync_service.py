@@ -42,7 +42,9 @@ from app.models import (
 )
 from app.models.app_setting import AppSetting
 from app.services.jira_migration.state import CLOUD_PREFIX, ensure_sync_allowed
-from app.services.backlog_service import is_cancel_like, switch_off_if_became_service_epic
+from app.services.backlog_service import (
+    follow_jira_customer, is_cancel_like, switch_off_if_became_service_epic,
+)
 from app.services.mapping_service import close_open_card_of_archived
 from app.services.plan_sources import (
     PLAN_HOURS_SETTING_KEYS,
@@ -457,6 +459,11 @@ _HIERARCHY_FIELD_SETTING_KEYS = [
     "jira_epic_link_field_id",
     "jira_parent_link_field_id",
 ]
+# Поля карточки проекта и этапа. Ключ в общем списке — значит поле приходит
+# при любом чтении задач (расписание, ручной запуск, «Обновить с Jira»).
+_PROJECT_FIELD_SETTING_KEYS = [
+    "jira_customer_field_id",
+]
 _ALL_PLANNED_KEYS = (
     _PLANNED_NUMERIC_SETTING_KEYS
     + _PLANNED_STRING_SETTING_KEYS
@@ -464,6 +471,7 @@ _ALL_PLANNED_KEYS = (
     + _PLANNED_DATE_SETTING_KEYS
     + _KPI_FIELD_SETTING_KEYS
     + _HIERARCHY_FIELD_SETTING_KEYS
+    + _PROJECT_FIELD_SETTING_KEYS
 )
 
 #: Поля Jira Software / Advanced Roadmaps с фиксированным типом: id находим по
@@ -541,6 +549,14 @@ def _extract_user_field(
     if not isinstance(raw, dict):
         return None, None
     return (raw.get("key") or None), (raw.get("displayName") or None)
+
+
+def _extract_user_name(extra: dict, field_id: Optional[str]) -> Optional[str]:
+    """Имя из поля Jira типа «пользователь»; несколько пользователей — через запятую."""
+    raw = (extra or {}).get(field_id) if field_id else None
+    users = raw if isinstance(raw, list) else [raw]
+    names = [u.get("displayName") or u.get("name") for u in users if isinstance(u, dict)]
+    return ", ".join(n for n in names if n) or None
 
 
 def _author_as_user(author: JiraUserSchema) -> JiraUserSchema:
@@ -1340,6 +1356,10 @@ class SyncService:
         data["developer_account_id"] = self._canonical_account(_dev_account_id)
         data["developer_display_name"] = _dev_display_name
         data["dev_est_hours"] = _fld_float("jira_dev_est_field_id")
+        # Заказчик из карточки. Поле не настроено — сохранённое значение не трогаем.
+        customer_field_id = planned_ids.get("jira_customer_field_id")
+        if customer_field_id:
+            data["customer_display_name"] = _extract_user_name(extra, customer_field_id)
         # Спринт и релиз — колонки и отборы на рабочем столе тимлида
         _sprint_last, _sprint_all = _extract_sprints(
             extra, planned_ids.get("jira_sprint_field_id")
@@ -1381,6 +1401,10 @@ class SyncService:
         previous_team = existing.team if existing else None
         old_scope = (existing.issue_type, existing.team, existing.participating_teams) if existing else None
         before: Optional[tuple[Optional[str], Optional[str], bool]] = None
+        customer_changed = (
+            existing is not None and "customer_display_name" in data
+            and existing.customer_display_name != data["customer_display_name"]
+        )
         if existing is not None:
             before = (existing.project_id, existing.issue_type, existing.parent_id is not None)
             data["parent_id"] = self._ring_safe_parent(existing.id, parent_id)
@@ -1391,6 +1415,8 @@ class SyncService:
             data.setdefault("status_changed_at", data["jira_created_at"])
             issue, created = self.issue_repo.create(data), True
         self._remember_parent(issue)
+        if customer_changed:
+            follow_jira_customer(self.db, issue)
         _record_plan_changes(
             self.db, issue, _apply_plan_sources(issue, extra, planned_ids)
         )

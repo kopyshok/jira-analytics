@@ -557,6 +557,29 @@ def choose_assignee(item: BacklogItem, emp: Optional[Employee]) -> None:
     item.assignee_jira_account_at_choice = jira_account if item.assignee_manual else None
 
 
+def follow_jira_customer(db: Session, issue: Issue) -> None:
+    """Заказчика сменили в Jira: ручной выбор снимается, строки снова следуют за Jira.
+
+    Вызывает синк в момент, когда значение в карточке разошлось с сохранённым.
+    """
+    from app.models.project_stage import TeamProjectQuarter
+
+    for item in db.query(BacklogItem).filter_by(issue_id=issue.id):
+        item.customer, item.customer_manual = issue.customer_display_name, False
+    for row in db.query(TeamProjectQuarter).filter(
+        TeamProjectQuarter.project_id == issue.id, TeamProjectQuarter.customer.isnot(None),
+    ):
+        row.customer = None
+
+
+def choose_customer(item: BacklogItem, value: Optional[str]) -> None:
+    """Заказчик строки выбран вручную. Пусто или тот же, что в Jira, — строка следует за Jira."""
+    jira = item.issue.customer_display_name if item.issue else None
+    value = (value or "").strip() or None
+    item.customer_manual = bool(value) and value != jira
+    item.customer = value or jira
+
+
 def stage_parent(issue: Issue) -> bool:
     """У инициативы без своей категории проект может быть заведен через эпик."""
     return (is_initiative_type(issue.issue_type) and not issue.assigned_category
@@ -629,7 +652,8 @@ class BacklogService:
             participants = {issue.team, *parse_participating_teams(issue.participating_teams)}
             if participants & project_stage_teams(self.db, [issue.id]).get(issue.id, set()):
                 card = BacklogItem(issue_id=issue.id, project_id=issue.project_id, title=issue.summary,
-                                   cost_type=issue.cost_type, impact=issue.impact, risk=issue.risk)
+                                   cost_type=issue.cost_type, impact=issue.impact, risk=issue.risk,
+                                   customer=issue.customer_display_name)
                 self.db.add(card)
                 self.db.flush()
                 return card
@@ -650,6 +674,8 @@ class BacklogService:
                 existing = BacklogItem(issue_id=issue.id)
                 self.db.add(existing)
                 existing.opo_analyst_ratio = 0.5
+                # Дальше заказчика ведёт синк: follow_jira_customer при смене в Jira.
+                existing.customer = issue.customer_display_name
                 # Авто-маппинг приоритета из Jira только при создании.
                 # Дальше PM управляет приоритетом вручную при планировании;
                 # ресинки (approve / revert-to-draft / refresh) его не трогают.

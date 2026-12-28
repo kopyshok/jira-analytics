@@ -144,7 +144,8 @@ COLUMN_POLICY = _parse_policy({
               "effective_subgroup_id assigned_category auto_stage manual_stage; "
               "rule: key summary environment direction sprint sprints release team participating_teams goals "
               "category_context category_context_key assignee_display_name assignee_account_id "
-              "reporter_account_id reporter_display_name developer_account_id developer_display_name; "
+              "reporter_account_id reporter_display_name developer_account_id developer_display_name "
+              "customer_display_name; "
               "clear: description goal_text current_behavior impact risk",
     "kpi_approvals": "keep: id; rule: team approved_by payload_json",
     "kpi_cycle_time_norms": "keep: id; rule: team",
@@ -532,6 +533,7 @@ class _Anonymizer:
             self._person(acc, None)
         self._add_unique(self.customers, sorted(
             set(self._values("backlog_items", "customer")) | set(self._values("scenario_allocation_snapshots", "customer"))
+            | set(self._values("issues", "customer_display_name"))
         ))
 
         # Команды: основная первой, затем справочник команд, затем прочие имена из колонок
@@ -914,6 +916,7 @@ class _Anonymizer:
                 "category_context": category_or_clear("issues", "category_context"),
                 "direction": mapped("direction"), "sprint": mapped("sprint"), "sprints": sprint_json,
                 "release": mapped("release"), "participating_teams": team_json,
+                "customer_display_name": mapped("customer"),
                 **{f"{role}_account_id": acc for role in ISSUE_PEOPLE},
                 **{f"{role}_display_name": person(f"{role}_account_id") for role in ISSUE_PEOPLE},
             },

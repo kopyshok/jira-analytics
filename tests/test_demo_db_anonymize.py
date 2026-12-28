@@ -91,7 +91,8 @@ def src_path(tmp_path):
                    team=OTHER, participating_teams="[]", category_context_key="WHS-1")
         # Название задачи совпадает со статусом: статус — справочное значение, это не утечка.
         i3 = Issue(jira_issue_id="20003", key="WHS-3", summary=STATUS, status=STATUS, issue_type="Задача",
-                   project_id=project.id, team=OTHER, participating_teams="[]")
+                   project_id=project.id, team=OTHER, participating_teams="[]",
+                   customer_display_name="Бородулина Эльвира")
         scenario = PlanningScenario(name=f"2026 Q4 {PRIMARY}", quarter="Q4", year=2026, team=PRIMARY)
         s.add_all([i1, i2, i3, scenario])
         s.flush()
@@ -198,6 +199,9 @@ def test_anonymize_maps_consistently_and_clears_text(conn):
     assert not _one(conn, "SELECT description FROM issues WHERE key = ?", KEY_1)
     assert not _one(conn, "SELECT body FROM comments")
     assert _one(conn, "SELECT customer FROM backlog_items").startswith("Заказчик ")
+    # Заказчик из карточки Jira заменяется тем же вымышленным именем.
+    assert _one(conn, "SELECT customer_display_name FROM issues WHERE customer_display_name IS NOT NULL") == _one(
+        conn, "SELECT customer FROM backlog_items")
     assert _one(conn, "SELECT summary FROM issues WHERE key = ?", KEY_3) != STATUS
     assert _one(conn, "SELECT status FROM issues WHERE key = ?", KEY_3) == STATUS
     assert _one(conn, "SELECT environment FROM issues WHERE key = ?", KEY_1) == "PROD"
