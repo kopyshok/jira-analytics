@@ -5,6 +5,7 @@ import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import BacklogAllocRow, { AllocationPeople, type BacklogAllocRowProps } from './BacklogAllocRow';
 import SubgroupSectionHeader from './SubgroupSectionHeader';
 import ProjectGroupRow from './ProjectGroupRow';
+import CategoriesLink from './CategoriesLink';
 import { ResultButton } from './QuarterResults';
 import { DARK_THEME } from '../../utils/constants';
 import { Link } from 'react-router';
@@ -37,7 +38,8 @@ type ScenarioRowProps = BacklogAllocRowProps & {
 };
 
 const ScenarioRow = memo(function ScenarioRow({ result, renderAction, ...props }: ScenarioRowProps) {
-  return <BacklogAllocRow {...props} projectAction={renderAction(props.alloc, result)} />;
+  return <BacklogAllocRow {...props} projectAction={renderAction(props.alloc, result)}
+    keyAction={props.alloc.jira_key ? <CategoriesLink issueKey={props.alloc.jira_key} /> : undefined} />;
 });
 
 /**
@@ -149,6 +151,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
                 {section.rows.map(group => (
                   <Fragment key={group.key}>
                   {group.project && <ProjectGroupRow projectKey={group.project.key} title={group.project.title}
+                    keyAction={<CategoriesLink issueKey={group.project.key} />}
                     subgroupName={section.id === SHARED
                       ? groupNames([...new Set(group.items.flatMap(projectGroupIds))], subgroupOptions)
                       : hasSubgroups ? section.name : undefined}

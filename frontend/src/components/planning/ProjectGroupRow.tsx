@@ -19,13 +19,15 @@ type Props = {
   subgroupName?: string;
   onRemove?: () => void;
   people?: ReactNode;
+  /** Значок после ключа проекта: переход в разбор задач. */
+  keyAction?: ReactNode;
 };
 
 /**
  * Проект из версии, утверждённой ещё по этапам: обычная строка проекта, этапы не показываются.
  * Часы — сумма отмеченных этапов. В черновике такие строки сворачиваются в проект на сервере.
  */
-export default function ProjectGroupRow({ projectKey, title, items, roles, opoOff, gridTemplate, gridGap, subgroupName, onRemove, people }: Props) {
+export default function ProjectGroupRow({ projectKey, title, items, roles, opoOff, gridTemplate, gridGap, subgroupName, onRemove, people, keyAction }: Props) {
   const [confirming, setConfirming] = useState(false);
   const t = useMemo(() => {
     const sum = { analyst: 0, dev: 0, qa: 0, opo: 0, included: false, priority: items[0]?.priority };
@@ -74,7 +76,7 @@ export default function ProjectGroupRow({ projectKey, title, items, roles, opoOf
         <div style={{ fontWeight: 600, color: DARK_THEME.textPrimary }}>
           {title}
         </div>
-        <div style={{ fontSize: 11, fontFamily: FONTS.mono, color: DARK_THEME.cyanSecondary }}>{projectKey}</div>
+        <div style={{ fontSize: 11, fontFamily: FONTS.mono, color: DARK_THEME.cyanSecondary }}>{projectKey} {keyAction}</div>
       </div>
       {people ?? [t.analystName, t.developer, subgroupName, t.customer].map((name, i) =>
         name !== undefined && <span key={i} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{name}</span>,

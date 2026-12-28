@@ -17,6 +17,7 @@ vi.mock('../../hooks/useRoles', () => ({ useRoles: () => ({ data: [] }) }));
 vi.mock('../../hooks/usePlanning', () => ({ useScenarioAssigneeCandidates: () => ({}) }));
 vi.mock('../TeamEstimate', () => ({ useTeamEstimate: () => ({ button: () => null, switchDraft: () => null }) }));
 vi.mock('./QuarterResults', () => ({ ResultButton: () => null }));
+vi.mock('../../api/uiConfig', () => ({ getHiddenSections: async () => ({ keys: [] }) }));
 
 afterEach(() => {
   cleanup();
@@ -63,6 +64,7 @@ it('показывает один общий проект и раздельну�
       allocations={[project]} includedCount={1} />
   </App></QueryClientProvider></MemoryRouter>);
   expect(screen.getByText('Пилот')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Открыть P-1 в разборе задач' }).getAttribute('href')).toBe('/categories?q=P-1');
   expect(screen.getByText('Первая · 7 ч, Вторая · 13 ч')).toBeTruthy();
   expect(screen.getByText('из 20 ч проекта')).toBeTruthy();
   expect(screen.getByText('7 / 20 ч')).toBeTruthy();

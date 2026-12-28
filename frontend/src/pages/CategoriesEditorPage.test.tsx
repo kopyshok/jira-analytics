@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
+import { StrictMode } from 'react';
 import { expect, it, vi } from 'vitest';
 import CategoriesEditorPage from './CategoriesEditorPage';
 import { getIssueChildrenByTab, getTreeRoots, locateIssue, verifyIssue } from '../api/issues';
@@ -109,6 +110,36 @@ it('по ключу открывает другую вкладку, вторую
   expect(view.container.querySelector('.ant-pagination-item-active')?.textContent).toBe('2');
   view.unmount();
   vi.unstubAllGlobals();
+});
+
+// Повторный заход — очередь уже в памяти, поиск стартует на первом же проходе.
+// StrictMode — как в локальном сервисе: второй проход не должен его отменить.
+it.each([
+  { state: 'первый заход', warm: false },
+  { state: 'повторный заход', warm: true },
+])('по ссылке с ключом из сценария сама находит задачу и подсвечивает строку ($state)', async ({ warm }) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  Element.prototype.scrollIntoView = vi.fn();
+  const client = new QueryClient();
+  const page = <StrictMode><QueryClientProvider client={client}><App><CategoriesEditorPage /></App></QueryClientProvider></StrictMode>;
+  if (warm) {
+    const first = render(page);
+    await screen.findByText('Все задачи разобраны', {}, { timeout: 3000 });
+    first.unmount();
+  }
+  window.history.replaceState({}, '', '/categories?q=T-2');
+  const view = render(page);
+  try {
+    expect(await screen.findByText('Искомая задача', {}, { timeout: 3000 })).toBeTruthy();
+    expect(view.container.querySelector('tr.tree-row-search-hit')?.textContent).toContain('T-2');
+    expect((screen.getByPlaceholderText(/Ключ во всех вкладках/) as HTMLInputElement).value).toBe('T-2');
+    expect(view.container.querySelector('.category-queue-card.is-active')?.textContent).toContain('Активные');
+  } finally {
+    view.unmount();
+    window.history.replaceState({}, '', '/');
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([

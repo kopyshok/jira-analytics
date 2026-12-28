@@ -57,6 +57,8 @@ export type BacklogAllocRowProps = {
   onOpenBreakdown: (issueId: string, issueKey: string) => void;
   /** Строка проекта: оценка команды и переход к его эпикам. */
   projectAction?: ReactNode;
+  /** Значок сразу после ключа задачи: переход в разбор задач. */
+  keyAction?: ReactNode;
 };
 
 type PriorityControlProps = {
@@ -392,6 +394,7 @@ function BacklogAllocRowBase({
   onSubgroupChange,
   onOpenBreakdown,
   projectAction,
+  keyAction,
 }: BacklogAllocRowProps) {
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({ id: a.id });
 
@@ -555,6 +558,7 @@ function BacklogAllocRowBase({
                 {a.jira_key}
               </span>
             ))}
+          {keyAction}
           {a.has_children_in_backlog && a.issue_id && (
             <InfoCircleOutlined
               onClick={(e) => {

@@ -836,6 +836,21 @@ export default function CategoriesEditorPage() {
     }
   }, [innerTab, rootsInput, onlyMovedActive, contextIdSet, loadedChildren, expandedRowKeys, passesHiddenStatuses, pageSize, qc, message, notification]);
 
+  // Переход по ссылке «…?q=КЛЮЧ» (значок в строке сценария): тот же поиск, что по Enter.
+  // Ждём проекты и первую страницу очереди: смена отбора отменяет начатый поиск.
+  const linkedKey = useRef(new URLSearchParams(window.location.search).get('q')?.trim() || null);
+  useEffect(() => {
+    const key = linkedKey.current;
+    if (!key || scopeProjects.isLoading || rootsQuery.isLoading || rootsQuery.isPlaceholderData) return;
+    // Отложенный старт: повторный проход эффектов (StrictMode) иначе отменил бы поиск.
+    const timer = setTimeout(() => {
+      linkedKey.current = null;
+      setSearchQuery(key);
+      void jumpToSearch(key);
+    });
+    return () => clearTimeout(timer);
+  }, [scopeProjects.isLoading, rootsQuery.isLoading, rootsQuery.isPlaceholderData, jumpToSearch]);
+
   // ─── Columns ──────────────────────────────────────────────────
 
   const baseColumns = useMemo(() => {
