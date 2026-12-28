@@ -17,7 +17,7 @@ const issue = (n: number, developerId: string, extra: Partial<DeskIssue> = {}): 
   status: 'В работе', status_group: 'dev', developer_id: developerId,
   developer_name: `Разработчик ${developerId}`, parent_id: null, est_hours: 8,
   fact_hours: 2, fact_by_person: [], alien_hours: 0, days_in_status: 3,
-  is_analysis: false, is_subtask: false, is_standalone: true, assigned_to_owner: true,
+  is_analysis: false, is_subtask: false, is_separate_subtask: false, is_standalone: true, assigned_to_owner: true,
   in_queue: true, daily_rate: null, sprint: null, sprints: [], release: null,
   flags: [], signatures: {}, reviewed: [],
   ...extra,
@@ -214,5 +214,21 @@ describe('стол тимлида: DevForDay в «Все задачи»', () => 
     expect(onDailyRate).toHaveBeenCalledTimes(1);
     expect(onDailyRate).toHaveBeenCalledWith('i-0', 4);
     expect(row(container, 'i-0')).not.toBeNull();
+  });
+});
+
+describe('стол тимлида: подзадача — отдельная работа', () => {
+  it('стоит под своей задачей с пометкой и входит в счётчик задач человека', () => {
+    const issues = [
+      issue(1, 'a'),
+      issue(2, 'a', { parent_id: 'i-1', is_separate_subtask: true, summary: 'Код-ревью' }),
+      issue(3, 'a', { parent_id: 'i-1', is_subtask: true, is_standalone: false, summary: 'Старая подзадача' }),
+    ];
+    const { container } = renderDesk(issues);
+    // Одна верхняя задача и одна отдельная подзадача; декомпозиция не в счёт.
+    expect(within(row(container, 'group-a')).getByText(/· 2 задачи ·/)).toBeTruthy();
+    fireEvent.click(row(container, 'i-1').querySelector('.ant-table-row-expand-icon') as HTMLElement);
+    expect(within(row(container, 'i-2')).getByText('отдельная работа')).toBeTruthy();
+    expect(within(row(container, 'i-3')).queryByText('отдельная работа')).toBeNull();
   });
 });

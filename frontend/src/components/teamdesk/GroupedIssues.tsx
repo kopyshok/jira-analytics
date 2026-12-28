@@ -285,6 +285,14 @@ export function GroupedIssues({
       };
     };
 
+    // Подзадача — отдельная работа стоит под родителем, но задачей считается
+    // сама: в «N задач» человека она идёт наравне с верхними строками.
+    const separateInside = (rows: Row[] = []): number =>
+      rows.reduce(
+        (n, r) => n + (r.is_separate_subtask ? 1 : 0) + separateInside(r.children),
+        0,
+      );
+
     const data: Row[] = [];
     if (groupByDeveloper) {
       developers
@@ -296,17 +304,18 @@ export function GroupedIssues({
             )
             .filter(matches);
           if (!own.length) return;
+          const rows = sortRows(own.map((i) => toRow(i, dev.developer_id)), sort);
           data.push({
             rowKey: `group-${dev.developer_id}`,
             isGroup: true,
             groupName: dev.display_name ?? 'Без имени',
-            groupCount: own.length,
+            groupCount: own.length + rows.reduce((n, r) => n + separateInside(r.children), 0),
             groupInDev: dev.in_dev,
             groupDeveloperId: dev.developer_id,
             groupStatusCounts: dev.status_counts ?? {},
             est_hours: dev.est_hours,
             fact_hours: dev.fact_hours,
-            children: sortRows(own.map((i) => toRow(i, dev.developer_id)), sort),
+            children: rows,
           });
         });
     } else {
@@ -334,7 +343,7 @@ export function GroupedIssues({
     const visibleKeys = collectKeys(data);
 
     const shown = groupByDeveloper
-      ? data.reduce((n, g) => n + (g.children?.length ?? 0), 0)
+      ? data.reduce((n, g) => n + (g.groupCount ?? 0), 0)
       : countRows(data);
 
     const expandableKeys: string[] = [];
@@ -408,6 +417,11 @@ export function GroupedIssues({
             <span style={{ minWidth: 0 }}>
             {row.summary}
             {row.is_analysis && <Tag style={{ marginLeft: 6 }}>тех. анализ</Tag>}
+            {row.is_separate_subtask && (
+              <Tooltip title="Подзадача считается отдельной задачей: её часы не идут в факт основной задачи, оценка не обязательна">
+                <Tag style={{ marginLeft: 6 }}>отдельная работа</Tag>
+              </Tooltip>
+            )}
             {row.daily_rate ? (
               <Tooltip title={`В очередь идёт по ${row.daily_rate} ч в день, а не весь остаток`}>
                 <Tag color="geekblue" style={{ marginLeft: 6 }}>резиновая</Tag>

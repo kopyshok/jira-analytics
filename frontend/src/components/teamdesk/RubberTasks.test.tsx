@@ -9,7 +9,7 @@ const rubber: DeskIssue = {
   status: 'В работе', status_group: 'dev', developer_id: 'a',
   developer_name: 'Разработчик a', parent_id: null, est_hours: 40,
   fact_hours: 2, fact_by_person: [], alien_hours: 0, days_in_status: 3,
-  is_analysis: false, is_subtask: false, is_standalone: true, assigned_to_owner: true,
+  is_analysis: false, is_subtask: false, is_separate_subtask: false, is_standalone: true, assigned_to_owner: true,
   in_queue: true, daily_rate: 2, sprint: null, sprints: [], release: null,
   flags: [], signatures: {}, reviewed: [],
 };

@@ -30,8 +30,11 @@ export interface DeskIssue {
   alien_hours: number;
   days_in_status: number;
   is_analysis: boolean;
+  /** Подзадача-декомпозиция: её оценка и часы живут в родителе. */
   is_subtask: boolean;
-  /** Задача идёт в счётчики и часы: не подзадача либо подзадача без родителя. */
+  /** Подзадача — отдельная работа: стоит под родителем, но считается сама. */
+  is_separate_subtask: boolean;
+  /** Задача идёт в счётчики и часы: не декомпозиция либо подзадача без родителя. */
   is_standalone: boolean;
   /** Исполнитель в Jira — сам владелец задачи, а не РП или тимлид. */
   assigned_to_owner: boolean;
@@ -98,6 +101,8 @@ export interface DeskSettings {
   hidden_statuses: string[];
   thresholds: Record<string, number>;
   subtask_types: string[];
+  /** С какого квартала подзадача — отдельная работа («2026Q4»); пусто — всегда декомпозиция. */
+  subtask_cutoff: string;
   assignee_types: string[];
   /** Роли, попадающие в срез. По умолчанию только «Разработчик». */
   developer_roles: string[];

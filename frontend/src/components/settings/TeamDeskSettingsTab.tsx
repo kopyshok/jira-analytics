@@ -3,6 +3,7 @@ import { App, Alert, Button, Card, Select, Space, Spin, Typography } from 'antd'
 import type { DeskSettings } from '../../api/teamDesk';
 import { useDeskSettings, useSaveDeskSettings } from '../../hooks/useTeamDesk';
 import { useRoles } from '../../hooks/useRoles';
+import { parseOpoCutoff } from '../../utils/opo';
 
 const GROUP_TITLES: { key: string; title: string; hint: string }[] = [
   { key: 'dev', title: 'У разработчика', hint: 'Мяч у него: он должен двигать задачу' },
@@ -34,6 +35,13 @@ export default function TeamDeskSettingsTab() {
     patch({ status_groups: { ...current.status_groups, [group]: statuses } });
 
   const known = new Set(Object.values(current.status_groups).flat());
+
+  // Кварталы для выбора: с прошлого года по следующий; уже выбранный
+  // квартал старше — список начинается с него.
+  const nowYear = new Date().getFullYear();
+  const firstYear = Math.min(parseOpoCutoff(current.subtask_cutoff)?.year ?? nowYear, nowYear - 1);
+  const cutoffOptions = Array.from({ length: nowYear + 2 - firstYear }, (_, i) => firstYear + i)
+    .flatMap((y) => [1, 2, 3, 4].map((q) => ({ value: `${y}Q${q}`, label: `${q} кв. ${y}` })));
 
   return (
     <Space orientation="vertical" size={14} style={{ width: '100%' }}>
@@ -143,6 +151,25 @@ export default function TeamDeskSettingsTab() {
               onChange={(v) => patch({ subtask_types: v })}
               tokenSeparators={[',']}
             />
+          </div>
+          <div>
+            <Typography.Text strong>Подзадачи — отдельная работа с квартала</Typography.Text>{' '}
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              подзадача, заведённая с этого квартала, считается самостоятельной задачей: идёт
+              в счётчики сама, её часы не прибавляются к основной задаче, оценка не обязательна.
+              Заведённые раньше остаются декомпозицией. Пусто — подзадачи всегда декомпозиция
+            </Typography.Text>
+            <div style={{ marginTop: 4 }}>
+              <Select
+                allowClear
+                style={{ width: 220 }}
+                value={current.subtask_cutoff || undefined}
+                onChange={(v) => patch({ subtask_cutoff: v ?? '' })}
+                options={cutoffOptions}
+                placeholder="Всегда декомпозиция"
+                aria-label="Подзадачи — отдельная работа с квартала"
+              />
+            </div>
           </div>
           <div>
             <Typography.Text strong>Берутся по исполнителю</Typography.Text>{' '}
