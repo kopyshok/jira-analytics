@@ -173,3 +173,47 @@ def test_paid_mark_is_idempotent_and_removable(db_session, people):
 
     svc.set_paid("emp-1", day, False, by="Б")
     assert db_session.query(HoursBalancePaidDay).count() == 0
+
+
+def test_card_and_calendar_agree_when_reset_falls_between_memberships(db_session, people):
+    """Сброс попал в перерыв между периодами в командах: карточка и календарь считают одинаково."""
+    from app.models.employee_team import EmployeeTeam
+
+    db_session.add_all([
+        EmployeeTeam(
+            id="et-1", employee_id="emp-1", team="T", is_primary=False,
+            joined_at=date(2026, 1, 12), left_at=date(2026, 1, 20),
+        ),
+        EmployeeTeam(
+            id="et-2", employee_id="emp-1", team="T", is_primary=True,
+            joined_at=date(2026, 1, 26),
+        ),
+    ])
+    _log_workdays(db_session, "emp-1", 8.0, first=26)
+    svc = HoursBalanceService(db_session)
+    svc.set_reset(["emp-1"], date(2026, 1, 21), by=None)
+
+    # emp-2 без сброса держит общее окно с 12 января
+    card = next(e for e in svc.compute_team(["emp-1", "emp-2"], FROM, TO).employees if e.id == "emp-1")
+    detail = svc.compute_employee("emp-1", FROM, TO)
+    # 21–23 января сотрудник ни в одной команде не состоял — автоотгулов нет
+    assert (card.skip_days, card.balance_hours) == (0, pytest.approx(0.0))
+    assert (detail.skip_days, detail.balance_hours) == (card.skip_days, pytest.approx(card.balance_hours))
+
+
+def test_paid_mark_without_overtime_stays_visible(db_session, people):
+    """Часы поправили после отметки: переработки нет, но отметка видна — её можно снять."""
+    _log_workdays(db_session, "emp-1", 8.0)
+    svc = HoursBalanceService(db_session)
+    workday, saturday = date(2026, 1, 14), date(2026, 1, 17)
+    svc.set_paid("emp-1", workday, True, by="Руководитель")
+    svc.set_paid("emp-1", saturday, True, by="Руководитель")
+
+    detail = svc.compute_employee("emp-1", FROM, TO)
+    assert (detail.paid_days, detail.balance_hours) == (0, pytest.approx(0.0))
+    by_day = {d.day: d for d in detail.days}
+    assert (by_day[workday].kind, by_day[workday].paid_by) == ("norm", "Руководитель")
+    assert by_day[workday].paid_at is not None
+    # суббота без списаний в календарь обычно не попадает — с отметкой попадает
+    assert (by_day[saturday].kind, by_day[saturday].paid_by) == ("holiday", "Руководитель")
+    assert [d.day for d in detail.days] == sorted(d.day for d in detail.days)

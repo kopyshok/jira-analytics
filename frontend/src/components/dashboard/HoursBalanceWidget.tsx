@@ -278,7 +278,12 @@ export default function HoursBalanceWidget() {
             Баланс часов команды
           </div>
           <div style={{ color: DARK_THEME.textMuted, fontSize: 12, fontWeight: 400, marginTop: 2 }}>
-            С {data.period.from.split('-').reverse().join('.')} по {data.period.to.split('-').reverse().join('.')} · {data.period.working_days} рабочих дней · норма с учётом отпусков
+            {data.period.from > data.period.to ? (
+              // Сброс поставлен на дату позже конца окна: учитывать пока нечего.
+              <>Счёт начнётся с {data.period.from.split('-').reverse().join('.')} · учтённых дней пока нет</>
+            ) : (
+              <>С {data.period.from.split('-').reverse().join('.')} по {data.period.to.split('-').reverse().join('.')} · {data.period.working_days} рабочих дней · норма с учётом отпусков</>
+            )}
             {lagDays > 0 && (
               <> · лаг {lagDays} раб. дн.</>
             )}

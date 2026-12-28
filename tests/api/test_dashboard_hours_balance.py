@@ -320,3 +320,83 @@ def test_paid_day_endpoint_404_on_missing_employee(test_client):
         json={"day": "2026-02-03", "paid": True},
     )
     assert r.status_code == 404
+
+
+def test_reset_endpoint_rejects_date_before_counting_start(test_client, test_db_session):
+    """Дата раньше начала учёта ничего не меняет — её не принимаем."""
+    _seed_worker(test_db_session)
+    r = test_client.put(
+        "/api/v1/analytics/dashboard/hours-balance/reset",
+        json={"employee_ids": ["emp-rp"], "reset_date": "2025-06-01"},
+    )
+    assert r.status_code == 422
+    assert "01.01.2026" in r.json()["detail"]
+
+
+def _seed_team_with_leaver(db):
+    from app.models.employee_team import EmployeeTeam
+
+    stay = Employee(id="emp-stay", jira_account_id="acc-stay", display_name="Остался", is_active=True)
+    left = Employee(id="emp-left", jira_account_id="acc-left", display_name="Выбыл", is_active=True)
+    db.add_all([stay, left])
+    db.flush()
+    db.add_all([
+        EmployeeTeam(employee_id=stay.id, team="T", is_primary=True),
+        EmployeeTeam(employee_id=left.id, team="T", is_primary=True, left_at=date(2026, 7, 20)),
+    ])
+    db.commit()
+
+
+def test_leaver_before_reset_date_is_hidden(test_client, test_db_session):
+    """Общий сброс позже ухода из команды: у выбывшего считать нечего — в виджете его нет."""
+    _seed_team_with_leaver(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    window = {"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 3}
+
+    def names() -> set[str]:
+        return {e["full_name"] for e in test_client.get(url, params=window).json()["employees"]}
+
+    assert names() == {"Остался", "Выбыл"}
+    test_client.put(
+        f"{url}/reset", json={"employee_ids": ["emp-stay", "emp-left"], "reset_date": "2026-08-01"}
+    )
+    assert names() == {"Остался"}
+
+
+def test_reset_after_window_end_keeps_members_visible(test_client, test_db_session):
+    """Сброс на дату позже конца окна (лаг): сотрудник остаётся в виджете — сброс можно убрать."""
+    _seed_team_with_leaver(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    test_client.put(f"{url}/reset", json={"employee_ids": ["emp-stay"], "reset_date": "2026-10-21"})
+
+    body = test_client.get(
+        url, params={"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 4}
+    ).json()
+    assert [(e["full_name"], e["reset_date"], e["balance_hours"]) for e in body["employees"]] == [
+        ("Остался", "2026-10-21", 0),
+    ]
+
+
+def test_group_filter_and_flow_follow_reset_window(test_client, test_db_session, monkeypatch):
+    """После общего сброса состав групп и переток считаются с даты сброса, а не с начала учёта."""
+    from app.api.endpoints import analytics
+
+    _seed_team_with_leaver(test_db_session)
+    seen: dict[str, date] = {}
+
+    def fake_subgroups(db, subgroups, teams, from_, to_):
+        seen["subgroups"] = from_
+        return None
+
+    def fake_flow(db, teams, from_, to_):
+        seen["flow"] = from_
+        return []
+
+    monkeypatch.setattr(analytics, "subgroup_employee_ids", fake_subgroups)
+    monkeypatch.setattr(analytics, "flow_for_teams", fake_flow)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    test_client.put(f"{url}/reset", json={"employee_ids": ["emp-stay"], "reset_date": "2026-09-01"})
+
+    r = test_client.get(url, params={"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 4})
+    assert r.status_code == 200
+    assert seen == {"subgroups": date(2026, 9, 1), "flow": date(2026, 9, 1)}

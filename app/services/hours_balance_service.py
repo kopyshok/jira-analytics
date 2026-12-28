@@ -251,6 +251,14 @@ class HoursBalanceService:
         )
         return {(r.employee_id, r.day): r for r in rows}
 
+    def own_starts(self, employee_ids: list[str], from_: date) -> dict[str, date]:
+        """С какой даты у каждого идёт счёт: начало окна или дата его сброса."""
+        resets = self._resets(employee_ids)
+        return {
+            e: max(from_, resets[e].reset_date) if e in resets else from_
+            for e in employee_ids
+        }
+
     def set_reset(
         self, employee_ids: list[str], reset_date: Optional[date], by: Optional[str]
     ) -> int:
@@ -407,10 +415,11 @@ class HoursBalanceService:
         # Окно начинается с самой ранней даты, с которой хоть у кого-то идёт
         # счёт: сброшены все показанные — дни до сброса не листаем вовсе.
         resets = self._resets([e.id for e in employees])
-        from_ = min(
-            max(from_, resets[e.id].reset_date) if e.id in resets else from_
+        own_from = {
+            e.id: max(from_, resets[e.id].reset_date) if e.id in resets else from_
             for e in employees
-        )
+        }
+        from_ = min(own_from.values())
         paid = self._paid(employee_ids, from_, to_)
 
         cal_hours = self.production_calendar.hours_in_range_map(from_, to_)
@@ -439,7 +448,13 @@ class HoursBalanceService:
         days_iter = sorted(set(days_iter))
 
         windows = self.membership_windows(teams_filter, from_, to_)
-        starts = self.team_starts([e.id for e in employees], teams_filter, from_)
+        # Старт в командах ищем от собственного начала счёта сотрудника — так же,
+        # как календарь сотрудника: иначе карточка и календарь расходятся, когда
+        # сброс попал в перерыв между периодами участия.
+        starts: dict[str, date] = {}
+        for start in set(own_from.values()):
+            ids = [emp_id for emp_id, s in own_from.items() if s == start]
+            starts.update(self.team_starts(ids, teams_filter, start))
 
         emp_results: list[EmployeeBalanceResult] = []
         team_overtime = 0.0
@@ -456,10 +471,8 @@ class HoursBalanceService:
             sparkline: list[float] = []
             paid_days = 0
             paid_hours = 0.0
-            eff_from = starts[emp_id]
+            eff_from = starts[emp_id]  # уже не раньше даты сброса
             reset = resets.get(emp_id)
-            if reset is not None:
-                eff_from = max(eff_from, reset.reset_date)
             for d in days_iter:
                 # Дни вне участия в выбранных командах — не наши: до вступления,
                 # после выбытия/перевода. Нулевая точка в спарклайне.
@@ -636,9 +649,10 @@ class HoursBalanceService:
                     monthly_acc[(cur.year, cur.month)]["balance"] += delta
                     monthly_acc[(cur.year, cur.month)]["overtime_days"] += 1
                     days.append(DayCalc(cur, 0.0, fact, delta, "overtime"))
-                else:
-                    # Weekend / holiday with no work — skip (don't include in days list)
-                    pass
+                elif paid_row is not None:
+                    # Выходной без списаний в календарь не идёт — но с отметкой
+                    # «оплачено» идёт, иначе её не снять.
+                    days.append(DayCalc(cur, 0.0, 0.0, 0.0, "holiday"))
                 cur += timedelta(days=1)
                 continue
 
@@ -661,6 +675,13 @@ class HoursBalanceService:
                 kind = "norm"
             days.append(DayCalc(cur, base_norm, fact, delta, kind))
             cur += timedelta(days=1)
+
+        # Отметка «оплачено» на дне без переработки (часы потом поправили):
+        # день несёт отметку, чтобы её было видно и можно было снять.
+        for dc in days:
+            row = paid.get((employee_id, dc.day))
+            if row is not None and dc.kind != "paid":
+                dc.paid_by, dc.paid_at = row.set_by_name, row.created_at
 
         monthly = []
         for (y, m), acc in sorted(monthly_acc.items()):

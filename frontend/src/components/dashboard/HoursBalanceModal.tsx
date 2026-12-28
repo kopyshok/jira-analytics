@@ -133,8 +133,11 @@ function MonthCalendar({
               + (c.paid_by ? ` · отметил(а) ${c.paid_by}` : '')
               + (c.paid_at ? ` ${formatDay(c.paid_at)}` : '');
           }
+          // Отметка стоит, а переработки уже нет (часы поправили) — её видно и можно снять.
+          const staleMark = c.kind !== 'paid' && !!c.paid_at;
+          if (staleMark) tip += ' · стоит отметка «оплачено», переработки нет';
           // Переработку дня можно отметить оплаченной, оплаченную — вернуть в баланс.
-          const clickable = c.kind === 'overtime' || c.kind === 'paid';
+          const clickable = c.kind === 'overtime' || c.kind === 'paid' || staleMark;
           const cell = (
             <Tooltip key={i} title={tip}>
               <div
@@ -144,7 +147,9 @@ function MonthCalendar({
                   role: 'button',
                   tabIndex: 0,
                   onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
-                    if (e.key === 'Enter' || e.key === ' ') e.currentTarget.click();
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault(); // пробел не должен прокручивать окно
+                    e.currentTarget.click();
                   },
                 } : {})}
                 style={{
@@ -159,6 +164,12 @@ function MonthCalendar({
                 {c.kind === 'paid' && (
                   <span style={{
                     position: 'absolute', bottom: 1, right: 2,
+                    fontSize: 7, color: overlayColor, fontWeight: 700,
+                  }}>✓</span>
+                )}
+                {staleMark && (
+                  <span style={{
+                    position: 'absolute', top: 0, right: 2,
                     fontSize: 7, color: overlayColor, fontWeight: 700,
                   }}>✓</span>
                 )}
@@ -178,14 +189,16 @@ function MonthCalendar({
             </Tooltip>
           );
           if (!clickable) return cell;
-          const paid = c.kind === 'paid';
+          const paid = c.kind === 'paid' || staleMark;
           return (
             <Popconfirm
               key={i}
               // Подсказка дня всплывает сверху — подтверждение снизу, чтобы не перекрывались.
               placement="bottom"
               title={paid ? 'Снять отметку «оплачено»?' : 'Отметить переработку оплаченной?'}
-              description={paid
+              description={staleMark
+                ? `Переработки за ${formatDay(c.day)} сейчас нет — отметка ни на что не влияет.`
+                : paid
                 ? `+${formatDelta(paidHours)}ч за ${formatDay(c.day)} вернутся в баланс.`
                 : `+${formatDelta(c.delta)}ч за ${formatDay(c.day)} перестанут учитываться в балансе.`}
               okText={paid ? 'Снять отметку' : 'Оплачено'}

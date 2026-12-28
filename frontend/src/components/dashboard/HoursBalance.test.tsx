@@ -42,6 +42,8 @@ const DETAIL = {
   days: [
     { day: '2026-02-03', norm: 8, fact: 10, delta: 2, kind: 'overtime', absence_label: null, paid_hours: 0 },
     { day: '2026-02-07', norm: 0, fact: 6, delta: 0, kind: 'paid', absence_label: null, paid_hours: 6, paid_by: 'Руководитель', paid_at: '2026-02-09T10:00:00' },
+    // часы поправили после отметки: переработки нет, отметка осталась
+    { day: '2026-02-10', norm: 8, fact: 8, delta: 0, kind: 'norm', absence_label: null, paid_hours: 0, paid_by: 'Руководитель', paid_at: '2026-02-12T10:00:00' },
   ],
   reset: { date: '2026-02-01', by: 'Руководитель', at: '2026-02-09T10:00:00' },
 };
@@ -110,4 +112,36 @@ it('виджет показывает оплаченное и дату счёт�
   await waitFor(() => expect(api.put).toHaveBeenCalledWith(
     `${BASE}/reset`, { employee_ids: ['e1', 'e2'], reset_date: dayjs().format('YYYY-MM-DD') },
   ));
+});
+
+it('отметку «оплачено» на дне без переработки видно и можно снять', async () => {
+  wrap(<HoursBalanceModal employeeId="e1" onClose={() => {}} />);
+  await screen.findByText(/Баланс часов — Тестов Пётр/);
+  expect(dayCell('2026-02-10').textContent).toContain('✓');
+  fireEvent.click(dayCell('2026-02-10'));
+  expect(await screen.findByText(/отметка ни на что не влияет/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Снять отметку' }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith(
+    `${BASE}/e1/paid-days`, { day: '2026-02-10', paid: false },
+  ));
+});
+
+it('сброс на дату позже конца окна: виджет говорит, что счёт ещё не начался', async () => {
+  vi.mocked(api.get).mockResolvedValue({
+    ...LIST, period: { from: '2026-03-05', to: '2026-03-03', working_days: 0 },
+  });
+  wrap(<HoursBalanceWidget />);
+  expect(await screen.findByText(/Счёт начнётся с 05\.03\.2026/)).toBeTruthy();
+  expect(screen.queryByText(/по 03\.03\.2026/)).toBeNull();
+});
+
+it('окно сброса показывает причину отказа сервера', async () => {
+  // Клиент API бросает Error с текстом отказа сервера.
+  vi.mocked(api.put).mockRejectedValue(
+    new Error('Счёт ведётся с 01.01.2026 — более ранняя дата ничего не изменит'),
+  );
+  wrap(<HoursBalanceWidget />);
+  fireEvent.click(await screen.findByTestId('dash-balance-reset'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Сбросить' }));
+  expect(await screen.findByText(/Счёт ведётся с 01\.01\.2026/)).toBeTruthy();
 });

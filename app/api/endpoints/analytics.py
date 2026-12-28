@@ -241,10 +241,25 @@ def dashboard_hours_balance(
             for row in db.query(Employee.id).filter(Employee.is_active == True).all()  # noqa: E712
         ]
 
+    # Сброс позже ухода из команды: считать у человека нечего — в виджет не
+    # попадает. Сброс позже конца окна (лаг) состав не трогает.
+    own = svc.own_starts(employee_ids, resolved_from)
+    if team_ids:
+        for start in {s for s in own.values() if s > resolved_from}:
+            still = team_membership.members_overlapping(
+                db, team_ids, min(start, resolved_to), resolved_to
+            )
+            employee_ids = [e for e in employee_ids if own[e] != start or e in still]
+    # ponytail: состав групп и переток считаем от общего начала окна, а не от
+    # даты каждого; по-сотрудничьи — если личные сбросы станут частыми.
+    window_from = min(
+        min((own[e] for e in employee_ids), default=resolved_from), resolved_to
+    )
+
     # Баланс часов — показатель человека, поэтому режется по его доле в
     # группе за период: общий сотрудник виден в каждой своей группе целиком.
     in_subgroups = subgroup_employee_ids(
-        db, parse_subgroups_csv(subgroups), team_ids, resolved_from, resolved_to
+        db, parse_subgroups_csv(subgroups), team_ids, window_from, resolved_to
     )
     if in_subgroups is not None:
         employee_ids = [e for e in employee_ids if e in in_subgroups]
@@ -256,7 +271,7 @@ def dashboard_hours_balance(
         teams_filter=team_ids if team_ids else None,
     )
 
-    flow = flow_for_teams(db, team_ids, resolved_from, resolved_to)
+    flow = flow_for_teams(db, team_ids, window_from, resolved_to)
 
     return HoursBalanceResponse(
         subgroup_flow=[
@@ -311,6 +326,14 @@ def dashboard_hours_balance_reset(
     event_bus: EventBroadcaster = Depends(get_event_bus),
 ):
     """Сброс отклонений до даты у перечисленных сотрудников; без даты — убрать сброс."""
+    if body.reset_date is not None and body.reset_date < DEFAULT_BALANCE_START:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Счёт ведётся с {DEFAULT_BALANCE_START:%d.%m.%Y} — "
+                "более ранняя дата ничего не изменит"
+            ),
+        )
     by = user.display_name  # снимок до commit (см. ORM caveat)
     updated = HoursBalanceService(db).set_reset(body.employee_ids, body.reset_date, by)
     event_bus.publish_nowait({"type": "entity_changed", "entities": ["hours_balance"]})

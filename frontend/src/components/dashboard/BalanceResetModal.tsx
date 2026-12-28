@@ -35,8 +35,9 @@ export default function BalanceResetModal({
       await reset.mutateAsync({ employee_ids: employeeIds, reset_date: resetDate });
       message.success(resetDate ? 'Отклонения сброшены' : 'Сброс убран');
       close();
-    } catch {
-      message.error('Не удалось сохранить сброс');
+    } catch (e) {
+      // Сервер объясняет отказ словами (например, дата раньше начала учёта).
+      message.error((e as Error).message || 'Не удалось сохранить сброс');
     }
   };
 
