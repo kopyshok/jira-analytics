@@ -58,7 +58,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
     allocations,
     allocLoading,
     continuation,
-    personSort,
+    sort,
     handleDragEnd,
     resourceSummary,
     teamAssigneeOptions,
@@ -171,7 +171,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
                     scenarioStatus={(scenario?.status ?? 'draft') as 'draft' | 'approved'}
                     isDraft={isDraft}
                     noStages={!!a.jira_key && missingStages.has(a.jira_key)}
-                    dragLocked={personSort !== null}
+                    dragLocked={sort !== null}
                     compact={compact}
                     flashing={flashingIds.has(a.id)}
                     rowStateClass={rowStateClass(a)}

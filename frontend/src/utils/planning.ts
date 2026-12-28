@@ -1,5 +1,6 @@
 import type { AllocationResponse } from '../types/api';
 import { effectiveEstimate } from './allocationEstimates';
+import { foldOpo } from './opo';
 import { hasGroupSplit, projectGroupIds, sectionId, selectedGroupHours, type teamGroupFilter } from './projectGroups';
 
 /** Сервер принимает полный порядок. Скрытые работы остаются на прежних местах. */
@@ -78,6 +79,22 @@ export function scenarioRows(
     row.included ||= item.included;
   }
   return [...rows.values()];
+}
+
+/** Значения строки проекта, утверждённого по этапам: часы — сумма отмеченных этапов, люди — через запятую. */
+export function projectRowTotals(items: AllocationResponse[], opoOff: boolean) {
+  const sum = { analyst: 0, dev: 0, qa: 0, opo: 0, included: false, priority: items[0]?.priority };
+  for (const a of items) {
+    if (!a.included) continue;
+    const raw = effectiveEstimate(a);
+    const e = opoOff ? foldOpo(raw, a.opo_analyst_ratio) : raw;
+    sum.analyst += e.analyst; sum.dev += e.dev; sum.qa += e.qa; sum.opo += e.opo; sum.included = true;
+  }
+  const stages = sum.included ? items.filter(a => a.included) : items;
+  const names = (field: 'assignee_display_name' | 'developer_display_name' | 'customer') =>
+    [...new Set(stages.map(a => a[field]).filter(Boolean))].join(', ');
+  return { ...sum, total: sum.analyst + sum.dev + sum.qa + sum.opo,
+    analystName: names('assignee_display_name'), developer: names('developer_display_name'), customer: names('customer') };
 }
 
 /**

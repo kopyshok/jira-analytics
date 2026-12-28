@@ -1,12 +1,12 @@
 import { OrphanWarning } from '../components/ProjectStages';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import type { DragEndEvent } from '@dnd-kit/core';
 import {
   Alert, App, Badge, Button, Card, Popconfirm, Select, Space, Switch, Tooltip, Typography,
 } from 'antd';
 import {
-  BarChartOutlined, CaretDownOutlined, CaretUpOutlined, CheckCircleOutlined, CheckSquareTwoTone, ClockCircleOutlined,
+  BarChartOutlined, CheckCircleOutlined, CheckSquareTwoTone, ClockCircleOutlined,
   CodeOutlined, DeleteOutlined, DiffOutlined, FlagFilled, HistoryOutlined,
   PlusOutlined, RollbackOutlined, ShopOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
@@ -69,7 +69,9 @@ import type { FinanceFieldInfo } from '../api/uiConfig';
 import { computeDeficitByRole, demandByAssigneeRole, reorderVisibleIds, scenarioRows, visibleAllocations } from '../utils/planning';
 import { sectionId, SHARED, teamGroupFilter } from '../utils/projectGroups';
 import { effectiveEstimate } from '../utils/allocationEstimates';
-import { nextPersonSort, sortByPerson, type PersonSort, type PersonSortKey } from '../utils/allocationSort';
+import { financeSortKey, ROLE_HEADS, sortColumns } from '../utils/allocationSort';
+import { useScenarioSort } from '../hooks/useScenarioSort';
+import { SortHead, SortNote } from '../components/planning/SortHead';
 import { neighborsTakenRowIds } from '../utils/multiTeamProgress';
 import type { PersonField } from '../api/planning';
 import type { AllocationResponse, Role } from '../types/api';
@@ -90,37 +92,6 @@ const gridMinWidth = (tpl: string) => {
   return px.reduce((sum, w) => sum + w, 0) + (px.length - 1) * GRID_GAP + 32;
 };
 
-
-/** Заголовок колонки с людьми: щелчок — А→Я, Я→А, сброс. */
-function SortableHeader({
-  sortKey, sort, onSort, children,
-}: {
-  sortKey: PersonSortKey;
-  sort: PersonSort | null;
-  onSort: (key: PersonSortKey) => void;
-  children: ReactNode;
-}) {
-  const dir = sort?.key === sortKey ? sort.dir : null;
-  return (
-    <span
-      role="button"
-      tabIndex={0}
-      title="Сортировать: А→Я, Я→А, сброс"
-      onClick={() => onSort(sortKey)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSort(sortKey);
-        }
-      }}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none' }}
-    >
-      {children}
-      {dir === 'asc' && <CaretUpOutlined style={{ color: DARK_THEME.cyanPrimary }} />}
-      {dir === 'desc' && <CaretDownOutlined style={{ color: DARK_THEME.cyanPrimary }} />}
-    </span>
-  );
-}
 
 function rolesAffectedByAllocation(
   a: AllocationResponse,
@@ -258,76 +229,9 @@ function usePlanningPage() {
   // наверх, снятие — оставляет на месте, drag&drop переписывает порядок.
   const orderedAllocations = useMemo(() => allocations ?? [], [allocations]);
 
-  // FLIP-анимация перестановок: меряем top всех строк по data-alloc-id
-  // ДО render'а (useLayoutEffect возвращает функцию, она НЕ для cleanup —
-  // она вызывается перед следующим эффектом). Лучше: ref хранит prev positions,
-  // обновляем после применения инверсии.
-  // Правая колонка листается сама по себе — иначе её низ достижим только
-  // после прокрутки всего бэклога. 72 = отступ sticky сверху + воздух снизу.
-
-  const flipPrevTopsRef = useRef<Map<string, number>>(new Map());
-  const allocIdsKey = orderedAllocations.map((a) => a.id).join(',');
-
-  // Шаг 1 (useLayoutEffect): СРАВНИВАЕМ текущий top с сохранённым prev,
-  // если есть строка с большой delta — анимируем её FLIP-инверсией.
-  // Шаг 2 (useEffect): после paint обновляем prev на текущие top'ы.
-  // Этот двух-фазный паттерн нужен потому что useLayoutEffect срабатывает
-  // ПОСЛЕ commit'а DOM с новым порядком — top уже новый, prev должен быть старым.
-  useLayoutEffect(() => {
-    const rows = document.querySelectorAll<HTMLElement>('[data-flip-wrapper]');
-    const prev = flipPrevTopsRef.current;
-    let maxDelta = 0;
-    let mainId: string | null = null;
-    const nextTops = new Map<string, number>();
-    rows.forEach((el) => {
-      const id = el.dataset.allocId!;
-      const cur = el.getBoundingClientRect().top;
-      nextTops.set(id, cur);
-      const prevTop = prev.get(id);
-      if (prevTop !== undefined) {
-        const abs = Math.abs(prevTop - cur);
-        if (abs > maxDelta) { maxDelta = abs; mainId = id; }
-      }
-    });
-    if (mainId && maxDelta > 5) {
-      const el = document.querySelector<HTMLElement>(`[data-flip-wrapper][data-alloc-id="${mainId}"]`);
-      if (el) {
-        const prevTop = prev.get(mainId)!;
-        const cur = nextTops.get(mainId)!;
-        const delta = prevTop - cur;
-        // Ставим инверсию без transition.
-        el.style.transition = 'none';
-        el.style.transform = `translate3d(0, ${delta}px, 0)`;
-        // Ждём ДВА rAF (один для применения inversion, второй для гарантии браузерного paint).
-        // void offsetHeight (force reflow) недостаточно — браузер всё равно
-        // объединит установку инверсии и установку 0 в один paint, если они в одном тике.
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            el.style.transition = 'transform 1500ms cubic-bezier(0.22, 1, 0.36, 1)';
-            el.style.transform = 'translate3d(0, 0, 0)';
-            // transitionend bubbles up от child'ов (AntD checkbox/tag и т.д.)
-            // — фильтруем по target и propertyName, иначе cleanup стрельнёт раньше.
-            const cleanup = (ev: TransitionEvent) => {
-              if (ev.target !== el || ev.propertyName !== 'transform') return;
-              el.style.transition = '';
-              el.style.transform = '';
-              el.removeEventListener('transitionend', cleanup);
-            };
-            el.addEventListener('transitionend', cleanup);
-          });
-        });
-      }
-    }
-    // Обновляем prev ТОЛЬКО ПОСЛЕ анимации (или сразу если ничего не анимировали),
-    // чтобы следующий reorder сравнивался с актуальными «до» позициями.
-    flipPrevTopsRef.current = nextTops;
-  }, [allocIdsKey]);
-
   // Стабильные ссылки для мемоизированных строк: новый массив на каждый рендер
   // дёргал бы dnd-контекст и пересобирал выпадающий список в каждой строке.
   const reorderAllocs = useReorderAllocations();
-  // Сортировка по людям — только вид на экране: порядок строк на сервере не меняется.
-  const [personSort, setPersonSort] = useState<PersonSort | null>(null);
   const quarterInt = useMemo(() => {
     if (!scenario?.quarter) return 0;
     const m = scenario.quarter.match(/Q(\d)/);
@@ -430,10 +334,8 @@ function usePlanningPage() {
   const { byKey, data: stageIndex } = useProjectStages(scenario?.team);
   const missingStages = useMemo(() => new Set(stageIndex?.missing.map(row => row.key)), [stageIndex]);
   const sections = useMemo(() => {
-    const section = (id: string | null, name: string, list: AllocationResponse[]) => {
-      const items = sortByPerson(list, personSort);
-      return { id, name, items, rows: scenarioRows(items, byKey) };
-    };
+    const section = (id: string | null, name: string, items: AllocationResponse[]) =>
+      ({ id, name, items, rows: scenarioRows(items, byKey) });
     if (!hasSubgroups) {
       return [section(null, '', orderedAllocations)];
     }
@@ -453,7 +355,7 @@ function usePlanningPage() {
       id === SHARED || subgroups.some(g => g.id === id) ? [] : items);
     if (orphans.length) out.push(section('', 'Без группы', orphans));
     return out;
-  }, [hasSubgroups, subgroups, orderedAllocations, personSort, byKey]);
+  }, [hasSubgroups, subgroups, orderedAllocations, byKey]);
   const rows = sections.flatMap(sec => sec.rows);
   const rowCount = rows.length;
   const includedCount = rows.filter(row => row.included).length;
@@ -468,7 +370,7 @@ function usePlanningPage() {
   );
   const [onlyNeighborsFor, setOnlyNeighborsFor] = useState<string | null>(null);
   const onlyNeighborsTaken = !!scenarioId && onlyNeighborsFor === scenarioId;
-  const shownSections = useMemo(() => {
+  const filteredSections = useMemo(() => {
     const neighborsOnly = onlyNeighborsTaken && neighborsTakenIds.size > 0;
     if (!neighborsOnly && !groupFilter) return sections;
     return sections
@@ -479,8 +381,88 @@ function usePlanningPage() {
       })
       .filter((sec) => sec.items.length > 0);
   }, [sections, onlyNeighborsTaken, neighborsTakenIds, byKey, groupFilter]);
+  // Сортировка по колонке — только вид на экране: порядок строк на сервере не меняется.
+  const sortCtx = useMemo(() => ({ opoOff, groups: subgroupOptions }), [opoOff, subgroupOptions]);
+  const sorting = useScenarioSort(
+    filteredSections,
+    useMemo(() => sortColumns(hasSubgroups, opoOff, financeColumns), [hasSubgroups, opoOff, financeColumns]),
+    sortCtx,
+    // Смена сценария, отбора или догрузка этапов и групп пересчитывает порядок; правка строки — нет.
+    allocations ? [scenarioId, !!stageIndex, hasSubgroups, groupFilter?.ids, onlyNeighborsTaken].join('|') : null,
+  );
+  const { sort, sections: shownSections } = sorting;
+
+  // FLIP-анимация перестановок: меряем top всех строк по data-alloc-id
+  // ДО render'а (useLayoutEffect возвращает функцию, она НЕ для cleanup —
+  // она вызывается перед следующим эффектом). Лучше: ref хранит prev positions,
+  // обновляем после применения инверсии.
+  // Правая колонка листается сама по себе — иначе её низ достижим только
+  // после прокрутки всего бэклога. 72 = отступ sticky сверху + воздух снизу.
+
+  const flipPrevTopsRef = useRef<Map<string, number>>(new Map());
+  const flipManualRef = useRef('');
+  const allocIdsKey = orderedAllocations.map((a) => a.id).join(',');
+  const shownIdsKey = shownSections.flatMap((sec) => sec.items.map((a) => a.id)).join(',');
+
+  // Шаг 1 (useLayoutEffect): СРАВНИВАЕМ текущий top с сохранённым prev,
+  // если есть строка с большой delta — анимируем её FLIP-инверсией.
+  // Шаг 2 (useEffect): после paint обновляем prev на текущие top'ы.
+  // Этот двух-фазный паттерн нужен потому что useLayoutEffect срабатывает
+  // ПОСЛЕ commit'а DOM с новым порядком — top уже новый, prev должен быть старым.
+  useLayoutEffect(() => {
+    const rows = document.querySelectorAll<HTMLElement>('[data-flip-wrapper]');
+    const prev = flipPrevTopsRef.current;
+    let maxDelta = 0;
+    let mainId: string | null = null;
+    const nextTops = new Map<string, number>();
+    rows.forEach((el) => {
+      const id = el.dataset.allocId!;
+      const cur = el.getBoundingClientRect().top;
+      nextTops.set(id, cur);
+      const prevTop = prev.get(id);
+      if (prevTop !== undefined) {
+        const abs = Math.abs(prevTop - cur);
+        if (abs > maxDelta) { maxDelta = abs; mainId = id; }
+      }
+    });
+    // Сортировка и отбор переставляют много строк разом — их не анимируем, только запоминаем места.
+    const manualMove = flipManualRef.current !== allocIdsKey;
+    flipManualRef.current = allocIdsKey;
+    if (manualMove && mainId && maxDelta > 5) {
+      const el = document.querySelector<HTMLElement>(`[data-flip-wrapper][data-alloc-id="${mainId}"]`);
+      if (el) {
+        const prevTop = prev.get(mainId)!;
+        const cur = nextTops.get(mainId)!;
+        const delta = prevTop - cur;
+        // Ставим инверсию без transition.
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(0, ${delta}px, 0)`;
+        // Ждём ДВА rAF (один для применения inversion, второй для гарантии браузерного paint).
+        // void offsetHeight (force reflow) недостаточно — браузер всё равно
+        // объединит установку инверсии и установку 0 в один paint, если они в одном тике.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            el.style.transition = 'transform 1500ms cubic-bezier(0.22, 1, 0.36, 1)';
+            el.style.transform = 'translate3d(0, 0, 0)';
+            // transitionend bubbles up от child'ов (AntD checkbox/tag и т.д.)
+            // — фильтруем по target и propertyName, иначе cleanup стрельнёт раньше.
+            const cleanup = (ev: TransitionEvent) => {
+              if (ev.target !== el || ev.propertyName !== 'transform') return;
+              el.style.transition = '';
+              el.style.transform = '';
+              el.removeEventListener('transitionend', cleanup);
+            };
+            el.addEventListener('transitionend', cleanup);
+          });
+        });
+      }
+    }
+    // Обновляем prev ТОЛЬКО ПОСЛЕ анимации (или сразу если ничего не анимировали),
+    // чтобы следующий reorder сравнивался с актуальными «до» позициями.
+    flipPrevTopsRef.current = nextTops;
+  }, [allocIdsKey, shownIdsKey]);
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!scenarioId || !isDraft || personSort || !over || active.id === over.id) return;
+    if (!scenarioId || !isDraft || sort || !over || active.id === over.id) return;
     const section = shownSections.find(s => s.items.some(a => a.id === active.id));
     if (!section) return;
     const visible = section.rows.flatMap(row => row.project ? [] : row.items.map(a => a.id));
@@ -664,8 +646,12 @@ function usePlanningPage() {
     rowCount,
     includedCount,
     orderedAllocations,
-    personSort,
-    setPersonSort,
+    sort,
+    sortLabel: sorting.sortLabel,
+    sortStale: sorting.sortStale,
+    toggleSort: sorting.toggleSort,
+    resetSort: sorting.resetSort,
+    resort: sorting.resort,
     handleDragEnd,
     quarterInt,
     resourceBase,
@@ -747,8 +733,6 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
     revert,
     rowCount,
     includedCount,
-    personSort,
-    setPersonSort,
     quarterInt,
     resourceBase,
     resourceSummary,
@@ -1074,11 +1058,14 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                 style={{ display: 'flex', flexDirection: 'column', flex: 1 }}
                 loading={allocLoading}
                 extra={
-                  <span style={{ fontSize: 11, color: DARK_THEME.textMuted }}>
-                    {isApproved
-                      ? 'сценарий утверждён — отметки заблокированы'
-                      : 'клик по строке переключает включение'}
-                  </span>
+                  <Space size={16}>
+                    <SortNote p={p} />
+                    <span style={{ fontSize: 11, color: DARK_THEME.textMuted }}>
+                      {isApproved
+                        ? 'сценарий утверждён — отметки заблокированы'
+                        : 'клик по строке переключает включение'}
+                    </span>
+                  </Space>
                 }
               >
                 {neighborsTakenIds.size > 0 && (
@@ -1106,49 +1093,46 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                   }}
                 >
                   <span aria-hidden style={{ textAlign: 'center' }} />
-                  <span title="Включено в сценарий" style={{ textAlign: 'center' }}>
+                  <SortHead p={p} sortKey="included" title="Включено в сценарий" align="center">
                     <CheckSquareTwoTone
                       className="icon-tick"
                       twoToneColor={DARK_THEME.cyanPrimary}
                       style={{ fontSize: 16 }}
                     />
-                  </span>
-                  <span title="Приоритет" style={{ textAlign: 'center' }}>
+                  </SortHead>
+                  <SortHead p={p} sortKey="priority" title="Приоритет" align="center">
                     <FlagFilled className="flag-wave" style={{ color: DARK_THEME.cyanPrimary, fontSize: 16 }} />
+                  </SortHead>
+                  <span style={{ display: 'flex', gap: 14 }}>
+                    <SortHead p={p} sortKey="title">Идея</SortHead>
+                    <SortHead p={p} sortKey="key">Ключ</SortHead>
+                    <SortHead p={p} sortKey="status">Статус</SortHead>
                   </span>
-                  <span>Идея</span>
-                  <SortableHeader
-                    sortKey="analyst"
-                    sort={personSort}
-                    onSort={(k) => setPersonSort((s) => nextPersonSort(s, k))}
-                  >
+                  <SortHead p={p} sortKey="analyst" style={{ gap: 6 }}>
                     <UserOutlined className="icon-bob" style={{ color: DARK_THEME.cyanPrimary, fontSize: 14 }} />
                     Аналитик
-                  </SortableHeader>
-                  <SortableHeader
-                    sortKey="developer"
-                    sort={personSort}
-                    onSort={(k) => setPersonSort((s) => nextPersonSort(s, k))}
-                  >
+                  </SortHead>
+                  <SortHead p={p} sortKey="developer" style={{ gap: 6 }}>
                     <CodeOutlined style={{ color: DARK_THEME.cyanPrimary, fontSize: 14 }} />
                     Разработчик
-                  </SortableHeader>
-                  {hasSubgroups && <span>Группа</span>}
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  </SortHead>
+                  {hasSubgroups && <SortHead p={p} sortKey="group">Группа</SortHead>}
+                  <SortHead p={p} sortKey="customer" style={{ gap: 6 }}>
                     <ShopOutlined className="icon-wiggle" style={{ color: DARK_THEME.cyanPrimary, fontSize: 14 }} />
                     Заказчик
-                  </span>
+                  </SortHead>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    {(opoOff ? ['АН', 'ПР', 'ТС'] : ['АН', 'ПР', 'ТС', 'ОПЭ']).map((l) => (
-                      <span key={l} style={{ flex: 1, minWidth: 52, textAlign: 'center' }}>{l}</span>
+                    {(opoOff ? ROLE_HEADS.slice(0, 3) : ROLE_HEADS).map(([key, label]) => (
+                      <SortHead key={key} p={p} sortKey={key} align="center" style={{ flex: 1, minWidth: 52 }}>{label}</SortHead>
                     ))}
                   </div>
-                  <span style={{ textAlign: 'right', display: 'inline-flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
+                  <SortHead p={p} sortKey="total" align="right" style={{ gap: 6 }}>
                     <ClockCircleOutlined className="icon-spin-slow" style={{ color: DARK_THEME.cyanPrimary, fontSize: 14 }} />
                     Всего часов
-                  </span>
+                  </SortHead>
                   {financeColumns.map((f) => (
-                    <span key={f.key} style={{ textAlign: 'right', fontSize: 11, overflowWrap: 'anywhere' }}>{f.label}</span>
+                    <SortHead key={f.key} p={p} sortKey={financeSortKey(f.key)} align="right"
+                      style={{ textAlign: 'right', fontSize: 11, overflowWrap: 'anywhere' }}>{f.label}</SortHead>
                   ))}
                 </div>
                 <BacklogSections p={p} />

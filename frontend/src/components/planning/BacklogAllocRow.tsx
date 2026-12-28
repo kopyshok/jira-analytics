@@ -31,7 +31,7 @@ export type BacklogAllocRowProps = {
   scenarioStatus: 'draft' | 'approved';
   isDraft: boolean;
   noStages?: boolean;
-  /** Включена сортировка по людям — строки не перетаскиваем. */
+  /** Включена сортировка по колонке — строки не перетаскиваем. */
   dragLocked?: boolean;
   compact: boolean;
   flashing: boolean;
@@ -474,7 +474,7 @@ function BacklogAllocRowBase({
         {...(canDrag ? attributes : {})}
         {...(canDrag ? listeners : {})}
         onClick={(e) => e.stopPropagation()}
-        title={dragLocked && isDraft ? 'Сброс сортировки — щелчок по заголовку' : isDraft ? 'Перетащить' : ''}
+        title={dragLocked && isDraft ? 'Список отсортирован. Чтобы перетаскивать, сбросьте сортировку над списком' : isDraft ? 'Перетащить' : ''}
         style={{
           display: 'inline-flex',
           alignItems: 'center',

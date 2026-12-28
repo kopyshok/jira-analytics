@@ -1,6 +1,6 @@
 import { OrphanWarning } from '../../../components/ProjectStages';
 import { Alert, Button, Empty, Popconfirm, Select, Spin, Switch, Tooltip, Typography } from 'antd';
-import { CaretDownOutlined, CaretUpOutlined, DeleteOutlined } from '@ant-design/icons';
+import { DeleteOutlined } from '@ant-design/icons';
 import BacklogSections from '../../../components/planning/BacklogSections';
 import { ScenarioResults } from '../../../components/planning/QuarterResults';
 import CapacityDriftIndicator from '../../../components/planning/CapacityDriftIndicator';
@@ -23,7 +23,8 @@ import { downloadScenarioXlsx } from '../../../api/exports';
 import { trackAction } from '../../../lib/usage/track';
 import { effectiveEstimate } from '../../../utils/allocationEstimates';
 import { foldOpo } from '../../../utils/opo';
-import { nextPersonSort, type PersonSortKey } from '../../../utils/allocationSort';
+import { financeSortKey, ROLE_HEADS } from '../../../utils/allocationSort';
+import { SortHead, SortNote } from '../../../components/planning/SortHead';
 import { plural } from '../../../utils/plural';
 import type { PlanningPageState } from '../../../pages/PlanningPage';
 import { PULT_SIGNAL } from '../palette';
@@ -43,33 +44,10 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
     involvementOpen, setInvolvementOpen, ungroupedDrawerId, setUngroupedDrawerId,
     pulsedRoles, period, breakdown, setBreakdown, scenario, opoOff, allocations, allocLoading,
     updateAppearance, liftIncluded, financeFields, financeOn, financeColumns, approve, revert, rowCount, includedCount,
-    personSort, setPersonSort, quarterInt, resourceBase, resourceSummary, isDraft, isApproved, deficit,
+    quarterInt, resourceBase, resourceSummary, isDraft, isApproved, deficit,
     hasSubgroups, ungrouped, neighborsTakenIds, onlyNeighborsTaken, setOnlyNeighborsFor,
     handleApprove, handleRevert, handleDelete, handleTeamChange, handleRename, scenarioOptions, gridTemplate, gridGap, gridMinWidth,
   } = p;
-
-  const sortHead = (key: PersonSortKey, label: string) => {
-    const dir = personSort?.key === key ? personSort.dir : null;
-    return (
-      <span
-        role="button"
-        tabIndex={0}
-        className="sc-sort"
-        title="Сортировать: А→Я, Я→А, сброс"
-        onClick={() => setPersonSort((s) => nextPersonSort(s, key))}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setPersonSort((s) => nextPersonSort(s, key));
-          }
-        }}
-      >
-        {label}
-        {dir === 'asc' && <CaretUpOutlined />}
-        {dir === 'desc' && <CaretDownOutlined />}
-      </span>
-    );
-  };
 
   // Итоги включённых — по ролям, как в подписи модуля на макете.
   const totals = (allocations ?? []).filter((a) => a.included).reduce(
@@ -354,7 +332,8 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
                   АН <b>{nf(totals.an)}</b> · ПР <b>{nf(totals.dev)}</b> · ТС <b>{nf(totals.qa)}</b>
                   {!opoOff && <> · ОПЭ <b>{nf(totals.opo)}</b></>} · <b>{nf(totalAll)} ч</b>
                 </span>
-                <span className="pm-push sc-hint">
+                <span className="pm-push"><SortNote p={p} /></span>
+                <span className="sc-hint">
                   {isApproved ? 'сценарий утверждён — отметки заблокированы' : 'клик по строке переключает включение'}
                 </span>
               </>
@@ -367,18 +346,26 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
                 <div className="sc-grid" style={{ minWidth: gridMinWidth }}>
                   <div className="sc-grid-head" style={{ display: 'grid', gridTemplateColumns: gridTemplate, columnGap: gridGap }}>
                     <span aria-hidden />
-                    <span className="sc-c">Вкл</span>
-                    <span className="sc-c">Приор.</span>
-                    <span>Идея</span>
-                    {sortHead('analyst', 'Аналитик')}
-                    {sortHead('developer', 'Разработчик')}
-                    {hasSubgroups && <span>Группа</span>}
-                    <span>Заказчик</span>
+                    <SortHead p={p} sortKey="included" title="Включено в сценарий" align="center">Вкл</SortHead>
+                    <SortHead p={p} sortKey="priority" title="Приоритет" align="center">Приор.</SortHead>
+                    <span style={{ display: 'flex', gap: 14 }}>
+                      <SortHead p={p} sortKey="title">Идея</SortHead>
+                      <SortHead p={p} sortKey="key">Ключ</SortHead>
+                      <SortHead p={p} sortKey="status">Статус</SortHead>
+                    </span>
+                    <SortHead p={p} sortKey="analyst">Аналитик</SortHead>
+                    <SortHead p={p} sortKey="developer">Разработчик</SortHead>
+                    {hasSubgroups && <SortHead p={p} sortKey="group">Группа</SortHead>}
+                    <SortHead p={p} sortKey="customer">Заказчик</SortHead>
                     <div className="sc-roles-head">
-                      {(opoOff ? ['АН', 'ПР', 'ТС'] : ['АН', 'ПР', 'ТС', 'ОПЭ']).map((l) => <span key={l}>{l}</span>)}
+                      {(opoOff ? ROLE_HEADS.slice(0, 3) : ROLE_HEADS).map(([key, label]) => (
+                        <SortHead key={key} p={p} sortKey={key} align="center">{label}</SortHead>
+                      ))}
                     </div>
-                    <span className="sc-r">Всего часов</span>
-                    {financeColumns.map((f) => <span key={f.key} className="sc-r">{f.label}</span>)}
+                    <SortHead p={p} sortKey="total" align="right">Всего часов</SortHead>
+                    {financeColumns.map((f) => (
+                      <SortHead key={f.key} p={p} sortKey={financeSortKey(f.key)} align="right" style={{ textAlign: 'right' }}>{f.label}</SortHead>
+                    ))}
                   </div>
                   <BacklogSections p={p} />
                 </div>

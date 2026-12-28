@@ -1,10 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Checkbox, Popconfirm } from 'antd';
 import BacklogRoleCell from './BacklogRoleCell';
-import { effectiveEstimate } from '../../utils/allocationEstimates';
+import { projectRowTotals } from '../../utils/planning';
 import { getRoleColor } from '../../utils/roles';
 import { rowLeftBorder } from '../../utils/backlogRowStripe';
-import { OPO_COLOR, foldOpo } from '../../utils/opo';
+import { OPO_COLOR } from '../../utils/opo';
 import { DARK_THEME, FONTS } from '../../utils/constants';
 import type { AllocationResponse, Role } from '../../types/api';
 
@@ -29,20 +29,7 @@ type Props = {
  */
 export default function ProjectGroupRow({ projectKey, title, items, roles, opoOff, gridTemplate, gridGap, subgroupName, onRemove, people, keyAction }: Props) {
   const [confirming, setConfirming] = useState(false);
-  const t = useMemo(() => {
-    const sum = { analyst: 0, dev: 0, qa: 0, opo: 0, included: false, priority: items[0]?.priority };
-    for (const a of items) {
-      if (!a.included) continue;
-      const raw = effectiveEstimate(a);
-      const e = opoOff ? foldOpo(raw, a.opo_analyst_ratio) : raw;
-      sum.analyst += e.analyst; sum.dev += e.dev; sum.qa += e.qa; sum.opo += e.opo; sum.included = true;
-    }
-    const stages = sum.included ? items.filter(a => a.included) : items;
-    const names = (field: 'assignee_display_name' | 'developer_display_name' | 'customer') =>
-      [...new Set(stages.map(a => a[field]).filter(Boolean))].join(', ') || '—';
-    return { ...sum, total: sum.analyst + sum.dev + sum.qa + sum.opo,
-      analystName: names('assignee_display_name'), developer: names('developer_display_name'), customer: names('customer') };
-  }, [items, opoOff]);
+  const t = useMemo(() => projectRowTotals(items, opoOff), [items, opoOff]);
   const canRemove = !!onRemove && t.included;
   return (
     <div
@@ -78,7 +65,7 @@ export default function ProjectGroupRow({ projectKey, title, items, roles, opoOf
         </div>
         <div style={{ fontSize: 11, fontFamily: FONTS.mono, color: DARK_THEME.cyanSecondary }}>{projectKey} {keyAction}</div>
       </div>
-      {people ?? [t.analystName, t.developer, subgroupName, t.customer].map((name, i) =>
+      {people ?? [t.analystName || '—', t.developer || '—', subgroupName, t.customer || '—'].map((name, i) =>
         name !== undefined && <span key={i} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{name}</span>,
       )}
       <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
