@@ -1,12 +1,12 @@
 """Pydantic схемы виджета баланса часов."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
-DayKind = Literal["norm", "overtime", "skip", "absence", "holiday"]
+DayKind = Literal["norm", "overtime", "paid", "skip", "absence", "holiday"]
 
 
 class PeriodInfo(BaseModel):
@@ -22,6 +22,7 @@ class TeamSummary(BaseModel):
     overtime_hours: float
     skip_hours: float
     net_balance: float
+    paid_hours: float = 0.0  # оплаченные переработки: в остальные цифры не входят
 
 
 class EmployeeBalance(BaseModel):
@@ -37,6 +38,9 @@ class EmployeeBalance(BaseModel):
     skip_hours: float
     sparkline: list[float]
     left_at: date | None = None  # выбыл из выбранных команд с этой даты
+    paid_days: int = 0
+    paid_hours: float = 0.0
+    reset_date: date | None = None  # отклонения до этой даты не учитываются
 
 
 class SubgroupFlowItem(BaseModel):
@@ -72,6 +76,9 @@ class DailyEntry(BaseModel):
     delta: float
     kind: DayKind
     absence_label: str | None = None
+    paid_hours: float = 0.0  # оплаченная переработка дня; в delta не входит
+    paid_by: str | None = None
+    paid_at: datetime | None = None
 
 
 class EmployeeInfo(BaseModel):
@@ -89,6 +96,16 @@ class EmployeeKpi(BaseModel):
     overtime_hours: float
     skip_days: int
     skip_hours: float
+    paid_days: int = 0
+    paid_hours: float = 0.0
+
+
+class ResetInfo(BaseModel):
+    """Сброс отклонений: с какой даты идёт счёт, кто и когда поставил."""
+
+    date: date
+    by: str | None = None
+    at: datetime | None = None
 
 
 class EmployeeBalanceDetail(BaseModel):
@@ -97,3 +114,14 @@ class EmployeeBalanceDetail(BaseModel):
     kpi: EmployeeKpi
     monthly: list[MonthlySummary]
     days: list[DailyEntry]
+    reset: ResetInfo | None = None
+
+
+class BalanceResetRequest(BaseModel):
+    employee_ids: list[str] = Field(min_length=1)
+    reset_date: date | None  # None — убрать сброс
+
+
+class PaidDayRequest(BaseModel):
+    day: date
+    paid: bool

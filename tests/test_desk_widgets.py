@@ -159,6 +159,19 @@ def test_hours_balance_shape(db_session, seed_employee):
     assert isinstance(out["days"], list)
 
 
+def test_hours_balance_starts_at_reset(db_session, seed_employee):
+    """Стол считает как дашборд: без сброса — с начала учёта, со сбросом — с его даты."""
+    from app.services.hours_balance_service import DEFAULT_BALANCE_START, HoursBalanceService
+
+    desk = _make_desk(db_session, seed_employee.id)
+    assert _dispatch(db_session, desk, "hours_balance")["since"] == DEFAULT_BALANCE_START.isoformat()
+
+    HoursBalanceService(db_session).set_reset([seed_employee.id], date(2026, 12, 1), by=None)
+    out = _dispatch(db_session, desk, "hours_balance")
+    assert out["since"] == "2026-12-01"
+    assert all(d["date"] >= "2026-12-01" for d in out["days"])
+
+
 def test_category_breakdown_empty(db_session, seed_employee):
     desk = _make_desk(db_session, seed_employee.id)
     out = _dispatch(db_session, desk, "category_breakdown")

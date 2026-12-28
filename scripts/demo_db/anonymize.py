@@ -137,6 +137,8 @@ COLUMN_POLICY = _parse_policy({
     "employees": "keep: id role; rule: jira_account_id display_name email team; "
                  "clear: avatar_url department jira_username",
     "hierarchy_rule": "keep: id issue_type; rule: project_key description",
+    "hours_balance_paid_days": "keep: id employee_id; clear: set_by_name",
+    "hours_balance_resets": "keep: id employee_id; clear: set_by_name",
     "involvement_defaults": "keep: id role; rule: team",
     "issue_links": "keep: id source_issue_id target_issue_id link_type",
     "issues": "keep: id jira_issue_id issue_type status status_category priority resolution subtype cost_type "
