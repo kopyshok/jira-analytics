@@ -2,7 +2,7 @@ import { Alert, Switch } from 'antd';
 import { neighborsTakenTitle } from '../../utils/multiTeamProgress';
 
 /** Над таблицей сценария: задачи мультикомандных RFA, которые соседние команды
- *  уже взяли в работу, а в этом сценарии они не включены. */
+ *  уже брали в план (в этом квартале, позже или раньше), а в этом сценарии они не включены. */
 export default function NeighborsTakenBanner({
   count,
   onlyThem,

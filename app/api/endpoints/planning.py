@@ -1431,15 +1431,15 @@ def list_scenario_allocations(
 
     subgroup_by_employee = _subgroup_by_employee(db, scenario)
 
-    # «В работе у K из N»: эпики мультикомандных RFA и сами RFA, если они в
-    # строках, — одним расчётом на весь сценарий.
+    # «В плане у K из N»: эпики мультикомандных RFA и сами RFA, если они в
+    # строках, — одним расчётом на весь сценарий. Отсчёт — от квартала сценария.
     row_issues = [item.issue for _, item in rows if item.issue is not None]
     rfa_candidates = {i.id for i in row_issues if issue_is_multi_team(i)}
     rfa_candidates |= {
         i.parent_id for i in row_issues
         if i.parent_id is not None and i.parent_id not in backlog_issue_ids
     }
-    progress_by_rfa = multi_team_progress(db, rfa_candidates)
+    progress_by_rfa = multi_team_progress(db, rfa_candidates, period=project_period(scenario))
 
     def _progress(item: BacklogItem) -> Optional[MultiTeamProgressOut]:
         if item.issue is None or not progress_by_rfa:

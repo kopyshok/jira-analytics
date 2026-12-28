@@ -914,8 +914,9 @@ def list_backlog_items(
     locked_ids = _include_locked_ids(items, lock_enabled)
     roles = _in_plan_roles(db, items, locked_ids, lock_enabled)
 
-    # «В работе у K из N»: мультикомандные RFA списка и родители эпиков вне
-    # списка — одним расчётом на весь ответ. В архиве плашки нет.
+    # «В плане у K из N»: мультикомандные RFA списка и родители эпиков вне
+    # списка — одним расчётом на весь ответ, отсчёт от сегодняшнего квартала.
+    # В архиве плашки нет.
     progress_by_rfa: dict[str, RfaProgress] = {}
     if view != "archived":
         rfa_candidates = {

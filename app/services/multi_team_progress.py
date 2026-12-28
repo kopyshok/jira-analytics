@@ -1,17 +1,21 @@
-"""Кто из команд уже взял мультикомандную RFA в работу (только чтение).
+"""Кто из команд уже взял мультикомандную RFA в план (только чтение).
 
 Каждая команда планирует проект в своём сценарии. В старых версиях включали эпик.
-По каждой команде-участнице считаем:
+Отсчёт — от заданного квартала: у строки сценария это квартал сценария, без
+него — сегодняшний. По каждой команде-участнице считаем:
 
 - ``taken`` — проект или хотя бы один эпик команды включён в утверждённый
-  сценарий своей команды текущего или будущего квартала (черновики, прошлые
-  кварталы и сценарии другой команды не в счёт);
+  сценарий своей команды квартала отсчёта или более позднего (черновики и
+  сценарии другой команды не в счёт);
 - ``done`` — иначе, если хотя бы один эпик команды выполнен (закрыт в Jira, не
   отменён); к нему — последний утверждённый квартал, где эпик был в плане;
-- ``not_taken`` — эпик есть, но ни то, ни другое;
+- ``past`` — иначе, если проект или эпик команды был в утверждённом сценарии
+  только до квартала отсчёта; к нему — эти сценарии;
+- ``not_taken`` — эпик есть, но в план его не брали;
 - ``no_epic`` — у команды нет эпика под этой RFA.
 
-«Взят» и «выполнен» оба засчитываются в «в работе у K из N».
+«В плане» и «выполнен» оба засчитываются в «в плане у K из N»; «был в плане» —
+отдельным числом «было у M».
 
 Участники — команды из поля Jira «участвующие команды» (в его порядке),
 команда самой RFA и команды, которые завели под ней эпик, хотя в поле их нет.
@@ -38,12 +42,13 @@ from app.services.backlog_service import (
 )
 from app.services.hierarchy_rules import is_planning_leaf, load_rules
 
-TakeStatus = Literal["taken", "done", "not_taken", "no_epic"]
+TakeStatus = Literal["taken", "done", "past", "not_taken", "no_epic"]
 TAKEN: TakeStatus = "taken"
 DONE: TakeStatus = "done"
+PAST: TakeStatus = "past"
 NOT_TAKEN: TakeStatus = "not_taken"
 NO_EPIC: TakeStatus = "no_epic"
-# Засчитываются в «в работе у K из N».
+# Засчитываются в «в плане у K из N».
 COUNTED: frozenset[TakeStatus] = frozenset({TAKEN, DONE})
 
 _CHUNK = 500
@@ -67,8 +72,9 @@ class ScenarioMark:
 class TeamTake:
     """Статус одной команды-участницы.
 
-    ``scenarios``: у «взят» — сценарии текущего и будущих кварталов; у
-    «выполнен» — последний утверждённый, где был выполненный эпик (или пусто).
+    ``scenarios``: у «в плане» — сценарии квартала отсчёта и более поздних; у
+    «выполнен» — последний утверждённый, где был выполненный эпик (или пусто);
+    у «был в плане» — сценарии кварталов до квартала отсчёта.
     """
 
     team: str
@@ -84,8 +90,13 @@ class RfaProgress:
 
     @property
     def taken(self) -> int:
-        """K: команды, которые взяли работу или уже выполнили её."""
+        """K: команды, которые взяли работу в план или уже выполнили её."""
         return sum(1 for t in self.teams if t.status in COUNTED)
+
+    @property
+    def past(self) -> int:
+        """M: команды, у которых работа была в плане только в прошлых кварталах."""
+        return sum(1 for t in self.teams if t.status == PAST)
 
     @property
     def total(self) -> int:
@@ -132,19 +143,23 @@ def _mark_key(m: ScenarioMark) -> tuple[int, int, str]:
 
 
 def multi_team_progress(
-    db: Session, rfa_issue_ids: Iterable[str], today: Optional[date] = None
+    db: Session,
+    rfa_issue_ids: Iterable[str],
+    today: Optional[date] = None,
+    period: Optional[tuple[int, int]] = None,
 ) -> dict[str, RfaProgress]:
     """Статусы команд по каждой мультикомандной RFA из набора.
 
     ``rfa_issue_ids`` — id задач; не мультикомандные и несуществующие молча
     пропускаются, поэтому можно передать всех кандидатов разом (сами строки и
-    их родителей). ``today`` — для проверок; по умолчанию сегодня.
+    их родителей). ``period`` — квартал отсчёта (год, номер): квартал сценария;
+    без него — квартал ``today`` (по умолчанию сегодня).
     """
     ids = list({i for i in rfa_issue_ids if i})
     if not ids:
         return {}
     today = today or date.today()
-    current = (today.year, (today.month - 1) // 3 + 1)
+    current = period or (today.year, (today.month - 1) // 3 + 1)
 
     rfas: dict[str, tuple[Optional[str], list[str]]] = {}
     projects: set[str] = set()
@@ -194,9 +209,10 @@ def multi_team_progress(
         if epic.done:
             done_teams.setdefault(epic.rfa_id, set()).add(epic.team)
 
-    # Включения проектов и этапов: текущий и будущие
-    # кварталы — «взят»; у выполненных эпиков — и прошлые, для подписи.
+    # Включения проектов и этапов: квартал отсчёта и более поздние — «в плане»,
+    # более ранние — «был в плане»; у выполненных эпиков — все, для подписи.
     planned: dict[tuple[str, str], set[ScenarioMark]] = {}  # (rfa_id, team) → сценарии
+    past: dict[tuple[str, str], set[ScenarioMark]] = {}
     done_marks: dict[tuple[str, str], set[ScenarioMark]] = {}
     for chunk in _chunks(list(projects.union(epics))):
         for issue_id, sid, name, year, quarter, scenario_team in (
@@ -235,6 +251,8 @@ def multi_team_progress(
                 key = (target.rfa_id, target.team)
                 if (year, q) >= current:
                     planned.setdefault(key, set()).add(mark)
+                else:
+                    past.setdefault(key, set()).add(mark)
                 if target.done:
                     done_marks.setdefault(key, set()).add(mark)
 
@@ -254,6 +272,8 @@ def multi_team_progress(
             elif team in with_done:
                 last = max(done_marks.get(key, set()), key=_mark_key, default=None)
                 teams.append(TeamTake(team, DONE, [last] if last else []))
+            elif key in past:
+                teams.append(TeamTake(team, PAST, sorted(past[key], key=_mark_key)))
             elif team in with_epic:
                 teams.append(TeamTake(team, NOT_TAKEN))
             else:

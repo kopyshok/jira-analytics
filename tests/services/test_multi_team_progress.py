@@ -1,9 +1,10 @@
-"""Кто из команд уже взял мультикомандную RFA в работу.
+"""Кто из команд уже взял мультикомандную RFA в план.
 
-«Взят» — эпик команды под RFA включён в утверждённый сценарий своей команды
-текущего или будущего квартала. Черновики, снятые галочки, прошлые кварталы и
-сценарии чужой команды не считаются. «Выполнен» — эпик команды закрыт в Jira;
-тоже засчитывается. Листовые задачи (по правилам иерархии) — не эпики.
+«В плане» — эпик команды под RFA включён в утверждённый сценарий своей команды
+квартала отсчёта или более позднего. Черновики, снятые галочки и сценарии чужой
+команды не считаются. «Был в плане» — то же, но только в кварталах до квартала
+отсчёта. «Выполнен» — эпик команды закрыт в Jira; засчитывается вместе с «в
+плане». Листовые задачи (по правилам иерархии) — не эпики.
 """
 import json
 from datetime import date
@@ -18,6 +19,7 @@ from app.services.multi_team_progress import (
     DONE,
     NO_EPIC,
     NOT_TAKEN,
+    PAST,
     TAKEN,
     multi_team_progress,
     row_progress,
@@ -115,8 +117,8 @@ def test_three_teams_one_taken(db_session):
     assert progress.teams[1].scenarios == []
 
 
-def test_past_quarter_ignored_current_and_future_count(db_session):
-    """Утверждённый сценарий прошлого квартала не считается; будущего — считается."""
+def test_past_quarter_is_past_current_and_future_count(db_session):
+    """Утверждённый сценарий прошлого квартала — «был в плане»; будущего — «в плане»."""
     db = db_session
     _project(db)
     rfa = _rfa(db)
@@ -131,8 +133,10 @@ def test_past_quarter_ignored_current_and_future_count(db_session):
 
     progress = multi_team_progress(db, [rfa], today=TODAY)[rfa]
 
-    assert _statuses(progress) == {TEAM_A: NOT_TAKEN, TEAM_B: TAKEN, TEAM_C: NO_EPIC}
+    assert _statuses(progress) == {TEAM_A: PAST, TEAM_B: TAKEN, TEAM_C: NO_EPIC}
+    assert [s.label for s in progress.teams[0].scenarios] == ["3 кв. 2026"]
     assert [s.label for s in progress.teams[1].scenarios] == ["1 кв. 2027"]
+    assert (progress.taken, progress.past, progress.total) == (1, 1, 3)
 
 
 def test_draft_scenario_does_not_count(db_session):
@@ -318,7 +322,7 @@ def test_query_count_does_not_grow_with_rfas(db_session):
 
 
 def test_past_quarter_across_year_boundary(db_session):
-    """I кв. 2027: утверждённый IV кв. 2026 — уже прошлый, эпик не выполнен — не взят."""
+    """I кв. 2027: утверждённый IV кв. 2026 — уже прошлый, эпик не выполнен — «был в плане»."""
     db = db_session
     _project(db)
     rfa = _rfa(db)
@@ -328,8 +332,47 @@ def test_past_quarter_across_year_boundary(db_session):
 
     progress = multi_team_progress(db, [rfa], today=date(2027, 2, 1))[rfa]
 
-    assert _statuses(progress)[TEAM_A] == NOT_TAKEN
-    assert progress.taken == 0
+    assert _statuses(progress)[TEAM_A] == PAST
+    assert (progress.taken, progress.past) == (0, 1)
+
+
+def test_quarter_of_scenario_is_the_reference(db_session):
+    """Отсчёт от заданного квартала, а не от сегодняшнего: для сценария I кв. 2027
+    план IV кв. 2026 — прошлое, хотя на календаре ещё IV кв."""
+    db = db_session
+    _project(db)
+    rfa = _rfa(db)
+    _epic(db, "OS-A", TEAM_A)
+    _scenario(db, "s-a", team=TEAM_A, year=2026, quarter=4)
+    _include(db, "s-a", "OS-A")
+
+    today = multi_team_progress(db, [rfa], today=TODAY)[rfa]
+    next_quarter = multi_team_progress(db, [rfa], today=TODAY, period=(2027, 1))[rfa]
+    same_quarter = multi_team_progress(db, [rfa], today=date(2027, 2, 1), period=(2026, 4))[rfa]
+
+    assert _statuses(today)[TEAM_A] == TAKEN
+    assert _statuses(next_quarter)[TEAM_A] == PAST
+    assert _statuses(same_quarter)[TEAM_A] == TAKEN
+
+
+def test_past_project_plan_survives_cancelled_epic(db_session):
+    """Команда включала проект в свой утверждённый план прошлого квартала, а её
+    единственный эпик потом отменили: след остаётся — «был в плане», не «нет эпика»."""
+    db = db_session
+    _project(db)
+    rfa = _rfa(db, participating=[TEAM_A, TEAM_B])
+    _backlog(db, "RFA-1")
+    _epic(db, "OS-B", TEAM_B, status="Отменено", status_category="done")
+    _scenario(db, "s-b-q3", team=TEAM_B, year=2026, quarter=3, name="План Б III кв.")
+    _include(db, "s-b-q3", "RFA-1")
+    _scenario(db, "s-b-q2", team=TEAM_B, year=2026, quarter=2, name="План Б II кв.")
+    _include(db, "s-b-q2", "RFA-1")
+
+    progress = multi_team_progress(db, [rfa], today=TODAY)[rfa]
+
+    assert _statuses(progress) == {TEAM_A: NO_EPIC, TEAM_B: PAST}
+    assert [s.label for s in progress.teams[1].scenarios] == ["2 кв. 2026", "3 кв. 2026"]
+    assert (progress.taken, progress.past, progress.total) == (0, 1, 2)
 
 
 def test_done_epic_counts_with_last_approved_quarter(db_session):

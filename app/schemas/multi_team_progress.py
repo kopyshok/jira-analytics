@@ -1,4 +1,4 @@
-"""Плашка «в работе у K из N» мультикомандной RFA — общая для «Целевых задач»
+"""Плашка «в плане у K из N · было у M» мультикомандной RFA — общая для «Целевых задач»
 и строк сценария (см. app/services/multi_team_progress.py)."""
 
 from typing import List, Optional
@@ -23,9 +23,11 @@ class TeamTakeOut(BaseModel):
 
 
 class MultiTeamProgressOut(BaseModel):
-    """K из N команд RFA уже взяли работу; статус своей команды строки."""
+    """K из N команд RFA уже взяли работу в план, у M она была в плане раньше;
+    статус своей команды строки."""
 
     taken: int
+    past: int = 0
     total: int
     own_team: Optional[str] = None
     own_status: Optional[TakeStatus] = None
@@ -37,6 +39,7 @@ class MultiTeamProgressOut(BaseModel):
             return None
         return cls(
             taken=row.rfa.taken,
+            past=row.rfa.past,
             total=row.rfa.total,
             own_team=row.own_team,
             own_status=row.own_status,

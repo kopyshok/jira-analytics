@@ -1,4 +1,4 @@
-"""Плашка «в работе у K из N» на «Целевых задачах».
+"""Плашка «в плане у K из N · было у M» на «Целевых задачах».
 
 У строки мультикомандной RFA и у строк её эпиков — одни и те же K и N и статус
 своей команды строки. Считается одним проходом на весь список.
@@ -94,6 +94,7 @@ def test_rfa_row_and_child_epic_row(client, testclient_db_session):
 
     rfa = rows["RFA-1"]["multi_team_progress"]
     assert _short(rfa) == (1, 2, TEAM_A, "taken")
+    assert rfa["past"] == 0
     assert [(t["team"], t["status"]) for t in rfa["teams"]] == [
         (TEAM_A, "taken"), (TEAM_B, "not_taken"),
     ]

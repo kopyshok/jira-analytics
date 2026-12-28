@@ -1,5 +1,5 @@
 // Ролик «Как увидеть, какие команды уже взяли общий проект»: черновик сценария
-// «Команды Альфа» → жёлтая полоса «N задач уже взяли соседи» → плашка «в работе
+// «Команды Альфа» → жёлтая полоса «N задач уже брали в план соседи» → плашка «в плане
 // у K из N» у строки общей задачи → подсказка со статусами команд → «Показать
 // только их» → проект включается галочкой, полоса исчезает.
 // Данные подсаживаем в одноразовую копию базы (как scenario-review): общую
@@ -52,7 +52,7 @@ function issueByKey(db: DatabaseSync, key: string): IssueRow {
 test.beforeAll(async ({ playwright }, testInfo) => {
   const prep = await Prep.open(playwright, testInfo);
   await prep.header(TEAM, 2026, 4);
-  // Полоса «взяли соседи» бывает только в черновике; в конце вернём утверждённым.
+  // Полоса «брали в план соседи» бывает только в черновике; в конце вернём утверждённым.
   const scenario = await prep.scenario(TEAM, 2026, 4);
   scenarioId = scenario.id;
   await prep.draft(scenario);
@@ -117,7 +117,7 @@ test('scenario-multiteam', async ({ page }) => {
   await d.install();
   await d.open(`/planning?scenario=${scenarioId}`, 'Как увидеть, какие команды уже взяли общий проект');
 
-  const banner = page.locator('.ant-alert', { hasText: 'уже взяли соседи' });
+  const banner = page.locator('.ant-alert', { hasText: 'уже брали в план соседи' });
   await expect(banner).toBeVisible({ timeout: 20_000 });
   await d.pause(800);
   await d.poster();
@@ -139,26 +139,26 @@ test('scenario-multiteam', async ({ page }) => {
   await expect(row).toBeVisible();
   await d.waitVoice();
 
-  const tag = row.locator('.ant-tag', { hasText: /в работе у \d+ из \d+/ });
+  const tag = row.locator('.ant-tag', { hasText: /в плане у \d+ из \d+/ });
   await expect(tag).toBeVisible();
   await d.caption('У общего проекта — плашка: сколько команд уже взяли свою часть');
   await d.show(tag);
   await d.pause(600);
 
   await tag.hover();
-  const tooltip = page.locator('.ant-tooltip:visible', { hasText: 'В работе у' });
+  const tooltip = page.locator('.ant-tooltip:visible', { hasText: 'В плане у' });
   await expect(tooltip).toBeVisible({ timeout: 5_000 });
   await d.caption('В подсказке — каждая команда и что у неё с этим проектом');
   await d.show(tooltip);
   await d.pause(600);
-  await d.caption('«Взят в работу» — эпик команды есть в утверждённом сценарии');
-  await d.show(tooltip.getByText(/взят в работу/));
+  await d.caption('«В плане» — проект команды есть в утверждённом сценарии');
+  await d.show(tooltip.getByText(/— в плане/));
   await d.pause(600);
   await d.caption('«Выполнен» — эпик команды уже закрыт в Jira');
   await d.show(tooltip.getByText(/выполнен/));
   await d.pause(600);
-  await d.caption('«Эпик есть, не взят» — команда пока не включила его в план');
-  await d.show(tooltip.getByText(/эпик есть, не взят/));
+  await d.caption('«Эпик есть, в план не брали» — команда пока не включила его в план');
+  await d.show(tooltip.getByText(/эпик есть, в план не брали/));
   await d.waitVoice();
   await page.mouse.move(700, 120);
 
@@ -173,7 +173,7 @@ test('scenario-multiteam', async ({ page }) => {
 
   await d.click(page.locator('.side-item', { hasText: 'Целевые задачи' }), 'Та же плашка есть и в «Целевых задачах»');
   await d.click(page.locator('[data-tour="backlog-tabs"] .ant-tabs-tab', { hasText: 'Бэклог' }));
-  const backlogTag = page.locator('.ant-table-row .ant-tag', { hasText: /в работе у \d+ из \d+/ }).first();
+  const backlogTag = page.locator('.ant-table-row .ant-tag', { hasText: /в плане у \d+ из \d+/ }).first();
   await expect(backlogTag).toBeVisible({ timeout: 20_000 });
   await d.pause(600);
   await d.caption('Там она стоит под названием, рядом с ключом');

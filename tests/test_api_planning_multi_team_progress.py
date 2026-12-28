@@ -1,4 +1,4 @@
-"""Плашка «в работе у K из N» в строках сценария.
+"""Плашка «в плане у K из N · было у M» в строках сценария.
 
 Строка эпика мультикомандной RFA показывает, сколько команд RFA уже взяли
 работу, и статус своей команды. Считается одним проходом на все строки.
@@ -85,13 +85,30 @@ def test_project_row_shows_progress_from_approved_stage(client, testclient_db_se
 
     assert "OS-1B" not in rows
     progress = rows["RFA-1"]["multi_team_progress"]
-    assert (progress["taken"], progress["total"]) == (1, 2)
+    assert (progress["taken"], progress["past"], progress["total"]) == (1, 0, 2)
     assert (progress["own_team"], progress["own_status"]) == (TEAM_B, "not_taken")
     assert progress["teams"][0] == {
         "team": TEAM_A, "status": "taken",
         "scenarios": [{"id": "s-mt-a", "name": "План А", "quarter_label": "1 кв. 2099"}],
     }
     assert rows["OS-PLAIN"]["multi_team_progress"] is None
+
+
+def test_plan_before_scenario_quarter_is_past(client, testclient_db_session):
+    """Отсчёт — от квартала сценария: план соседа на более ранний квартал для
+    этого сценария уже прошлое, хотя по календарю он ещё впереди."""
+    db = testclient_db_session
+    _seed(db)
+    db.get(PlanningScenario, "s-mt-a").year = 2098
+    db.commit()
+
+    progress = _rows(client)["RFA-1"]["multi_team_progress"]
+
+    assert (progress["taken"], progress["past"], progress["total"]) == (0, 1, 2)
+    assert progress["teams"][0] == {
+        "team": TEAM_A, "status": "past",
+        "scenarios": [{"id": "s-mt-a", "name": "План А", "quarter_label": "1 кв. 2098"}],
+    }
 
 
 def _query_count(client, engine) -> int:
