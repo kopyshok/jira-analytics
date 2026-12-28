@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "mh01_mgmt_hours"
-down_revision = "st15_project_customer_from_jira"
+down_revision = "fn01_issue_finance_fields"
 branch_labels = depends_on = None
 
 CATEGORY = "mgmt_redistributed"
