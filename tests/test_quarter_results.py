@@ -1,5 +1,5 @@
 """Квартальная сдача отдельно от часов, статуса инициативы и других команд."""
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -69,7 +69,7 @@ def test_late_link_and_partial_result(plan):
     assert save(client, []).status_code == 200
     assert client.post(BASE + "/approve").status_code == 200
     row = client.get(URL).json()["row"]
-    assert row["status"] == "unconfirmed" and not row["options"]
+    assert row["status"] == "unconfirmed" and [e["id"] for e in row["options"]] == ["D"]
     for key, month, day in [("E", 3, 31), ("F", 4, 1)]:
         epic = db.get(Issue, key)
         epic.manual_stage = "delivery"
@@ -77,7 +77,7 @@ def test_late_link_and_partial_result(plan):
         epic.resolved_at = datetime(2025, month, day)
     db.commit()
     row = client.get(URL).json()["row"]
-    assert {e["id"] for e in row["options"]} == {"E", "F"}
+    assert {e["id"] for e in row["options"]} == {"D", "E", "F"}
     auth = dict(approved=True, version=row["version"])
     assert save(client, ["E"], goal="Другая цель", **auth).status_code == 409
     assert save(client, ["E", "F"], **auth).status_code == 200
@@ -96,16 +96,20 @@ def test_late_link_and_partial_result(plan):
 
 def test_team_approval_and_version_guards(plan):
     client, db = plan
-    for ids in [["D"], ["X"], ["P"], ["missing"], ["E", "E"]]:
+    for ids in [["X"], ["P"], ["missing"], ["E", "E"]]:
         assert save(client, ids).status_code in (409, 422)
     assert save(client, [], " ").status_code == 422
-    assert save(client, ["D"], "").status_code == 409
     assert save(client, ["E"], team="B").status_code == 409
     assert save(client, ["E"]).is_success
     assert save(client, ["F"]).status_code == 409
     assert client.post(BASE + "/approve", json={"result_versions": {"row": None}}).status_code == 409
+    # Смена типа этапа связь не рвёт, потеря типа — рвёт.
     db.get(Issue, "E").manual_stage = "discovery"
     db.commit()
+    assert client.get(URL).json()["row"]["status"] == "missed"
+    db.get(Issue, "E").manual_stage = None
+    db.commit()
+    assert client.get(URL).json()["row"]["status"] == "unconfirmed"
     assert client.post(BASE + "/approve").status_code == 409
     old = app.dependency_overrides[get_current_user]
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.manager, default_team="B")
@@ -163,3 +167,58 @@ def test_two_teams_share_project_but_not_results(plan):
         assert visible["team"] == "B"
     finally:
         app.dependency_overrides[get_current_user] = old
+
+
+def test_discovery_counts_like_delivery(plan):
+    client, db = plan
+    assert save(client, ["D", "E"], goal="").is_success
+    row = client.get(URL).json()["row"]
+    assert {e["id"]: e["kind"] for e in row["options"]} == {"D": "discovery", "E": "delivery", "F": "delivery"}
+    assert client.post(BASE + "/approve").is_success
+    epic = db.get(Issue, "D")
+    epic.status_category, epic.resolution, epic.resolved_at = "done", "Готово", datetime(2025, 2, 1)
+    db.commit()
+    row = client.get(URL).json()["row"]
+    assert (row["status"], row["done"], row["total"]) == ("partial", 1, 2)
+    dash = AnalyticsService(db).get_dashboard_projects(2025, 1, teams=["A"])
+    assert dash.projects[0].quarter_results[0]["status"] == "partial"
+
+
+def test_stage_details_and_untyped(plan):
+    client, db = plan
+    epic = db.get(Issue, "E")
+    epic.planned_analyst_hours_jira, epic.planned_dev_hours_manual = 10, 30
+    epic.planned_end_date = datetime(2025, 3, 20)
+    db.get(Issue, "F").manual_stage = None
+    db.commit()
+    row = client.get(URL).json()["row"]
+    stage = {e["id"]: e for e in row["options"]}
+    assert set(stage) == {"D", "E"} and row["untyped"] == 1
+    assert (stage["E"]["hours"], stage["E"]["due"]) == (40, "2025-03-20")
+    assert (stage["D"]["hours"], stage["D"]["due"]) == (None, None)
+
+
+def test_set_delivery_after_approval(plan):
+    client, db = plan
+    assert client.post(BASE + "/approve").is_success
+    row = client.get(URL).json()["row"]
+    auth = dict(approved=True, version=row["version"])
+    assert save(client, [], goal="", **auth).status_code == 422
+    assert save(client, ["E"], goal="", **auth).is_success
+    row = client.get(URL).json()["row"]
+    assert row["mode"] == "deliver" and row["ids"] == ["E"] and row["late"] == date.today().isoformat()
+    assert db.query(ScenarioAllocationSnapshot).one().quarter_result["mode"] == "work"
+    auth["version"] = row["version"]
+    assert save(client, [], goal="", mode="work", **auth).status_code == 409
+    assert save(client, ["F"], goal="", **auth).status_code == 409
+    assert save(client, ["E", "D"], goal="", **auth).is_success
+    assert client.get(URL).json()["row"]["late"] == date.today().isoformat()
+    # Новое утверждение принимает сдачу в план: пометка снимается.
+    assert client.post(BASE + "/revert-to-draft").is_success
+    assert client.post(BASE + "/approve").is_success
+    row = client.get(URL).json()["row"]
+    assert row["mode"] == "deliver" and not row.get("late")
+    # Прежним планам без результата сдачу задним числом не назначаем.
+    db.get(ScenarioAllocation, "row").quarter_result = None
+    db.commit()
+    assert save(client, ["E"], goal="", approved=True, version=None).status_code == 409
