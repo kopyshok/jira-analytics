@@ -44,7 +44,7 @@ import {
   usePatchAllocationPerson,
   useSetAllocationSubgroup,
   useReorderAllocations,
-  usePatchBacklogPriority,
+  usePatchRowPriority,
 } from '../hooks/usePlanning';
 import NeighborsTakenBanner from '../components/planning/NeighborsTakenBanner';
 import { TeamSelector } from '../components/planning/TeamSelector';
@@ -221,7 +221,6 @@ function usePlanningPage() {
   const appearanceValue = appearance.data ?? DEFAULT_APPEARANCE;
   const liftIncluded = appearanceValue.scenario_lift_included;
   const { mutate: patchPerson } = usePatchAllocationPerson();
-  const { mutateAsync: patchBacklogPriority } = usePatchBacklogPriority();
   const updateScenario = useUpdateScenario();
   const deleteScenario = useDeleteScenario();
   const approve = useApproveScenario();
@@ -398,12 +397,7 @@ function usePlanningPage() {
     else rowRefs.current.delete(id);
   }, []);
 
-  const handlePriorityChange = useCallback(
-    (backlogItemId: string, priority: number | null) => {
-      return patchBacklogPriority({ backlogItemId, priority });
-    },
-    [patchBacklogPriority],
-  );
+  const handlePriorityChange = usePatchRowPriority(scenario?.team, scenario?.year, quarterInt);
 
   const handlePersonChange = useCallback(
     (alloc: AllocationResponse, field: PersonField, value: string | null) => {

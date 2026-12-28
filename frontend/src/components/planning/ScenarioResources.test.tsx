@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App } from 'antd';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AllocationResponse, ResourceBase, ResourceSummaryOut } from '../../types/api';
 import BacklogAllocRow, { type BacklogAllocRowProps } from './BacklogAllocRow';
@@ -96,20 +96,47 @@ it('свободные места в ячейках проекта перекл�
   render(<BacklogAllocRow {...props} />);
   const checkbox = screen.getByRole('checkbox');
   const label = checkbox.closest('label')!;
-  const priority = screen.getByText('4');
+  const priority = screen.getByRole('spinbutton');
   const action = screen.getByText('Оценить');
-  for (const cell of [action.parentElement!, priority.parentElement!, priority, label.parentElement!,
+  for (const cell of [action.parentElement!, priority.closest('.backlog-row > div')!, label.parentElement!,
     screen.getByText('Пилот'), label, checkbox]) {
     vi.mocked(props.onToggle).mockClear();
     fireEvent.click(cell);
     expect(props.onToggle).toHaveBeenCalledExactlyOnceWith(props.alloc);
   }
   vi.mocked(props.onToggle).mockClear();
+  fireEvent.click(priority);
+  fireEvent.click(screen.getByRole('button', { name: 'Приоритет: прибавить 1' }));
   fireEvent.click(action);
   fireEvent.click(screen.getByText('P-1'));
   fireEvent.click(screen.getByText('Дарья'));
   fireEvent.click(screen.getByTitle('Перетащить'));
   expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+it('в черновике приоритет проекта правится, следующее сохранение несёт уже сохранённое значение', async () => {
+  const saved: Array<() => void> = [];
+  const onPriorityChange = vi.fn(() => new Promise<void>(resolve => saved.push(resolve)));
+  const props = { alloc: { ...allocation, priority: 4 }, isDraft: true, roles: [], registerRef: vi.fn(),
+    teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(), onPriorityChange } as unknown as BacklogAllocRowProps;
+  render(<BacklogAllocRow {...props} />);
+  const up = screen.getByRole('button', { name: 'Приоритет: прибавить 1' });
+  fireEvent.click(up);
+  fireEvent.click(up);
+  expect(onPriorityChange).toHaveBeenCalledExactlyOnceWith(props.alloc, 5, 4);
+  saved[0]();
+  await waitFor(() => expect(onPriorityChange).toHaveBeenLastCalledWith(props.alloc, 6, 5));
+  expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('6');
+  expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+it('в утверждённом сценарии приоритет проекта только показывается', () => {
+  const props = { alloc: { ...allocation, priority: 4 }, isDraft: false, roles: [], registerRef: vi.fn(),
+    teamAssigneeOptions: [], customerOptions: [] } as unknown as BacklogAllocRowProps;
+  render(<BacklogAllocRow {...props} />);
+  expect(screen.getByText('4')).toBeTruthy();
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Приоритет/ })).toBeNull();
 });
 
 it('нажатие на старый проект в черновике сначала запрашивает подтверждение', async () => {

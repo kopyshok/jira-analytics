@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useQueries, useQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query';
 import { tabId } from '../api/events';
 import { App } from 'antd';
@@ -28,6 +28,7 @@ import {
   type AllocationOverridePayload,
 } from '../api/planning';
 import { updateBacklogItem } from '../api/backlog';
+import { useSetProjectPriority } from './useBacklog';
 import { setIssueSubgroup } from '../api/issues';
 import type { AllocationResponse, BacklogItemResponse, QuarterResult, ScenarioResponse, ScenarioRuleOut, ScenarioRuleInput, ResourceSummaryOut } from '../types/api';
 import type { AssignmentCandidateGroup } from '../api/resourcePlanning';
@@ -489,5 +490,25 @@ export function usePatchBacklogPriority() {
       notification.error({ title: 'Не удалось сохранить приоритет' });
     },
   });
+}
+
+/**
+ * Приоритет из строки сценария. У проекта он общий для команды на квартал сценария —
+ * тот же, что в «Целевых задачах»; у остальных строк это приоритет самой задачи.
+ */
+export function usePatchRowPriority(team: string | null | undefined, year: number | null | undefined, quarter: number) {
+  const { notification } = App.useApp();
+  const { mutateAsync: patchTask } = usePatchBacklogPriority();
+  const { mutateAsync: patchProject } = useSetProjectPriority((e) =>
+    notification.error({ title: 'Не удалось сохранить приоритет', description: e.message || undefined }));
+  return useCallback(
+    (alloc: AllocationResponse, priority: number | null, previous: number | null): Promise<unknown> => {
+      if (alloc.project_priority && alloc.jira_key && team && year && quarter) {
+        return patchProject({ key: alloc.jira_key, team, year, quarter, priority, previous });
+      }
+      return patchTask({ backlogItemId: alloc.backlog_item_id, priority });
+    },
+    [patchTask, patchProject, team, year, quarter],
+  );
 }
 

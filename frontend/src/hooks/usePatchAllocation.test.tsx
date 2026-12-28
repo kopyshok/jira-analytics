@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { api } from '../api/client';
 import type { AllocationResponse } from '../types/api';
-import { usePatchAllocation, useScenarioAllocations } from './usePlanning';
+import { usePatchAllocation, usePatchRowPriority, useScenarioAllocations } from './usePlanning';
 import { useEventStream } from './useEventStream';
 
 vi.mock('../api/client', () => ({ api: { get: vi.fn(), patch: vi.fn() }, BASE_URL: '' }));
@@ -107,4 +107,18 @@ it('после отказа сохраняет следующий клик и в
   await waitFor(() => expect(qc.isMutating()).toBe(0));
   await waitFor(() => expect(result.current.data?.map(r => r.included)).toEqual([false, true]));
   expect(result.current.data?.[1].planned_hours).toBe(8);
+});
+
+it('приоритет проекта уходит как приоритет команды на квартал сценария, приоритет задачи — в саму задачу', async () => {
+  const qc = new QueryClient();
+  const { result } = renderHook(() => usePatchRowPriority('A', 2027, 1), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+  });
+  vi.mocked(api.patch).mockResolvedValue({});
+  const row = { ...rows[0], jira_key: 'P-1', backlog_item_id: 'item' };
+  await act(() => result.current(row, 5, 4));
+  expect(api.patch).toHaveBeenLastCalledWith('/backlog/projects/P-1/priority',
+    { team: 'A', year: 2027, quarter: 1, priority: 5, previous: 4 });
+  await act(() => result.current({ ...row, project_priority: false }, 2, 5));
+  expect(api.patch).toHaveBeenLastCalledWith('/backlog/item', { priority: 2 });
 });

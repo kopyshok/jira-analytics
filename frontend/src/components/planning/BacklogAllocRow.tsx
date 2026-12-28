@@ -51,7 +51,7 @@ export type BacklogAllocRowProps = {
   resourceTotalForBacklog: number;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
   onToggle: (a: AllocationResponse) => void;
-  onPriorityChange: (backlogItemId: string, priority: number | null) => void | Promise<unknown>;
+  onPriorityChange: (alloc: AllocationResponse, priority: number | null, previous: number | null) => void | Promise<unknown>;
   onPersonChange: (alloc: AllocationResponse, field: PersonField, value: string | null) => void;
   onSubgroupChange?: (issueId: string, subgroupId: string | null) => void;
   onOpenBreakdown: (issueId: string, issueKey: string) => void;
@@ -60,18 +60,19 @@ export type BacklogAllocRowProps = {
 };
 
 type PriorityControlProps = {
-  backlogItemId: string;
   priority: number | null;
-  onChange: (backlogItemId: string, priority: number | null) => void | Promise<unknown>;
+  /** previous — значение, которое уже сохранено: по нему сервер замечает чужую правку приоритета проекта. */
+  onChange: (priority: number | null, previous: number | null) => void | Promise<unknown>;
 };
 
 /** Приоритет: число (ручной ввод) и кнопки ▲ / ▼. Значение меняется сразу, сохранения идут по одному. */
-function PriorityControl({ backlogItemId, priority, onChange }: PriorityControlProps) {
+function PriorityControl({ priority, onChange }: PriorityControlProps) {
   const [value, setValue] = useState<number | null>(priority);
   const [resetKey, setResetKey] = useState(0);
   const cyan = value != null && value <= 3;
   const busyRef = useRef(false);
   const propRef = useRef(priority);
+  const savedRef = useRef(priority);
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     propRef.current = priority;
@@ -79,7 +80,9 @@ function PriorityControl({ backlogItemId, priority, onChange }: PriorityControlP
   });
   // Пока сохранение не закончилось, чужое значение из списка не затирает набранное.
   useEffect(() => {
-    if (!busyRef.current) setValue(priority);
+    if (busyRef.current) return;
+    setValue(priority);
+    savedRef.current = priority;
   }, [priority]);
   const pushRef = useRef<((v: number | null) => void) | null>(null);
 
@@ -88,10 +91,15 @@ function PriorityControl({ backlogItemId, priority, onChange }: PriorityControlP
     setValue(next);
     busyRef.current = true;
     pushRef.current ??= createLatestSaver<number | null>(
-      (v) => Promise.resolve(onChangeRef.current(backlogItemId, v)),
+      async (v) => {
+        await onChangeRef.current(v, savedRef.current);
+        savedRef.current = v;
+      },
       (ok) => {
         busyRef.current = false;
-        if (!ok) setValue(propRef.current);
+        if (ok) return;
+        savedRef.current = propRef.current;
+        setValue(propRef.current);
       },
     );
     pushRef.current(next);
@@ -113,7 +121,7 @@ function PriorityControl({ backlogItemId, priority, onChange }: PriorityControlP
   });
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }} onClick={(e) => e.stopPropagation()}>
       <InputNumber
         key={resetKey}
         min={1}
@@ -137,7 +145,8 @@ function PriorityControl({ backlogItemId, priority, onChange }: PriorityControlP
         className="backlog-priority-input"
         placeholder="—"
         onKeyDown={(e) => {
-          if (e.key === 'Escape') (e.target as HTMLInputElement).blur();
+          // Enter сохраняет набранное так же, как уход из поля.
+          if (e.key === 'Escape' || e.key === 'Enter') (e.target as HTMLInputElement).blur();
         }}
         onBlur={(e) => {
           // Очистка поля не поддерживается: пустое возвращает прежнее значение.
@@ -482,12 +491,14 @@ function BacklogAllocRowBase({
       </div>
       <div
         onClick={a.project_priority ? undefined : (e) => e.stopPropagation()}
+        title={!a.project_priority ? undefined : isDraft
+          ? 'Приоритет команды на квартал сценария. Общий с целевыми задачами и другими черновиками квартала'
+          : 'В утверждённом сценарии приоритет не меняется. Верните сценарий в черновик'}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
-        {a.project_priority ? <strong title="Приоритет проекта на квартал сценария. Меняется в целевых задачах">{a.priority ?? '—'}</strong> : <PriorityControl
-          backlogItemId={a.backlog_item_id}
+        {a.project_priority && !isDraft ? <strong>{a.priority ?? '—'}</strong> : <PriorityControl
           priority={a.priority}
-          onChange={onPriorityChange}
+          onChange={(priority, previous) => onPriorityChange(a, priority, previous)}
         />}
       </div>
       <div style={{ minWidth: 0 }}>
