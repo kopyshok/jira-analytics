@@ -116,11 +116,12 @@ def report(
     """
     from app.services import subgroup_filter as sgf  # импорт по месту: цикл
     from app.services import team_membership as tm
+    from app.services.stage_rules import EPICS
 
     project = aliased(Issue)
     q = (
         db.query(
-            Issue.key, Issue.summary, Issue.team,
+            Issue.key, Issue.summary, Issue.team, Issue.issue_type,
             project.key, project.summary,
             Employee.display_name,
             func.sum(Worklog.time_spent_seconds),
@@ -140,24 +141,25 @@ def report(
     if sg_clause is not None:
         q = q.filter(sg_clause)
     rows = q.group_by(
-        Issue.id, Issue.key, Issue.summary, Issue.team,
+        Issue.id, Issue.key, Issue.summary, Issue.team, Issue.issue_type,
         project.id, project.key, project.summary,
         Employee.id, Employee.display_name,
     ).all()
-    out = [
-        {
-            # Списание на самой инициативе или на эпике без родителя — проект он сам.
-            "project_key": p_key or key,
-            "project_summary": p_summary if p_key else summary,
-            "epic_key": key,
-            "epic_summary": summary,
+    out = []
+    for key, summary, team, kind, p_key, p_summary, employee, secs in rows:
+        # Эпик — этап проекта-родителя (его может и не быть); списание на самой
+        # инициативе относится к проекту целиком, эпика у него нет.
+        is_epic = kind in EPICS
+        out.append({
+            "project_key": p_key if is_epic else key,
+            "project_summary": p_summary if is_epic else summary,
+            "epic_key": key if is_epic else None,
+            "epic_summary": summary if is_epic else None,
             "team": team,
             "employee": employee,
             "hours": round((secs or 0) / 3600.0, 2),
-        }
-        for key, summary, team, p_key, p_summary, employee, secs in rows
-    ]
-    out.sort(key=lambda r: (r["project_key"], r["epic_key"], -r["hours"], r["employee"]))
+        })
+    out.sort(key=lambda r: (r["project_key"] or "", r["epic_key"] or "", -r["hours"], r["employee"]))
     return out
 
 
@@ -173,8 +175,8 @@ def report_xlsx(rows: list[dict[str, Any]], start: date, end: date) -> bytes:
     ws.append(list(REPORT_COLUMNS))
     for r in rows:
         ws.append([
-            f"{r['project_key']} {r['project_summary'] or ''}".strip(),
-            f"{r['epic_key']} {r['epic_summary'] or ''}".strip(),
+            f"{r['project_key'] or ''} {r['project_summary'] or ''}".strip() or "—",
+            f"{r['epic_key'] or ''} {r['epic_summary'] or ''}".strip() or "—",
             r["team"] or "",
             r["employee"],
             r["hours"],

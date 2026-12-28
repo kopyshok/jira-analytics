@@ -5,9 +5,10 @@ import { api } from '../../api/client';
 import { useGlobalTeamFilter } from '../../hooks/useGlobalTeamFilter';
 
 interface Row {
-  project_key: string;
+  /** Проекта нет у эпика без инициативы; эпика нет у списания на самой инициативе. */
+  project_key: string | null;
   project_summary: string | null;
-  epic_key: string;
+  epic_key: string | null;
   epic_summary: string | null;
   team: string | null;
   employee: string;
@@ -77,7 +78,7 @@ export default function MgmtHoursReport({ periodStart, periodEnd, selectedTeam }
         <Table<Row>
           size="small"
           loading={isLoading}
-          rowKey={(r) => `${r.epic_key}|${r.employee}`}
+          rowKey={(r) => `${r.project_key}|${r.epic_key}|${r.employee}`}
           dataSource={rows}
           pagination={{ pageSize: 15, showSizeChanger: false, hideOnSinglePage: true }}
           locale={{
@@ -95,13 +96,13 @@ export default function MgmtHoursReport({ periodStart, periodEnd, selectedTeam }
               title: 'Проект',
               ellipsis: true,
               sorter: (a, b) => byText(a.project_key, b.project_key),
-              render: (_, r) => <><b>{r.project_key}</b> {r.project_summary}</>,
+              render: (_, r) => (r.project_key ? <><b>{r.project_key}</b> {r.project_summary}</> : '—'),
             },
             {
               title: 'Эпик',
               ellipsis: true,
               sorter: (a, b) => byText(a.epic_key, b.epic_key),
-              render: (_, r) => <><b>{r.epic_key}</b> {r.epic_summary}</>,
+              render: (_, r) => (r.epic_key ? <><b>{r.epic_key}</b> {r.epic_summary}</> : '—'),
             },
             {
               title: 'Команда эпика',

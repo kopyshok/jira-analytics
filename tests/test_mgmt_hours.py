@@ -178,7 +178,7 @@ def test_separate_report(data):
     body = client.get(url, params=period).json()
     assert body["enabled"] and body["total_hours"] == MGMT
     assert [(r["project_key"], r["epic_key"], r["employee"], r["hours"]) for r in body["rows"]] == [
-        ("T-1", "T-1", "Руководитель", 4),   # списание на самой инициативе
+        ("T-1", None, "Руководитель", 4),    # списание на самой инициативе: эпика нет
         ("T-1", "T-2", "Руководитель", 8),
     ]
     assert client.get(url, params={**period, "teams": "A"}).json()["total_hours"] == MGMT
