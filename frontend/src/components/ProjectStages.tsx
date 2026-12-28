@@ -133,7 +133,7 @@ export function StageManager({ team, teams, data, onTeam, onEdit }: {
               { title: 'Инициатива / эпик', render: (_, r) => <>
                 <Typography.Text type="secondary">{r.parent} · {r.parent_title}</Typography.Text><br />
                 <b>{r.key}</b> {r.title}<br /><Typography.Text type="secondary">
-                  Факт за всё время · {r.hours} ч {r.plans.join(', ')}
+                  Факт за всё время · {r.hours} ч{r.mgmt_hours ? ` · управление ${r.mgmt_hours} ч` : ''} {r.plans.join(', ')}
                 </Typography.Text>
               </> },
               { title: 'Этап и связь', width: 245, render: (_, r) => <>

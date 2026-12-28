@@ -52,6 +52,11 @@ export const ProjectStatusCard: React.FC<Props> = ({ summary, detail }) => {
           <KpiTile value={detail.employee_count} label="Участников" />
           <KpiTile value={`${detail.weeks} нед`} label="Недель" />
         </div>
+        {!!detail.mgmt_hours && (
+          <div style={{ fontSize: 12, color: DARK_THEME.textMuted }} title="Часы управления, распределённые на эпики. В факт проекта не входят">
+            Управление: {Math.round(detail.mgmt_hours)} ч — вне факта проекта
+          </div>
+        )}
       </div>
     </Card>
   );

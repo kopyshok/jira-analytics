@@ -69,6 +69,7 @@ export const ProjectDetailPanel: React.FC<Props> = ({ projectKey, year, quarter 
                 ...periods.map(q => ({ title: q, dataIndex: ['quarters', q], render: (v?: number) => v?.toLocaleString('ru') ?? '—' })),
                 { title: 'Исследования за всё время', render: (_, r) => r.separate ? r.separate+' ч отдельно' : r.included ? r.included+' ч в составе проекта' : '—' },
                 { title: 'Проект за всё время', render: (_, r) => Object.values(r.quarters).reduce((a, b) => a + b, 0).toLocaleString('ru') },
+                ...(stages.some(s => s.mgmt) ? [{ title: 'Управление, вне факта', render: (_: unknown, r: typeof stages[number]) => r.mgmt ? r.mgmt.toLocaleString('ru') + ' ч' : '—' }] : []),
               ]} />
           </Card>
         )}

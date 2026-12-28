@@ -8,6 +8,7 @@ export type Stage = {
   key: string;
   title: string;
   hours: number;
+  mgmt_hours?: number;
   parent: string;
   parent_title: string;
   category: string | null;

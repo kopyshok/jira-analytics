@@ -5,6 +5,7 @@ import AnalyticsFilters from '../../../components/analytics/AnalyticsFilters';
 import AnalyticsTable from '../../../components/analytics/AnalyticsTable';
 import AnalyticsReportSettings from '../../../components/analytics/AnalyticsReportSettings';
 import AnalyticsIssueDrawer from '../../../components/analytics/AnalyticsIssueDrawer';
+import MgmtHoursReport from '../../../components/analytics/MgmtHoursReport';
 import DetailSheet from '../../../components/common/DetailSheet';
 import type { AnalyticsPageState } from '../../../hooks/useAnalyticsPage';
 import { LEVEL_LABELS, treeLevels, useAnalyticsLayout } from '../../../hooks/useAnalyticsLayout';
@@ -84,6 +85,7 @@ export default function PultAnalyticsLayout({ page }: { page: AnalyticsPageState
         >
           Настройка отчёта
         </Button>
+        <MgmtHoursReport periodStart={periodStart} periodEnd={periodEnd} selectedTeam={selectedTeam} />
         <Button type="primary" icon={<ExportOutlined />} onClick={exportXlsx}>
           Экспорт XLSX
         </Button>

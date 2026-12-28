@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { App, Card, Select, Space, Switch, Typography } from 'antd';
+import { App, Button, Card, DatePicker, Input, Select, Space, Switch, Typography } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
+import dayjs, { type Dayjs } from 'dayjs';
+import { api } from '../../api/client';
 import { getGenericSetting, saveGenericSetting } from '../../api/settings';
+import { invalidateForEntities } from '../../hooks/useEventStream';
 import { OPO_CUTOFF_KEY } from '../../hooks/useOpoCutoff';
 
 const KEY = 'planning_multi_team_by_epics';
@@ -21,8 +24,15 @@ export default function PlanningSettingsTab() {
   const [enabled, setEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [cutoff, setCutoff] = useState<string | undefined>(undefined);
+  const [mgmtStart, setMgmtStart] = useState<Dayjs | null>(null);
+  const [mgmtPhrase, setMgmtPhrase] = useState('');
+  const [mgmtSaving, setMgmtSaving] = useState(false);
 
   useEffect(() => {
+    api.get<{ start: string | null; phrase: string }>('/settings/mgmt-hours').then((r) => {
+      setMgmtStart(r.start ? dayjs(r.start) : null);
+      setMgmtPhrase(r.phrase);
+    });
     getGenericSetting(KEY)
       .then((r) => setEnabled(r.value === null || r.value.toLowerCase() !== 'false'))
       .finally(() => setLoading(false));
@@ -41,6 +51,24 @@ export default function PlanningSettingsTab() {
     } catch (e) {
       setCutoff(prev);
       notification.error({ title: 'Ошибка', description: (e as Error).message });
+    }
+  };
+
+  const saveMgmt = async () => {
+    setMgmtSaving(true);
+    try {
+      await api.put('/settings/mgmt-hours', {
+        start: mgmtStart ? mgmtStart.format('YYYY-MM-DD') : null,
+        phrase: mgmtPhrase.trim(),
+      });
+      // Правило меняет факт проектов, этапов, отчётов и KPI — перечитать всё открытое.
+      invalidateForEntities(['issues', 'planning'], qc);
+      void qc.invalidateQueries({ queryKey: ['analytics-report'] });
+      notification.success({ title: 'Сохранено' });
+    } catch (e) {
+      notification.error({ title: 'Ошибка', description: (e as Error).message });
+    } finally {
+      setMgmtSaving(false);
     }
   };
 
@@ -95,6 +123,43 @@ export default function PlanningSettingsTab() {
               и Разработку по доле, заданной у задачи. Кварталы до отсечки остаются как были.
             </Typography.Text>
           </Space>
+        </Space>
+
+        <Space orientation="vertical" size={6} style={{ width: '100%' }}>
+          <Typography.Text strong>Часы управления на эпиках</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            В конце месяца управленческое время распределяют списаниями прямо на эпики и инициативы.
+            Такие часы не идут в факт проектов и этапов и не участвуют в KPI своевременности —
+            показываются отдельно: «Управление» у проекта, категория «Управление (распределено)»
+            и отчёт «Часы управления» в Аналитике. У сотрудника в списанном за месяц они остаются.
+          </Typography.Text>
+          <Space wrap align="end" size={12}>
+            <label>
+              <div style={{ fontSize: 12 }}>Списано не раньше</div>
+              <DatePicker
+                value={mgmtStart}
+                onChange={setMgmtStart}
+                format="DD.MM.YYYY"
+                placeholder="с любой даты"
+                style={{ width: 160 }}
+              />
+            </label>
+            <label>
+              <div style={{ fontSize: 12 }}>Комментарий содержит</div>
+              <Input
+                value={mgmtPhrase}
+                onChange={(e) => setMgmtPhrase(e.target.value)}
+                maxLength={200}
+                placeholder="любой комментарий"
+                style={{ width: 360 }}
+              />
+            </label>
+            <Button type="primary" loading={mgmtSaving} onClick={saveMgmt}>Сохранить</Button>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Условия действуют вместе; пустое условие не ограничивает. Оба пустые — правило
+            выключено, и все часы на эпиках снова считаются фактом проекта.
+          </Typography.Text>
         </Space>
       </Space>
     </Card>

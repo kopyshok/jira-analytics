@@ -37,6 +37,7 @@ export const ProjectPlanView: React.FC<Props> = ({ projectKey, year, quarter }) 
       <WorkTypeRings
         workTypes={data.work_types}
         externalHours={data.external_hours}
+        mgmtHours={data.mgmt_hours}
         totalPlan={data.total_plan}
         totalFact={data.total_fact}
         totalPct={data.total_pct}

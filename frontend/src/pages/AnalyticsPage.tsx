@@ -7,6 +7,7 @@ import AnalyticsTable from '../components/analytics/AnalyticsTable';
 import AnalyticsReportSettings from '../components/analytics/AnalyticsReportSettings';
 import SubgroupFlowLine from '../components/common/SubgroupFlowLine';
 import AnalyticsKpiTiles from '../components/analytics/AnalyticsKpiTiles';
+import MgmtHoursReport from '../components/analytics/MgmtHoursReport';
 import { useSkin } from '../contexts/ThemeContext';
 import { useAnalyticsPage, type AnalyticsPageState } from '../hooks/useAnalyticsPage';
 import PultAnalyticsLayout from '../skins/pult/pages/AnalyticsLayout';
@@ -52,6 +53,7 @@ function AuroraAnalyticsLayout({ page }: { page: AnalyticsPageState }) {
       >
         Настройка отчёта
       </Button>
+      <MgmtHoursReport periodStart={periodStart} periodEnd={periodEnd} selectedTeam={selectedTeam} />
       <Button onClick={exportXlsx}>
         Экспорт XLSX
       </Button>

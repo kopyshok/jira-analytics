@@ -4,6 +4,14 @@ import type { ColumnsType } from 'antd/es/table';
 import type { PlanChild } from '../../../types/projects';
 import { DARK_THEME } from '../../../utils/constants';
 
+const mgmtColumn: ColumnsType<PlanChild>[number] = {
+  title: <span title="Часы управления, распределённые на эпики. В факт проекта не входят">Управление</span>,
+  dataIndex: 'mgmt_hours',
+  width: 110,
+  align: 'right',
+  render: (hours?: number) => (hours ? `${Math.round(hours)} ч` : '—'),
+};
+
 const columns: ColumnsType<PlanChild> = [
   {
     title: 'Ключ',
@@ -53,7 +61,7 @@ export const ProjectTasksTable: React.FC<{ children: PlanChild[] }> = ({ childre
       rowKey="key"
       size="small"
       pagination={false}
-      columns={columns}
+      columns={children.some((c) => c.mgmt_hours) ? [...columns, mgmtColumn] : columns}
       dataSource={children}
     />
   );

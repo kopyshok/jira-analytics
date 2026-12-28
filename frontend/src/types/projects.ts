@@ -51,13 +51,15 @@ export interface ProjectDetail {
   planned_start_date: string | null;
   planned_end_date: string | null;
   total_hours: number;
+  /** Часы управления, распределённые на эпики: вне факта проекта. */
+  mgmt_hours?: number;
   weeks: number;
   child_count: number;
   employee_count: number;
   categories: CategoryBreakdown[];
   employees: EmployeeBreakdown[];
   top_issues: TopIssue[];
-  stages?: { key: string; separate: number; included: number; kind: 'discovery' | 'delivery'; quarters: Record<string, number> }[];
+  stages?: { key: string; separate: number; included: number; mgmt?: number; kind: 'discovery' | 'delivery'; quarters: Record<string, number> }[];
   issue_hours_by_key: IssueHours[];
   rating_quality: number | null;
   rating_speed: number | null;
@@ -125,12 +127,15 @@ export interface PlanChild {
   status_category: string | null;
   jira_url: string | null;
   hours: number;
+  mgmt_hours?: number;
 }
 
 export interface ProjectPlan {
   key: string;
   work_types: PlanWorkType[];
   external_hours: number;
+  /** Часы управления, распределённые на эпики: вне плана и факта. */
+  mgmt_hours?: number;
   total_plan: number | null;
   total_fact: number;
   total_pct: number | null;

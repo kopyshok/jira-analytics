@@ -16,6 +16,8 @@ interface Props {
   count?: number;
   workTypes: PlanWorkType[];
   externalHours: number;
+  /** Часы управления, распределённые на эпики. Нет — строка не рисуется. */
+  mgmtHours?: number;
   totalPlan: number | null;
   totalFact: number;
   totalPct: number | null;
@@ -84,7 +86,7 @@ const Ring: React.FC<{ wt: PlanWorkType }> = ({ wt }) => {
 };
 
 export const WorkTypeRings: React.FC<Props> = ({
-  countLabel, count, workTypes, externalHours, totalPlan, totalFact, totalPct,
+  countLabel, count, workTypes, externalHours, mgmtHours, totalPlan, totalFact, totalPct,
 }) => (
   <div style={{ display: 'flex', alignItems: 'stretch', gap: 10, flexWrap: 'wrap' }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 20, paddingRight: 8, flex: '0 0 auto' }}>
@@ -132,6 +134,16 @@ export const WorkTypeRings: React.FC<Props> = ({
             {Math.round(externalHours)} ч
           </div>
         </>
+      )}
+      {!!mgmtHours && (
+        <div title="Часы управления, распределённые на эпики. В факт проекта не входят">
+          <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em', color: DARK_THEME.textMuted }}>
+            Управление
+          </div>
+          <div style={{ fontSize: 12, color: DARK_THEME.textMuted }}>
+            {Math.round(mgmtHours)} ч
+          </div>
+        </div>
       )}
     </div>
   </div>
