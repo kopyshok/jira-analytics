@@ -1,4 +1,4 @@
-"""Tests for ScenarioXlsxExporter — 4-sheet «Бухгалтерия» layout."""
+"""Tests for ScenarioXlsxExporter — 3-sheet «Бухгалтерия» layout."""
 
 from io import BytesIO
 
@@ -12,7 +12,14 @@ from app.models import (
 from app.services.scenario_xlsx_export import ScenarioXlsxExporter
 
 
-EXPECTED_SHEETS = ["Сводка", "Включено", "Не вошло", "Справочник"]
+ROWS = "Вошло и не вошло"
+EXPECTED_SHEETS = ["Сводка", ROWS, "Справочник"]
+
+
+def _row_of(ws, text: str) -> int:
+    """Строка листа, в первой ячейке которой начинается ``text``."""
+    return next(r for r in range(1, ws.max_row + 1)
+                if str(ws.cell(row=r, column=1).value or "").startswith(text))
 
 
 @pytest.fixture
@@ -204,7 +211,7 @@ class TestSummaryByEmployee:
         assert found
 
 
-INCLUDED_HEADERS_MID = [
+ROW_HEADERS_EXPECTED = [
     "Ключ Jira", "Название", "Приоритет", "Заказчик",
     "Аналитик, ч", "Разработка, ч", "QA, ч", "ОПЭ, ч",
     "Итого, ч", "План, ч", "Цели", "Аналитик", "Разработчик",
@@ -215,23 +222,23 @@ class TestIncludedSheet:
     def test_title_strip(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         a1 = ws.cell(row=1, column=1).value or ""
         assert "Q2 2026 Alpha Base" in a1
-        assert "Включено" in a1
+        assert "Вошло" in a1
         assert "1" in a1  # the count "(1 задач)"
 
     def test_headers_in_row_2(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         header = [ws.cell(row=2, column=c).value for c in range(1, 14)]
-        assert header == INCLUDED_HEADERS_MID
+        assert header == ROW_HEADERS_EXPECTED
 
     def test_data_row_for_build_feature(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         assert ws.cell(row=3, column=2).value == "Build feature"
         assert ws.cell(row=3, column=3).value == 1
         assert ws.cell(row=3, column=6).value == pytest.approx(80.0)
@@ -241,9 +248,9 @@ class TestIncludedSheet:
     def test_totals_row_present(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
-        last = ws.max_row
-        assert "ИТОГО" in str(ws.cell(row=last, column=1).value or "")
+        ws = wb[ROWS]
+        last = _row_of(ws, "Σ ИТОГО (1 задач)")
+        assert last == 4
         assert ws.cell(row=last, column=9).value == pytest.approx(80.0)
 
     def test_analyst_and_developer_columns(self, db_session, minimal_scenario):
@@ -259,37 +266,37 @@ class TestIncludedSheet:
 
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
 
         assert ws.cell(row=3, column=12).value == "Alice"
         assert ws.cell(row=3, column=13).value == "Dave"
 
-        last = ws.max_row
+        last = _row_of(ws, "Σ ИТОГО")
         assert ws.cell(row=last, column=9).value == pytest.approx(80.0)
         assert not ws.cell(row=last, column=12).value
         assert not ws.cell(row=last, column=13).value
 
-    def test_autofilter_set(self, db_session, minimal_scenario):
+    def test_each_table_has_own_filter(self, db_session, minimal_scenario):
+        """Обычный фильтр на листе один, поэтому у каждой таблицы свои кнопки отбора;
+        итоговая строка в отбор и сортировку не входит."""
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
-        assert ws.auto_filter.ref is not None
+        ws = wb[ROWS]
+        assert dict(ws.tables.items()) == {
+            "Included": "A2:M3", "Excluded": "A7:M8",
+        }
+        assert ws.auto_filter.ref is None
 
     def test_freeze_panes_a3(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         assert ws.freeze_panes == "A3"
 
 
-EXCLUDED_HEADERS_EXPECTED = [
-    "Ключ Jira", "Название", "Приоритет", "Заказчик",
-    "Аналитик, ч", "Разработка, ч", "QA, ч", "ОПЭ, ч",
-    "Итого, ч", "Цели", "Аналитик", "Разработчик",
-]
+class TestExcludedTable:
+    """«Не вошло» — вторая таблица того же листа, под итогом первой."""
 
-
-class TestExcludedSheet:
     def test_done_only_hidden_when_excluded(self, db_session, minimal_scenario):
         from app.models import Issue, Project
 
@@ -306,37 +313,42 @@ class TestExcludedSheet:
 
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        assert wb["Включено"]["A3"].value == "ALPHA-1"
-        assert "ALPHA-2" not in [cell.value for cell in wb["Не вошло"]["A"]]
-        assert "Не вошло (0 " in wb["Не вошло"]["A1"].value
+        ws = wb[ROWS]
+        assert ws["A3"].value == "ALPHA-1"
+        assert "ALPHA-2" not in [cell.value for cell in ws["A"]]
+        assert _row_of(ws, "Не вошло (0 ")
+        # Пустую таблицу «умной» не делаем: Excel не открывает таблицу без строк.
+        assert list(ws.tables) == ["Included"]
         assert wb["Сводка"]["D6"].value == 0
 
     def test_title_strip(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Не вошло"]
-        a1 = ws.cell(row=1, column=1).value or ""
-        assert "Не вошло" in a1
-        assert "1" in a1
+        ws = wb[ROWS]
+        # Вошло: полоса, шапка, строка, итог; затем пустая строка и вторая таблица.
+        assert ws.cell(row=5, column=1).value is None
+        assert ws.cell(row=6, column=1).value == "Не вошло (1 задач)"
 
-    def test_headers_no_plan_column(self, db_session, minimal_scenario):
+    def test_headers_same_as_included_table(self, db_session, minimal_scenario):
+        """Колонки общие: таблицы стоят друг под другом."""
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Не вошло"]
-        header = [ws.cell(row=2, column=c).value for c in range(1, 13)]
-        assert header == EXCLUDED_HEADERS_EXPECTED
+        ws = wb[ROWS]
+        top = _row_of(ws, "Не вошло")
+        header = [ws.cell(row=top + 1, column=c).value for c in range(1, 14)]
+        assert header == ROW_HEADERS_EXPECTED
 
     def test_excluded_row_present(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Не вошло"]
-        assert ws.cell(row=3, column=2).value == "Skipped feature"
+        ws = wb[ROWS]
+        assert ws.cell(row=_row_of(ws, "Не вошло") + 2, column=2).value == "Skipped feature"
 
     def test_data_rows_have_grey_fill(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Не вошло"]
-        cell = ws.cell(row=3, column=2)
+        ws = wb[ROWS]
+        cell = ws.cell(row=_row_of(ws, "Не вошло") + 2, column=2)
         assert cell.fill.fgColor.value.upper().endswith("FAFAFA")
 
     def test_developer_column_and_totals_row_survives(self, db_session, minimal_scenario):
@@ -349,13 +361,18 @@ class TestExcludedSheet:
 
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Не вошло"]
+        ws = wb[ROWS]
 
-        assert ws.cell(row=3, column=12).value == "Dave"
+        row = _row_of(ws, "Не вошло") + 2
+        assert ws.cell(row=row, column=13).value == "Dave"
         last = ws.max_row
+        assert "не вошло" in ws.cell(row=last, column=1).value
         assert ws.cell(row=last, column=9).value == pytest.approx(200.0)
-        assert not ws.cell(row=last, column=11).value
+        # Плана у невошедших нет — ни в строке, ни в итоге.
+        assert not ws.cell(row=row, column=10).value
+        assert not ws.cell(row=last, column=10).value
         assert not ws.cell(row=last, column=12).value
+        assert not ws.cell(row=last, column=13).value
 
 
 class TestReferenceSheet:
@@ -436,7 +453,7 @@ class TestReferenceSheet:
 
 
 class TestStructure:
-    def test_workbook_has_four_sheets_in_order(self, db_session, minimal_scenario):
+    def test_workbook_has_three_sheets_in_order(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
         assert wb.sheetnames == EXPECTED_SHEETS
@@ -685,7 +702,7 @@ class TestWrapAndBorders:
     def test_data_cell_has_wrap_text(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         # Cell with the title "Build feature"
         cell = ws.cell(row=3, column=2)
         assert cell.alignment.wrap_text is True
@@ -693,7 +710,7 @@ class TestWrapAndBorders:
     def test_data_row_has_bottom_border(self, db_session, minimal_scenario):
         data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
         wb = load_workbook(BytesIO(data))
-        ws = wb["Включено"]
+        ws = wb[ROWS]
         cell = ws.cell(row=3, column=2)
         assert cell.border.bottom is not None
         assert cell.border.bottom.style == "thin"
@@ -739,6 +756,6 @@ def test_jira_key_links_to_base_url(db_session, minimal_scenario):
     db_session.flush()
 
     data = ScenarioXlsxExporter(db_session, minimal_scenario.scenario_id).build()
-    cell = load_workbook(BytesIO(data))["Включено"].cell(row=3, column=1)
+    cell = load_workbook(BytesIO(data))[ROWS].cell(row=3, column=1)
     assert cell.value == "LINK-1"
     assert cell.hyperlink.target == "https://jira.example/browse/LINK-1"

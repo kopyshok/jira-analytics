@@ -77,16 +77,17 @@ def test_group_column_follows_screen_rule(db_session):
     _seed(db_session)
     wb = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, "sc-1").build()))
 
-    included = _rows(wb["Включено"])
-    assert included["Своя группа задачи"]["Группа"] == "Интеграции"
-    assert included["Группа исполнителя"]["Группа"] == "Расчёты"
-    assert included["Без исполнителя"]["Группа"] == "Без группы"
-    assert _rows(wb["Не вошло"])["Не вошла"]["Группа"] == "Расчёты"
+    # Обе таблицы на одном листе, колонки у них общие.
+    rows = _rows(wb["Вошло и не вошло"])
+    assert rows["Своя группа задачи"]["Группа"] == "Интеграции"
+    assert rows["Группа исполнителя"]["Группа"] == "Расчёты"
+    assert rows["Без исполнителя"]["Группа"] == "Без группы"
+    assert rows["Не вошла"]["Группа"] == "Расчёты"
 
 
 def test_totals_still_numeric_with_group_column(db_session):
     _seed(db_session)
-    ws = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, "sc-1").build()))["Включено"]
+    ws = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, "sc-1").build()))["Вошло и не вошло"]
     headers = [c.value for c in ws[2]]
     total = next(r for r in ws.iter_rows(min_row=3, values_only=True)
                  if r[0] and str(r[0]).startswith("Σ"))
@@ -97,5 +98,4 @@ def test_totals_still_numeric_with_group_column(db_session):
 def test_team_without_groups_has_no_group_column(db_session):
     _seed(db_session, with_groups=False)
     wb = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, "sc-1").build()))
-    assert "Группа" not in [c.value for c in wb["Включено"][2]]
-    assert "Группа" not in [c.value for c in wb["Не вошло"][2]]
+    assert "Группа" not in [c.value for row in wb["Вошло и не вошло"].iter_rows() for c in row]

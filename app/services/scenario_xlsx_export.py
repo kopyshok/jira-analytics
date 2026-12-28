@@ -1,4 +1,4 @@
-"""4-sheet xlsx export for planning scenarios («Бухгалтерия» style).
+"""3-sheet xlsx export for planning scenarios («Бухгалтерия» style).
 
 See docs/superpowers/specs/2026-04-25-scenario-xlsx-export-redesign.md
 for layout, colours and contents of each sheet.
@@ -20,6 +20,7 @@ from app.models import (
 )
 from app.services import opo_policy
 from app.services.backlog_service import is_initiative_type
+from app.services.finance_fields import FinanceField, enabled_fields
 from app.services.project_people import People, approved_projects, people_for, team_sources
 from app.services.project_groups import estimate_split
 from app.services.project_quarters import view_hours
@@ -33,7 +34,8 @@ from app.services.resource_base_service import (
 )
 
 
-SHEET_NAMES = ["Сводка", "Включено", "Не вошло", "Справочник"]
+ROWS_SHEET = "Вошло и не вошло"
+SHEET_NAMES = ["Сводка", ROWS_SHEET, "Справочник"]
 
 QUARTER_MONTHS = {1: (1, 2, 3), 2: (4, 5, 6), 3: (7, 8, 9), 4: (10, 11, 12)}
 
@@ -104,7 +106,7 @@ class _Style:
 
 @dataclass
 class ScenarioExportContext:
-    """Single in-memory snapshot used across all 4 sheets."""
+    """Single in-memory snapshot used across all sheets."""
 
     scenario: PlanningScenario
     allocations: list[ScenarioAllocation]
@@ -131,21 +133,25 @@ class ScenarioExportContext:
     allocations_by_group: dict[str, list[ScenarioAllocation]] = field(default_factory=dict)
     # Названия групп в порядке реестра + «Без группы» — порядок строк.
     group_order: list[str] = field(default_factory=list)
+    # Финансовые поля проекта, выбранные в настройках, — колонки обеих таблиц.
+    finance: list[FinanceField] = field(default_factory=list)
 
 
-INCLUDED_HEADERS = [
+# Колонки таблиц «Вошло» и «Не вошло» общие: таблицы стоят друг под другом.
+# Вид колонки задаёт оформление и попадание в итог.
+ROW_HEADERS = [
     "Ключ Jira", "Название", "Приоритет", "Заказчик",
     "Аналитик, ч", "Разработка, ч", "QA, ч", "ОПЭ, ч",
     "Итого, ч", "План, ч", "Цели", "Аналитик", "Разработчик",
 ]
-INCLUDED_WIDTHS = [14, 50, 8, 18, 11, 11, 11, 11, 12, 12, 28, 22, 22]
-
-EXCLUDED_HEADERS = [
-    "Ключ Jira", "Название", "Приоритет", "Заказчик",
-    "Аналитик, ч", "Разработка, ч", "QA, ч", "ОПЭ, ч",
-    "Итого, ч", "Цели", "Аналитик", "Разработчик",
+ROW_WIDTHS = [14, 50, 8, 18, 11, 11, 11, 11, 12, 12, 28, 22, 22]
+ROW_KINDS = [
+    "key", "title", "priority", "text",
+    "hours", "hours", "hours", "hours",
+    "total", "plan", "goals", "text", "text",
 ]
-EXCLUDED_WIDTHS = [14, 50, 8, 18, 11, 11, 11, 11, 12, 28, 22, 22]
+# «Цели», «Аналитик», «Разработчик» — финансовые колонки встают перед ними.
+TEXT_TAIL = 3
 NO_GROUP = "Без группы"
 SHARED = "__shared__"
 
@@ -173,13 +179,28 @@ def _drop_opo(values: list, opo_off: bool) -> list:
     return values[:7] + values[8:]
 
 
+def _row_columns(ctx: ScenarioExportContext, opo_off: bool) -> tuple[list[str], list[int], list[str]]:
+    """Шапка, ширины и виды колонок таблиц «Вошло» и «Не вошло»."""
+    out = []
+    for values, finance, group in (
+        (ROW_HEADERS, [f.label for f in ctx.finance], "Группа"),
+        (ROW_WIDTHS, [18] * len(ctx.finance), 22),
+        (ROW_KINDS, ["money" if f.summable else "number" for f in ctx.finance], "group"),
+    ):
+        values = _drop_opo(values, opo_off)
+        out.append(values[:-TEXT_TAIL] + finance + values[-TEXT_TAIL:] + ([group] if ctx.group_by_alloc else []))
+    return out[0], out[1], out[2]
+
+
 def _initiative_row_mid(
     alloc: ScenarioAllocation, *, included: bool, opo_off: bool = False,
     group: Optional[str] = None, priority: Optional[int] = None, people: Optional[People] = None,
+    finance: tuple[FinanceField, ...] | list[FinanceField] = (),
 ) -> list:
-    """Row values for Mid-11 (included) or Mid-10 (excluded) sheets.
+    """Значения строки таблицы «Вошло» (``included``) или «Не вошло».
 
     ``group`` — название группы идеи; задано только у команды с группами.
+    ``finance`` — включённые финансовые поля; сумма своя, с карточки строки.
     """
     item = alloc.backlog_item
     issue = getattr(item, "issue", None)
@@ -202,8 +223,12 @@ def _initiative_row_mid(
         total,
     ]
     base = _drop_opo(base, opo_off)
-    if included:
-        base.append(total if issue and is_initiative_type(issue.issue_type) else round(alloc.planned_hours or 0.0, 1))
+    # У невошедших плана нет: колонка остаётся пустой.
+    base.append(
+        (total if issue and is_initiative_type(issue.issue_type) else round(alloc.planned_hours or 0.0, 1))
+        if included else None
+    )
+    base.extend(getattr(issue, f.key, None) for f in finance)
     base.append(goals)
     base.append(people.assignee_display_name or "")
     base.append(people.developer_display_name or "")
@@ -212,14 +237,14 @@ def _initiative_row_mid(
     return base
 
 
-def _write_title_strip(ws, text: str, *, columns: int = 8) -> None:
+def _write_title_strip(ws, text: str, *, columns: int = 8, row: int = 1) -> None:
     """Dark-grey header strip merged across N columns, white bold text."""
-    cell = ws.cell(row=1, column=1, value=text)
+    cell = ws.cell(row=row, column=1, value=text)
     cell.font = _Style.STRIP_FONT
     cell.fill = _Style.HEADER_FILL
     cell.alignment = _Style.LEFT
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=columns)
-    ws.row_dimensions[1].height = 22
+    ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=columns)
+    ws.row_dimensions[row].height = 22
 
 
 def _write_subtitle(ws, text: str, *, row: int = 2, columns: int = 8) -> None:
@@ -387,7 +412,7 @@ def _per_role_per_month(ctx: ScenarioExportContext) -> dict[tuple[str, int], flo
 
 
 class ScenarioXlsxExporter:
-    """Build a 4-sheet xlsx for a planning scenario.
+    """Build a 3-sheet xlsx for a planning scenario.
 
     Public API:
         ScenarioXlsxExporter(db, scenario_id).build() -> bytes
@@ -408,8 +433,7 @@ class ScenarioXlsxExporter:
             wb.create_sheet(name)
 
         self._sheet_summary(wb["Сводка"], ctx)
-        self._sheet_included(wb["Включено"], ctx)
-        self._sheet_excluded(wb["Не вошло"], ctx)
+        self._sheet_rows(wb[ROWS_SHEET], ctx)
         self._sheet_reference(wb["Справочник"], ctx)
 
         buf = BytesIO()
@@ -596,6 +620,7 @@ class ScenarioXlsxExporter:
             group_by_alloc=group_by_alloc,
             allocations_by_group=allocations_by_group,
             group_order=group_order,
+            finance=enabled_fields(self.db),
         )
 
     # === Sheets ===
@@ -898,16 +923,6 @@ class ScenarioXlsxExporter:
         return row
 
     @staticmethod
-    def _group_header(ctx: ScenarioExportContext) -> list[str]:
-        return ["Группа"] if ctx.group_by_alloc else []
-
-    @classmethod
-    def _text_tail(cls, ctx: ScenarioExportContext) -> int:
-        """Текстовые колонки в конце строки: «Цели», «Аналитик», «Разработчик»
-        и, у команды с группами, «Группа» — в итог не суммируются."""
-        return 3 + len(cls._group_header(ctx))
-
-    @staticmethod
     def _group_rank(ctx: ScenarioExportContext, a: ScenarioAllocation) -> int:
         """Порядок строк по группам, как секции на экране; без групп — 0."""
         group = ctx.group_by_alloc.get(a.id)
@@ -915,245 +930,136 @@ class ScenarioXlsxExporter:
             return len(ctx.group_order) + 1
         return ctx.group_order.index(group) if group in ctx.group_order else len(ctx.group_order)
 
-    def _sheet_included(self, ws, ctx: ScenarioExportContext) -> None:
-        from openpyxl.formatting.rule import ColorScaleRule  # type: ignore[import-untyped]
-
+    def _sheet_rows(self, ws, ctx: ScenarioExportContext) -> None:
+        """«Вошло» и «Не вошло» на одном листе: две таблицы друг под другом, у каждой свой итог."""
         ws.sheet_view.showGridLines = False
+        _headers, widths, _kinds = _row_columns(ctx, self._opo_off)
 
-        rows = sorted(
-            [a for a in ctx.allocations if a.included_flag],
-            key=lambda a: (
-                self._group_rank(ctx, a),
-                ctx.priorities[a.id] is None,
-                ctx.priorities[a.id] or 0,
-                a.backlog_item.title,
-            ),
-        )
+        def rows(included: bool) -> list[ScenarioAllocation]:
+            return sorted(
+                [a for a in ctx.allocations if bool(a.included_flag) == included],
+                key=lambda a: (
+                    self._group_rank(ctx, a),
+                    ctx.priorities[a.id] is None,
+                    ctx.priorities[a.id] or 0,
+                    a.backlog_item.title,
+                ),
+            )
 
-        # Title strip
+        included, excluded = rows(True), rows(False)
         status = "утверждён" if ctx.scenario.status == "approved" else "черновик"
-        title = (
-            f"Сценарий: {ctx.scenario.name} — {status} · "
-            f"Включено ({len(rows)} задач)"
-        )
+        title = f"Сценарий: {ctx.scenario.name} — {status} · Вошло ({len(included)} задач)"
         if ctx.scenario.status == "approved" and any(
             a.backlog_item.issue and a.backlog_item.issue.parent_id
-            and a.backlog_item.issue.issue_type in EPICS for a in rows
+            and a.backlog_item.issue.issue_type in EPICS for a in included
         ):
             title += " · Этапы показаны отдельными строками, как при утверждении"
-        headers = _drop_opo(INCLUDED_HEADERS, self._opo_off) + self._group_header(ctx)
-        _write_title_strip(ws, title, columns=len(headers))
+        total_row = self._rows_table(ws, ctx, 1, title, included, included=True)
+        # Пустая строка между таблицами.
+        self._rows_table(ws, ctx, total_row + 2, f"Не вошло ({len(excluded)} задач)", excluded, included=False)
 
-        # Header row at row 2
-        for c_idx, h in enumerate(headers, start=1):
-            c = ws.cell(row=2, column=c_idx, value=h)
-            c.font = _Style.HEADER_FONT
-            c.fill = _Style.HEADER_FILL
-            c.alignment = _Style.CENTER
-        ws.row_dimensions[2].height = 22
-
-        # Data rows
-        for r_idx, alloc in enumerate(rows, start=3):
-            values = _initiative_row_mid(
-                alloc, included=True, opo_off=self._opo_off, group=ctx.group_by_alloc.get(alloc.id),
-                priority=ctx.priorities[alloc.id], people=ctx.people[alloc.id],
-            )
-            for c_idx, val in enumerate(values, start=1):
-                c = ws.cell(row=r_idx, column=c_idx, value=val)
-                if ctx.group_by_alloc and c_idx == len(headers):
-                    c.alignment = Alignment(wrap_text=True, vertical="center")
-                if c_idx in (5, 6, 7, 8):
-                    c.number_format = "#,##0.#"
-                    c.alignment = _Style.RIGHT
-                elif c_idx == 3:
-                    c.alignment = _Style.CENTER
-                    if val == 1:
-                        c.font = _Style.PRI1_FONT
-                    elif val == 2:
-                        c.font = _Style.PRI2_FONT
-                elif c_idx == 9:
-                    c.font = _Style.BOLD_FONT
-                    c.number_format = "#,##0.#"
-                    c.alignment = _Style.RIGHT
-                    c.fill = PatternFill("solid", fgColor="EFF6FF")
-                elif c_idx == 10:
-                    c.font = _Style.BOLD_FONT
-                    c.number_format = "#,##0.#"
-                    c.alignment = _Style.RIGHT
-
-            # Hyperlink on key column
-            key = values[0]
-            if key and ctx.jira_base_url:
-                link = f"{ctx.jira_base_url.rstrip('/')}/browse/{key}"
-                ws.cell(row=r_idx, column=1).hyperlink = link
-                ws.cell(row=r_idx, column=1).font = _Style.LINK_FONT
-
-        # Totals row
-        total_row_idx = len(rows) + 3
-        total_label = ws.cell(row=total_row_idx, column=1, value=f"Σ ИТОГО ({len(rows)} задач)")
-        total_label.font = _Style.HEADER_FONT
-        total_label.fill = _Style.HEADER_FILL
-        ws.merge_cells(
-            start_row=total_row_idx, start_column=1,
-            end_row=total_row_idx, end_column=4,
-        )
-        first_text = len(headers) - self._text_tail(ctx) + 1
-        sum_cols = list(range(5, first_text))
-        for c_idx in sum_cols:
-            if rows:
-                total = sum(
-                    _initiative_row_mid(a, people=ctx.people[a.id], included=True, opo_off=self._opo_off)[c_idx - 1]
-                    for a in rows
-                )
-            else:
-                total = 0
-            c = ws.cell(row=total_row_idx, column=c_idx, value=round(total, 1))
-            c.font = _Style.HEADER_FONT
-            c.fill = _Style.HEADER_FILL
-            c.number_format = "#,##0.#"
-            c.alignment = _Style.RIGHT
-        # Пустые ячейки текстового хвоста — заливка для целостности полосы
-        for c_idx in range(first_text, len(headers) + 1):
-            c = ws.cell(row=total_row_idx, column=c_idx, value="")
-            c.fill = _Style.HEADER_FILL
-
-        # Тонкая линия снизу каждой строки данных
-        _stamp_row_borders(ws, [(3, total_row_idx - 1, len(headers))])
-
-        # Heatmap on hours columns 5-8 (only if there are rows)
-        if rows:
-            for c_idx in (5, 6, 7, 8):
-                col = get_column_letter(c_idx)
-                rng = f"{col}3:{col}{total_row_idx - 1}"
-                ws.conditional_formatting.add(
-                    rng,
-                    ColorScaleRule(
-                        start_type="min", start_color=_Style.HEAT_LIGHT,
-                        end_type="max", end_color=_Style.HEAT_DARK,
-                    ),
-                )
-
-        # Column widths
-        widths = _drop_opo(INCLUDED_WIDTHS, self._opo_off) + [22] * len(self._group_header(ctx))
         for c_idx, w in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(c_idx)].width = w
-
         ws.freeze_panes = "A3"
-        if rows:
-            ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{total_row_idx}"
-        else:
-            ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}2"
 
-    def _sheet_excluded(self, ws, ctx: ScenarioExportContext) -> None:
+    def _rows_table(
+        self, ws, ctx: ScenarioExportContext, top: int, title: str,
+        rows: list[ScenarioAllocation], *, included: bool,
+    ) -> int:
+        """Одна таблица листа: полоса с названием, шапка, строки, итог. Возвращает строку итога."""
         from openpyxl.formatting.rule import ColorScaleRule  # type: ignore[import-untyped]
+        from openpyxl.worksheet.table import Table  # type: ignore[import-untyped]
 
-        ws.sheet_view.showGridLines = False
-
-        rows = sorted(
-            [a for a in ctx.allocations if not a.included_flag],
-            key=lambda a: (
-                self._group_rank(ctx, a),
-                ctx.priorities[a.id] is None,
-                ctx.priorities[a.id] or 0,
-                a.backlog_item.title,
-            ),
-        )
-
-        title = f"Сценарий: {ctx.scenario.name} · Не вошло ({len(rows)} задач)"
-        headers = _drop_opo(EXCLUDED_HEADERS, self._opo_off) + self._group_header(ctx)
-        _write_title_strip(ws, title, columns=len(headers))
-
+        headers, _widths, kinds = _row_columns(ctx, self._opo_off)
+        _write_title_strip(ws, title, columns=len(headers), row=top)
+        header_row, first = top + 1, top + 2
         for c_idx, h in enumerate(headers, start=1):
-            c = ws.cell(row=2, column=c_idx, value=h)
+            c = ws.cell(row=header_row, column=c_idx, value=h)
             c.font = _Style.HEADER_FONT
             c.fill = _Style.HEADER_FILL
             c.alignment = _Style.CENTER
-        ws.row_dimensions[2].height = 22
+        ws.row_dimensions[header_row].height = 22
 
-        for r_idx, alloc in enumerate(rows, start=3):
-            values = _initiative_row_mid(
-                alloc, included=False, opo_off=self._opo_off, group=ctx.group_by_alloc.get(alloc.id),
-                priority=ctx.priorities[alloc.id], people=ctx.people[alloc.id],
+        table = [
+            _initiative_row_mid(
+                a, included=included, opo_off=self._opo_off, group=ctx.group_by_alloc.get(a.id),
+                priority=ctx.priorities[a.id], people=ctx.people[a.id], finance=ctx.finance,
             )
-            for c_idx, val in enumerate(values, start=1):
+            for a in rows
+        ]
+        for r_idx, values in enumerate(table, start=first):
+            for c_idx, (val, kind) in enumerate(zip(values, kinds), start=1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
-                c.fill = _Style.GREY_BG
-                if ctx.group_by_alloc and c_idx == len(headers):
+                if not included:
+                    c.fill = _Style.GREY_BG
+                if kind == "group":
                     c.alignment = Alignment(wrap_text=True, vertical="center")
-                if c_idx in (5, 6, 7, 8):
+                elif kind == "hours":
                     c.number_format = "#,##0.#"
                     c.alignment = _Style.RIGHT
-                elif c_idx == 3:
+                elif kind == "priority":
                     c.alignment = _Style.CENTER
-                elif c_idx == 9:
+                    if included and val == 1:
+                        c.font = _Style.PRI1_FONT
+                    elif included and val == 2:
+                        c.font = _Style.PRI2_FONT
+                elif kind in ("total", "plan"):
                     c.font = _Style.BOLD_FONT
                     c.number_format = "#,##0.#"
                     c.alignment = _Style.RIGHT
-                elif c_idx in (2, 10):
+                    if included and kind == "total":
+                        c.fill = PatternFill("solid", fgColor="EFF6FF")
+                elif kind in ("money", "number"):
+                    c.number_format = "#,##0.##"
+                    c.alignment = _Style.RIGHT
+                elif not included and kind in ("title", "goals"):
                     c.font = _Style.EXCLUDED_FONT
-            # Hyperlink on key column
             key = values[0]
             if key and ctx.jira_base_url:
-                link = f"{ctx.jira_base_url.rstrip('/')}/browse/{key}"
-                ws.cell(row=r_idx, column=1).hyperlink = link
+                ws.cell(row=r_idx, column=1).hyperlink = f"{ctx.jira_base_url.rstrip('/')}/browse/{key}"
                 ws.cell(row=r_idx, column=1).font = _Style.LINK_FONT
 
-        # Totals row
-        total_row_idx = len(rows) + 3
-        total_label = ws.cell(
-            row=total_row_idx, column=1,
-            value=f"Σ ИТОГО ({len(rows)} задач не вошло)",
-        )
-        total_label.font = _Style.HEADER_FONT
-        total_label.fill = _Style.HEADER_FILL
-        ws.merge_cells(
-            start_row=total_row_idx, start_column=1,
-            end_row=total_row_idx, end_column=4,
-        )
-        first_text = len(headers) - self._text_tail(ctx) + 1
-        sum_cols = list(range(5, first_text))
-        for c_idx in sum_cols:
-            if rows:
-                total = sum(
-                    _initiative_row_mid(a, people=ctx.people[a.id], included=False, opo_off=self._opo_off)[c_idx - 1]
-                    for a in rows
-                )
-            else:
-                total = 0
-            c = ws.cell(row=total_row_idx, column=c_idx, value=round(total, 1))
+        total_row = first + len(table)
+        label = f"Σ ИТОГО ({len(table)} задач{'' if included else ' не вошло'})"
+        ws.cell(row=total_row, column=1, value=label)
+        ws.merge_cells(start_row=total_row, start_column=1, end_row=total_row, end_column=4)
+        for c_idx, kind in enumerate(kinds, start=1):
+            c = ws.cell(row=total_row, column=c_idx)
             c.font = _Style.HEADER_FONT
             c.fill = _Style.HEADER_FILL
-            c.number_format = "#,##0.#"
+            if c_idx <= 4:
+                continue
+            filled = [row[c_idx - 1] for row in table if row[c_idx - 1] is not None]
+            # Срок окупаемости не складывается; план у невошедших и суммы без данных — пусто, а не ноль.
+            if kind in ("hours", "total") or (kind == "plan" and included):
+                c.value = round(sum(filled), 1)
+            elif kind == "money" and filled:
+                c.value = round(sum(filled), 2)
+            else:
+                c.value = ""
+                continue
+            c.number_format = "#,##0.##" if kind == "money" else "#,##0.#"
             c.alignment = _Style.RIGHT
-        # Пустые ячейки текстового хвоста — заливка для целостности полосы
-        for c_idx in range(first_text, len(headers) + 1):
-            c = ws.cell(row=total_row_idx, column=c_idx, value="")
-            c.fill = _Style.HEADER_FILL
 
-        # Тонкая линия снизу каждой строки данных
-        _stamp_row_borders(ws, [(3, total_row_idx - 1, len(headers))])
-
-        # Heatmap on hours
-        if rows:
-            for c_idx in (5, 6, 7, 8):
-                col = get_column_letter(c_idx)
-                rng = f"{col}3:{col}{total_row_idx - 1}"
-                ws.conditional_formatting.add(
-                    rng,
-                    ColorScaleRule(
-                        start_type="min", start_color=_Style.HEAT_LIGHT,
-                        end_type="max", end_color=_Style.HEAT_DARK,
-                    ),
-                )
-
-        for c_idx, w in enumerate(_drop_opo(EXCLUDED_WIDTHS, self._opo_off), start=1):
-            ws.column_dimensions[get_column_letter(c_idx)].width = w
-
-        ws.freeze_panes = "A3"
-        if rows:
-            ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{total_row_idx}"
-        else:
-            ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}2"
+        _stamp_row_borders(ws, [(first, total_row - 1, len(headers))])
+        if table:
+            for c_idx, kind in enumerate(kinds, start=1):
+                if kind == "hours":
+                    col = get_column_letter(c_idx)
+                    ws.conditional_formatting.add(
+                        f"{col}{first}:{col}{total_row - 1}",
+                        ColorScaleRule(
+                            start_type="min", start_color=_Style.HEAT_LIGHT,
+                            end_type="max", end_color=_Style.HEAT_DARK,
+                        ),
+                    )
+            # На листе допустим один обычный фильтр, поэтому каждая таблица — «умная»:
+            # у неё свои кнопки отбора и сортировки, итог в сортировку не попадает.
+            ws.add_table(Table(
+                displayName="Included" if included else "Excluded",
+                ref=f"A{header_row}:{get_column_letter(len(headers))}{total_row - 1}",
+            ))
+        return total_row
 
     def _sheet_reference(self, ws, ctx: ScenarioExportContext) -> None:
         ws.sheet_view.showGridLines = False

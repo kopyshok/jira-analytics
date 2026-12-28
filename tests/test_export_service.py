@@ -119,16 +119,14 @@ def scenario_seed(db_session):
 
 
 class TestScenarioXlsx:
-    def test_workbook_has_four_sheets(self, db_session, scenario_seed):
+    def test_workbook_has_three_sheets(self, db_session, scenario_seed):
         from openpyxl import load_workbook
 
         data = ExportService(db_session).build_scenario_xlsx(
             scenario_seed.scenario_id
         )
         wb = load_workbook(BytesIO(data))
-        assert wb.sheetnames == [
-            "Сводка", "Включено", "Не вошло", "Справочник",
-        ]
+        assert wb.sheetnames == ["Сводка", "Вошло и не вошло", "Справочник"]
 
     def test_included_titles_present(self, db_session, scenario_seed):
         from openpyxl import load_workbook
@@ -137,21 +135,16 @@ class TestScenarioXlsx:
             scenario_seed.scenario_id
         )
         wb = load_workbook(BytesIO(data))
-        ws_in = wb["Включено"]
-        # Header row 2, data starts row 3
-        in_titles = {
-            ws_in.cell(row=i, column=2).value
-            for i in range(3, ws_in.max_row + 1)
-        }
+        # Один лист: сверху «Вошло» до своего итога, под ним «Не вошло».
+        ws = wb["Вошло и не вошло"]
+        total = next(i for i in range(3, ws.max_row + 1)
+                     if str(ws.cell(row=i, column=1).value).startswith("Σ"))
+        in_titles = {ws.cell(row=i, column=2).value for i in range(3, total)}
         assert "Redesign login" in in_titles
         assert "Payments v2" in in_titles
         assert "Overflow feature" not in in_titles
 
-        ws_out = wb["Не вошло"]
-        out_titles = {
-            ws_out.cell(row=i, column=2).value
-            for i in range(3, ws_out.max_row + 1)
-        }
+        out_titles = {ws.cell(row=i, column=2).value for i in range(total + 1, ws.max_row + 1)}
         assert "Overflow feature" in out_titles
 
     def test_unknown_scenario_raises(self, db_session):

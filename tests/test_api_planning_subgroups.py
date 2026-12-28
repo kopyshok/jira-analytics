@@ -175,8 +175,9 @@ def test_shared_project_allocations_and_excel_keep_one_row_and_split_hours(clien
     assert row["planned_hours"] == 10
 
     wb = load_workbook(BytesIO(ScenarioXlsxExporter(db_session, sid).build()))
-    included = list(wb["Включено"].values)
-    assert len(included) == 4  # заголовок, колонки, проект, итог
+    included = list(wb["Вошло и не вошло"].values)
+    # Заголовок, колонки, проект, итог; ниже пустая строка и пустая таблица «Не вошло».
+    assert [row[0] for row in included][3:6] == ["Σ ИТОГО (1 задач)", None, "Не вошло (0 задач)"]
     assert included[2][-1] == "Расчёты, Интеграции"
     summary = list(wb["Сводка"].values)
     head = next(i for i, row in enumerate(summary) if row[0] == "ПЛАН ПО ГРУППАМ")

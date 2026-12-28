@@ -51,7 +51,7 @@ def scenario_with_opo(db_session):
 
 def _included_sheet(db_session, scenario_id):
     data = ScenarioXlsxExporter(db_session, scenario_id).build()
-    return load_workbook(BytesIO(data))["Включено"]
+    return load_workbook(BytesIO(data))["Вошло и не вошло"]
 
 
 def _headers(ws) -> list:
