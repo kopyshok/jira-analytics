@@ -276,7 +276,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
         }
       >
         {isApproved && <CapacityDriftIndicator scenarioId={scenarioId} />}
-        <ScenarioResults rows={p.quarterResults.data} draft={isDraft} error={p.quarterResults.error} />
+        <ScenarioResults p={p} />
       </PModule>
 
       {isDraft && <OrphanWarning team={scenario.team} allocations={allocations ?? []} />}

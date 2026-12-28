@@ -928,7 +928,14 @@ export interface QuarterResult extends QuarterProgress {
   ids: string[];
   version: string | null;
   end: string;
-  options: { id: string; key: string; title: string; status: string; closed: string | null; done: boolean }[];
+  /** Сдачу назначили уже после утверждения плана — дата. */
+  late?: string | null;
+  /** Эпики команды без типа этапа: в результат их не выбрать. */
+  untyped?: number;
+  options: {
+    id: string; key: string; title: string; status: string; closed: string | null; done: boolean;
+    kind: 'discovery' | 'delivery'; hours: number | null; due: string | null;
+  }[];
 }
 
 export interface ProjectItem {

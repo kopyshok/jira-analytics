@@ -1,4 +1,5 @@
 import type { QuarterProgress } from '../types/api';
+import { plural } from './plural';
 
 const labels: Record<QuarterProgress['status'], string> = {
   legacy: 'Результат не фиксировали', work: 'Только работы', unconfirmed: 'Не подтверждено',
@@ -7,9 +8,9 @@ const labels: Record<QuarterProgress['status'], string> = {
 
 export function resultLabel(r: QuarterProgress, draft = false) {
   if (r.status === 'legacy' || r.status === 'work') return labels[r.status];
-  if (draft) return r.total ? `Сдать · ${r.total} Delivery` : 'Сдать · без Delivery';
-  if (!r.total) return 'Нет связи с Delivery';
-  return `${labels[r.status]} · ${r.done} из ${r.total} Delivery`;
+  if (draft) return r.total ? `Сдать · ${r.total} ${plural(r.total, 'этап', 'этапа', 'этапов')}` : 'Сдать · без этапа';
+  if (!r.total) return 'Нет связи с этапом';
+  return `${labels[r.status]} · этапы ${r.done} из ${r.total}`;
 }
 
 export function quarterTotals(rows: QuarterProgress[]) {

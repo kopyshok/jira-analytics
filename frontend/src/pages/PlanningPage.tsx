@@ -57,7 +57,7 @@ import { defaultScenario, scenarioLabel, scenarioStorageKey } from '../utils/sce
 import { useStickyViewportHeight } from '../hooks/useStickyViewportHeight';
 import { useSkin } from '../contexts/ThemeContext';
 import BacklogSections from '../components/planning/BacklogSections';
-import { ResultList, ScenarioResults } from '../components/planning/QuarterResults';
+import { ScenarioResults } from '../components/planning/QuarterResults';
 import CapacityDriftIndicator from '../components/planning/CapacityDriftIndicator';
 import PultPlanningLayout from '../skins/pult/pages/PlanningLayout';
 import { downloadScenarioXlsx } from '../api/exports';
@@ -207,6 +207,7 @@ function usePlanningPage() {
   const [breakdown, setBreakdown] = useState<{ open: boolean; issueId: string | null; issueKey: string }>({
     open: false, issueId: null, issueKey: '',
   });
+  const [approval, setApproval] = useState<{ note: string; submit: (versions: Record<string, string | null>) => void } | null>(null);
   const { data: scenarios } = useScenarios(undefined, undefined, undefined, queryParams.teams);
   const { data: scenario } = useScenario(scenarioId);
   const { opoOffFor } = useOpoCutoff();
@@ -540,7 +541,7 @@ function usePlanningPage() {
       return;
     }
     const versions = Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, r.version]));
-    const submit = () => approve.mutate({ id: scenarioId, versions }, {
+    const submit = (versions: Record<string, string | null>) => approve.mutate({ id: scenarioId, versions }, {
       onSuccess: () => {
         trackAction('scenario_approved', scenarioId);
         setCelebrate(true);
@@ -550,16 +551,15 @@ function usePlanningPage() {
       onError: (e) => notification.error({ title: 'Ошибка', description: (e as Error).message }),
     });
     const hasResults = Object.keys(rows).length > 0;
-    if (!hasResults && !groupFilter) return submit();
+    if (!hasResults && !groupFilter) return submit(versions);
+    const note = groupFilter ? `Фильтр групп влияет только на список. В план войдут все отмеченные работы команды, включая скрытые. Всего включено ${includedCount} из ${rowCount}.` : '';
+    // Результаты проверяют и правят в общем окне: оно само сохранит выбор и утвердит план.
+    if (hasResults) return setApproval({ note, submit });
     modal.confirm({
-      title: groupFilter ? 'Утвердить план всей команды?' : 'Утвердить результаты квартала?',
-      width: 580, okText: groupFilter ? 'Утвердить всю команду' : 'Утвердить', cancelText: 'Вернуться к плану',
-      content: <>
-        {groupFilter && <p>Фильтр групп влияет только на список. В план войдут все отмеченные работы команды, включая скрытые. Всего включено {includedCount} из {rowCount}.</p>}
-        {hasResults && <><div>«Только работы» сохраняет часы без обязательства по сдаче. Delivery можно привязать позже.</div>
-          <ResultList rows={rows} draft /></>}
-      </>,
-      onOk: submit,
+      title: 'Утвердить план всей команды?',
+      width: 580, okText: 'Утвердить всю команду', cancelText: 'Вернуться к плану',
+      content: <p>{note}</p>,
+      onOk: () => submit(versions),
     });
   };
 
@@ -621,6 +621,8 @@ function usePlanningPage() {
   return {
     navigate,
     quarterResults,
+    approval,
+    setApproval,
     scenarioId,
     setScenarioId,
     createOpen,
@@ -1004,7 +1006,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
             )}
           </Card>
 
-          <ScenarioResults rows={p.quarterResults.data} draft={isDraft} error={p.quarterResults.error} />
+          <ScenarioResults p={p} />
           {isDraft && <OrphanWarning team={scenario.team} allocations={allocations ?? []} />}
           <ScenarioResourceSummary
             scenarioId={scenarioId}

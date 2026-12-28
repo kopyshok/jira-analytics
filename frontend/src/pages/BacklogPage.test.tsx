@@ -90,8 +90,8 @@ it('в утверждённом сценарии «Оценки» открыва
   expect(screen.queryByText('Сохранить оценку')).toBeNull();
 });
 
-it('из бэклога привязывает Delivery к утверждённой сдаче своей команды без смены оценки', async () => {
-  const link = await screen.findByText('Связать Delivery');
+it('из бэклога привязывает этап к утверждённой сдаче своей команды без смены оценки', async () => {
+  const link = await screen.findByText('Связать этап');
   expect(link.closest('tr')?.dataset.rowKey).toBe('foreign');
   fireEvent.click(link);
   const dialog = (await screen.findByText('Результат квартала')).closest('[role=dialog]')!;

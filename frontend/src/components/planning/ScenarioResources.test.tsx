@@ -67,13 +67,14 @@ it('показывает действия под данными проекта �
   expect(props.onToggle).not.toHaveBeenCalled();
 });
 
-it('требует описание сдачи только пока не выбран Delivery', async () => {
+it('требует описание сдачи только пока не выбран этап', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   render(<QueryClientProvider client={new QueryClient()}><App>
     <ResultButton scenarioId="s" allocId="a" team="A" draft row={{
       key: 'P-1', title: 'Пилот', team: 'A', mode: 'work', goal: '', ids: [], version: null,
       end: '2027-03-31', status: 'work', total: 0, done: 0,
-      options: [{ id: 'e', key: 'E-1', title: 'Внедрение', status: 'Backlog', closed: null, done: false }],
+      options: [{ id: 'e', key: 'E-1', title: 'Внедрение', status: 'Backlog', closed: null, done: false,
+        kind: 'delivery', hours: null, due: null }],
     }} />
   </App></QueryClientProvider>);
   fireEvent.click(screen.getByText('Результат'));
