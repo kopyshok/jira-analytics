@@ -15,6 +15,7 @@ import {
   getScenarioAllocations,
   patchAllocation,
   patchAllocationPerson,
+  patchAllocationPriority,
   getScenarioAssigneeCandidates,
   reorderAllocations,
   getScenarioResource,
@@ -28,7 +29,6 @@ import {
   type AllocationOverridePayload,
 } from '../api/planning';
 import { updateBacklogItem } from '../api/backlog';
-import { useSetProjectPriority } from './useBacklog';
 import { setIssueSubgroup } from '../api/issues';
 import type { AllocationResponse, BacklogItemResponse, QuarterResult, ScenarioResponse, ScenarioRuleOut, ScenarioRuleInput, ResourceSummaryOut } from '../types/api';
 import type { AssignmentCandidateGroup } from '../api/resourcePlanning';
@@ -494,21 +494,31 @@ export function usePatchBacklogPriority() {
 
 /**
  * Приоритет из строки сценария. У проекта он общий для команды на квартал сценария —
- * тот же, что в «Целевых задачах»; у остальных строк это приоритет самой задачи.
+ * тот же, что в «Целевых задачах»; в утверждённом плане меняется и зафиксированное значение.
+ * У остальных строк это приоритет самой задачи.
  */
-export function usePatchRowPriority(team: string | null | undefined, year: number | null | undefined, quarter: number) {
+export function usePatchRowPriority(scenarioId: string | null) {
+  const qc = useQueryClient();
   const { notification } = App.useApp();
   const { mutateAsync: patchTask } = usePatchBacklogPriority();
-  const { mutateAsync: patchProject } = useSetProjectPriority((e) =>
-    notification.error({ title: 'Не удалось сохранить приоритет', description: e.message || undefined }));
+  const { mutateAsync: patchProject } = useMutation({
+    mutationFn: patchAllocationPriority,
+    onError: (e: Error) =>
+      notification.error({ title: 'Не удалось сохранить приоритет', description: e.message || undefined }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['backlog'] }),
+      qc.invalidateQueries({ queryKey: ['planning', 'allocations'] }),
+      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
+      qc.invalidateQueries({ queryKey: ['projects-portfolio'] }),
+      qc.invalidateQueries({ queryKey: ['gantt'] }),
+    ]),
+  });
   return useCallback(
-    (alloc: AllocationResponse, priority: number | null, previous: number | null): Promise<unknown> => {
-      if (alloc.project_priority && alloc.jira_key && team && year && quarter) {
-        return patchProject({ key: alloc.jira_key, team, year, quarter, priority, previous });
-      }
-      return patchTask({ backlogItemId: alloc.backlog_item_id, priority });
-    },
-    [patchTask, patchProject, team, year, quarter],
+    (alloc: AllocationResponse, priority: number | null, previous: number | null): Promise<unknown> =>
+      alloc.project_priority && scenarioId
+        ? patchProject({ scenarioId, allocId: alloc.id, priority, previous })
+        : patchTask({ backlogItemId: alloc.backlog_item_id, priority }),
+    [patchTask, patchProject, scenarioId],
   );
 }
 

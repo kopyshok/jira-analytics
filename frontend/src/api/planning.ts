@@ -62,6 +62,12 @@ export const patchAllocationPerson = ({ scenarioId, alloc, field, value }: {
   );
 };
 
+/** Приоритет проекта из строки сценария. previous — значение, которое видел пользователь. */
+export const patchAllocationPriority = ({ scenarioId, allocId, ...data }: {
+  scenarioId: string; allocId: string; priority: number | null; previous: number | null;
+}) => api.patch<{ priority: number | null }>(
+  `/planning/scenarios/${scenarioId}/allocations/${allocId}/priority`, data);
+
 /** Кандидаты строки сценария: «Из Jira» / «Моя команда» / «Другие команды».
  *  phase='dev' — для колонки «Разработчик» («Из Jira» — поле «Разработчик»). */
 export const getScenarioAssigneeCandidates = (

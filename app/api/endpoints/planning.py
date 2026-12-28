@@ -39,6 +39,7 @@ from app.models import (
     RoleCapacityRule,
     ScenarioAbsenceSnapshot,
     ScenarioAllocation,
+    ScenarioAllocationSnapshot,
     ScenarioCapacitySnapshot,
     ScenarioRevision,
     ScenarioRevisionItem,
@@ -308,6 +309,11 @@ class AllocationDeveloperPatch(AllocationPersonPatch):
 
 class AllocationCustomerPatch(AllocationPersonPatch):
     customer: str | None = Field(max_length=500)
+
+
+class AllocationPriorityPatch(BaseModel):
+    priority: int | None = Field(ge=1, le=10, strict=True)
+    previous: int | None
 
 
 class AllocationsReorderBody(BaseModel):
@@ -1711,6 +1717,50 @@ def patch_allocation_customer(
     current_user=Depends(get_current_user),
 ):
     return _change_person(scenario_id, alloc_id, data, db, event_bus, current_user)
+
+
+@router.patch("/scenarios/{scenario_id}/allocations/{alloc_id}/priority")
+def patch_allocation_priority(
+    scenario_id: str, alloc_id: str, data: AllocationPriorityPatch,
+    db: Session = Depends(get_db), event_bus: EventBroadcaster = Depends(get_event_bus),
+    current_user=Depends(get_current_user),
+):
+    """Приоритет проекта из строки сценария — приоритет команды на квартал сценария.
+
+    В утверждённом плане вместе с ним меняем значение, зафиксированное последним
+    утверждением: его показывают сценарий, ресурсный план и выгрузка. Новой версии
+    утверждения не создаём. Порядок строк не трогаем.
+    """
+    begin_plan_change(db)
+    scenario = db.get(PlanningScenario, scenario_id, with_for_update=True, populate_existing=True)
+    quarter_results.check_team(scenario, current_user)
+    alloc = db.query(ScenarioAllocation).filter_by(id=alloc_id, scenario_id=scenario_id).one_or_none()
+    item = db.get(BacklogItem, alloc.backlog_item_id) if alloc else None
+    if not item:
+        raise HTTPException(404, "Allocation not found")
+    if not item.issue or not _initiative(item.issue):
+        raise HTTPException(409, "У этой строки приоритет меняется в самой задаче")
+    project = db.get(Issue, item.issue_id, with_for_update=True, populate_existing=True)
+    setting = project_for_edit(db, project, scenario.team, project_period(scenario))
+    frozen = None
+    if scenario.status == "approved":
+        last = (db.query(ScenarioRevision.id).filter(ScenarioRevision.scenario_id == scenario_id)
+                .order_by(ScenarioRevision.revision_number.desc()).limit(1).scalar_subquery())
+        frozen = db.query(ScenarioAllocationSnapshot).filter_by(revision_id=last, backlog_item_id=item.id).first()
+        # Старые утверждения без данных команды показывают текущий приоритет квартала.
+        if frozen and not frozen.project_people:
+            frozen = None
+    if (frozen or setting).priority != data.previous:
+        raise HTTPException(409, "Приоритет уже изменён. Проверьте новое значение")
+    setting.priority = data.priority
+    db.add(setting)
+    if frozen:
+        frozen.priority = data.priority
+    db.commit()
+    event_bus.publish_nowait({"type": "entity_changed", "entities": [
+        "backlog", "planning", "projects", "resource_planning",
+    ]})
+    return {"priority": data.priority}
 
 
 @router.get(

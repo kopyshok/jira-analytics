@@ -493,13 +493,13 @@ function BacklogAllocRowBase({
         onClick={a.project_priority ? undefined : (e) => e.stopPropagation()}
         title={!a.project_priority ? undefined : isDraft
           ? 'Приоритет команды на квартал сценария. Общий с целевыми задачами и другими черновиками квартала'
-          : 'В утверждённом сценарии приоритет не меняется. Верните сценарий в черновик'}
+          : 'Приоритет в утверждённом плане. Правка действует сразу, без повторного утверждения'}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
-        {a.project_priority && !isDraft ? <strong>{a.priority ?? '—'}</strong> : <PriorityControl
+        <PriorityControl
           priority={a.priority}
           onChange={(priority, previous) => onPriorityChange(a, priority, previous)}
-        />}
+        />
       </div>
       <div style={{ minWidth: 0 }}>
         <div

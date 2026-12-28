@@ -130,13 +130,14 @@ it('в черновике приоритет проекта правится, с
   expect(props.onToggle).not.toHaveBeenCalled();
 });
 
-it('в утверждённом сценарии приоритет проекта только показывается', () => {
+it('в утверждённом сценарии приоритет проекта тоже правится, остальное защищено', () => {
   const props = { alloc: { ...allocation, priority: 4 }, isDraft: false, roles: [], registerRef: vi.fn(),
-    teamAssigneeOptions: [], customerOptions: [] } as unknown as BacklogAllocRowProps;
+    teamAssigneeOptions: [], customerOptions: [], onPriorityChange: vi.fn() } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
-  expect(screen.getByText('4')).toBeTruthy();
-  expect(screen.queryByRole('spinbutton')).toBeNull();
-  expect(screen.queryByRole('button', { name: /Приоритет/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Приоритет: убавить 1' }));
+  expect(props.onPriorityChange).toHaveBeenCalledExactlyOnceWith(props.alloc, 3, 4);
+  expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+  expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
 });
 
 it('нажатие на старый проект в черновике сначала запрашивает подтверждение', async () => {

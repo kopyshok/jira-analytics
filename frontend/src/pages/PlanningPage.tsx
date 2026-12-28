@@ -397,7 +397,7 @@ function usePlanningPage() {
     else rowRefs.current.delete(id);
   }, []);
 
-  const handlePriorityChange = usePatchRowPriority(scenario?.team, scenario?.year, quarterInt);
+  const handlePriorityChange = usePatchRowPriority(scenarioId);
 
   const handlePersonChange = useCallback(
     (alloc: AllocationResponse, field: PersonField, value: string | null) => {
