@@ -137,8 +137,8 @@ function ScenarioResourceSummaryBase({ scenarioId, enabled, allocations, employe
 
   // Потребность по роли исполнителя: часы РП идут в пул РП, не аналитика
   const roleDemand = useMemo(
-    () => demandByAssigneeRole(allocations ?? [], employees ?? []),
-    [allocations, employees],
+    () => demandByAssigneeRole(allocations ?? [], employees ?? [], summary?.qa_counted !== false),
+    [allocations, employees, summary?.qa_counted],
   );
 
   // Измеренные высоты двух вариантов — для плавной height-анимации.

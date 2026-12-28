@@ -308,6 +308,8 @@ def _planned_hours_by_role(ctx: ScenarioExportContext, allocations: list[Scenari
         out[analyst_target] = out.get(analyst_target, 0.0) + p * analyst / total_est
         out["dev"] = out.get("dev", 0.0) + p * dev / total_est
         out["qa"] = out.get("qa", 0.0) + p * qa / total_est
+    if not ctx.resource_summary.qa_counted:
+        out.pop("qa", None)
     return out
 
 
@@ -372,10 +374,10 @@ def _per_role_per_month(ctx: ScenarioExportContext) -> dict[tuple[str, int], flo
             key = (emp.role, d.date.month)
             out[key] = out.get(key, 0.0) + d.hours
     # External QA override: spread evenly across the quarter's 3 months.
-    if ctx.scenario.external_qa_hours is not None:
+    if ctx.resource_base.external_qa_hours is not None:
         q = int(str(ctx.scenario.quarter or "Q1").replace("Q", ""))
         months = QUARTER_MONTHS[q]
-        ext = float(ctx.scenario.external_qa_hours)
+        ext = float(ctx.resource_base.external_qa_hours)
         per_month = round(ext / 3.0, 1)
         out[("qa", months[0])] = per_month
         out[("qa", months[1])] = per_month
@@ -655,7 +657,7 @@ class ScenarioXlsxExporter:
         pairs_6 = [
             ("Включено, шт.", included_n, "#,##0"),
             ("Не вошло, шт.", excluded_n, "#,##0"),
-            ("QA дефицит, ч", qa_deficit, "#,##0"),
+            ("QA дефицит, ч", qa_deficit if summary.qa_counted else "вне расчёта", "#,##0"),
             ("Отсутствия, ч", absences_total_hours, "#,##0"),
         ]
         for i, (label, value, fmt) in enumerate(pairs_6):
@@ -788,6 +790,8 @@ class ScenarioXlsxExporter:
 
         emp_rows = []
         for emp in ctx.employees:
+            if emp.role == "qa" and not summary.qa_counted:
+                continue
             role_label = (
                 ctx.roles_by_code[emp.role].label
                 if emp.role and emp.role in ctx.roles_by_code else (emp.role or "—")
@@ -1253,9 +1257,11 @@ class ScenarioXlsxExporter:
             value="Часы внешнего QA, фиксированный лимит на квартал",
         )
         qa_label_cell.alignment = _Style.LEFT
-        qa_value = ctx.scenario.external_qa_hours
+        qa_counted = ctx.resource_summary.qa_counted
+        qa_value = ctx.scenario.external_qa_hours if qa_counted else None
         if qa_value is None:
-            v = ws.cell(row=sec2_row + 1, column=2, value="не задан")
+            v = ws.cell(row=sec2_row + 1, column=2,
+                        value="не задан" if qa_counted else "тестировщики не учитываются")
             v.font = _Style.ITALIC_GREY_FONT
         else:
             v = ws.cell(row=sec2_row + 1, column=2, value=round(float(qa_value), 1))

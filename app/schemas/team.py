@@ -17,11 +17,15 @@ class SubgroupOut(BaseModel):
 class TeamOut(BaseModel):
     name: str
     has_subgroups: bool
+    counts_qa: bool = False
     subgroups: List[SubgroupOut] = []
 
 
 class TeamPatch(BaseModel):
-    has_subgroups: bool
+    """Меняется только то, что передано."""
+
+    has_subgroups: Optional[bool] = None
+    counts_qa: Optional[bool] = None
 
 
 class SubgroupIn(BaseModel):

@@ -8,7 +8,7 @@ import { getRoleColor, roleChipPair } from '../../utils/roles';
 import type { AllocationResponse, ResourceBase, ResourceEmployee, ResourceSummaryOut } from '../../types/api';
 import RoleCapacityBar from './RoleCapacityBar';
 import { patchEmployee } from '../../api/employees';
-import { allocationsByGroup, demandByAssigneeRole, demandByEmployee as demandByEmployeeOf, rolesWithDemand } from '../../utils/planning';
+import { allocationsByGroup, demandByAssigneeRole, demandByEmployee as demandByEmployeeOf, qaHoursOutside, rolesWithDemand } from '../../utils/planning';
 import { SHARED } from '../../utils/projectGroups';
 import { plural } from '../../utils/plural';
 
@@ -65,6 +65,11 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
     [allocations, resourceBase],
   );
 
+  // Выключатель команды «Тестировщики в сценариях»: выключен — их нет ни в
+  // потребности, ни в ролях; часы тестирования остаются справочной строкой.
+  const countQa = resourceBase?.qa_counted !== false;
+  const qaOutside = useMemo(() => (countQa ? 0 : qaHoursOutside(allocations)), [countQa, allocations]);
+
   // Потребность по ролям: часы каждого типа работ всегда падают в свой пул
   // (analyst / dev / qa) независимо от ответственного. Используем общую
   // утилиту, чтобы поведение совпадало с расчётом дефицита на странице
@@ -72,9 +77,9 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
   const demandByEmployeeRole = useMemo(
     () =>
       resourceBase?.employees
-        ? demandByAssigneeRole(allocations, resourceBase.employees)
+        ? demandByAssigneeRole(allocations, resourceBase.employees, countQa)
         : ({} as Record<string, number>),
-    [allocations, resourceBase],
+    [allocations, resourceBase, countQa],
   );
 
   // === Разрез по группам внутри команды =================================
@@ -87,12 +92,12 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
     const demandByEmployeeGroup: Record<string, Record<string, number>> = {};
     if (hasSubgroups && resourceBase?.employees) {
       for (const [key, list] of Object.entries(allocationsByGroup(allocations))) {
-        demandBySubgroupRole[key] = demandByAssigneeRole(list, resourceBase.employees);
+        demandBySubgroupRole[key] = demandByAssigneeRole(list, resourceBase.employees, countQa);
         demandByEmployeeGroup[key] = demandByEmployeeOf(list, resourceBase.employees);
       }
     }
     return { demandBySubgroupRole, demandByEmployeeGroup };
-  }, [hasSubgroups, allocations, resourceBase]);
+  }, [hasSubgroups, allocations, resourceBase, countQa]);
 
   const [collapsedRoleGroups, setCollapsedRoleGroups] = useState<Set<string>>(new Set());
   const [collapsedEmpGroups, setCollapsedEmpGroups] = useState<Set<string>>(new Set());
@@ -116,7 +121,7 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
   const roleKeys = rolesWithDemand(
     [...(summary?.roles ?? []), ...CORE_ROLE_KEYS, ...roles.filter(r => r.counts_in_planning).map(r => r.code)],
     demandByEmployeeRole,
-  );
+  ).filter((role) => countQa || role !== 'qa');
 
   const totalCapacity = summary?.available_for_backlog_total ??
     roleKeys.reduce((s, role) => s + (availableByRole[role] ?? 0), 0);
@@ -401,6 +406,22 @@ function PlanningCapacityPanelBase({ resourceBase, summary, allocations, include
           })
         ) : (
           roleBars(availableByRole, demandByEmployeeRole, resourceBase.employees)
+        )}
+        {qaOutside > 0 && (
+          <div
+            style={{
+              padding: '8px 14px',
+              borderTop: `1px solid ${DARK_THEME.border}`,
+              fontSize: 13,
+              color: DARK_THEME.textHint,
+            }}
+          >
+            <Tooltip title="У команды выключен учёт тестировщиков в сценариях. Включается в настройках, раздел «Команды и группы».">
+              <span data-testid="qa-outside">
+                Тестирование {Math.round(qaOutside).toLocaleString('ru')} ч — вне расчёта
+              </span>
+            </Tooltip>
+          </div>
         )}
       </Card>
 

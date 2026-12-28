@@ -399,9 +399,11 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
             scenarioId={scenarioId}
             summary={resourceSummary}
           />
+          {resourceBase && resourceBase.qa_counted !== false && (
           <PModule title="Внешний QA" className="sc-qa">
             <ExternalQaInput scenarioId={scenarioId} value={scenario.external_qa_hours} disabled={!isDraft} />
           </PModule>
+          )}
         </div>
       </div>
       {dialogs}

@@ -615,6 +615,8 @@ export interface ResourceBase {
   employees: ResourceEmployee[];
   role_totals: Record<string, number>;
   external_qa_hours: number | null;
+  /** Выключатель команды «Тестировщики в сценариях»; false — их в расчёте нет. */
+  qa_counted?: boolean;
 }
 
 export interface WorkTypeRow {
@@ -662,6 +664,8 @@ export interface ResourceSummaryOut {
   primary_normed_people?: { employee_id: string; display_name: string; hours: number }[];
   /** Активные участники без группы хоть в один день квартала — утвердить нельзя. */
   ungrouped_employees?: { employee_id: string; display_name: string }[];
+  /** Выключатель команды «Тестировщики в сценариях»; false — их в расчёте нет. */
+  qa_counted?: boolean;
 }
 
 /** Переток одной группы: часы, ушедшие к соседям и пришедшие от них. */

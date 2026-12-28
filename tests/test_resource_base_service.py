@@ -12,6 +12,7 @@ from app.models import (
     PlanningScenario,
     ProductionCalendarDay,
     ScenarioRule,
+    Team,
 )
 from app.services.resource_base_service import ResourceBaseService
 
@@ -51,6 +52,9 @@ def _make_scenario(db, *, sid="sc-1", external_qa=None) -> PlanningScenario:
         external_qa_hours=external_qa,
     )
     db.add(s)
+    if external_qa is not None:
+        # Внешний тестировщик действует только у команды, которая тестировщиков учитывает.
+        db.add(Team(name=TEAM, counts_qa=True))
     return s
 
 

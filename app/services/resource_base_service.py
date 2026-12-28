@@ -25,6 +25,7 @@ from app.models import (
     ProductionCalendarDay,
     Role,
     ScenarioRule,
+    Team,
 )
 from app.services import cross_team_occupancy as cto
 from app.services import normed_reserve as nr
@@ -35,6 +36,17 @@ from app.services.personal_settings import personal_for
 DEFAULT_HOURS_PER_DAY = 8.0
 
 ROLE_PREFERRED_ORDER = ['analyst', 'dev', 'qa', 'consultant', 'project_manager']
+
+
+def counts_qa(db: Session, team: Optional[str]) -> bool:
+    """Учитывает ли команда тестировщиков в сценариях (выключатель реестра команд).
+
+    Единственный источник ответа для сводки, посуточной базы и выгрузки
+    сценария. Команды нет в реестре — не учитывает.
+    """
+    if not team:
+        return False
+    return bool(db.query(Team.counts_qa).filter(Team.name == team).scalar())
 
 
 @dataclass
@@ -87,6 +99,9 @@ class ResourceSummary:
     primary_normed_by_role: dict[str, float] = field(default_factory=dict)
     # [{employee_id, display_name, hours}] — кому и сколько, для подсказки.
     primary_normed_people: list[dict] = field(default_factory=list)
+    # Выключатель команды «Тестировщики в сценариях». False — тестировщиков
+    # в сводке нет вовсе, часы тестирования задач в план не идут.
+    qa_counted: bool = True
 
 
 @dataclass
@@ -129,6 +144,8 @@ class ResourceBase:
     employees: list[EmployeeBase]
     role_totals: dict[str, float]           # role_code -> суммарные доступные часы
     external_qa_hours: Optional[float]       # переопределяет role_totals['qa'] если задано
+    # Выключатель команды «Тестировщики в сценариях». False — их нет в составе базы.
+    qa_counted: bool = True
 
 
 class ResourceBaseService:
@@ -163,11 +180,14 @@ class ResourceBaseService:
         # period_end — исключающая граница, для member_intervals нужна включающая
         last_day = period_end - timedelta(days=1)
         intervals = tm.member_intervals(self.db, [team], period_start, last_day)
-        employees = (
-            self.db.query(Employee)
+        qa_on = counts_qa(self.db, team)
+        ext_qa = scenario.external_qa_hours if qa_on else None
+        employees = [
+            e for e in self.db.query(Employee)
             .filter(Employee.id.in_(list(intervals.keys())), Employee.is_active == True)  # noqa: E712
             .all()
-        )
+            if qa_on or e.role != "qa"
+        ]
         # Часы, забронированные на этих людей опорными планами других команд,
         # по правилу «сначала домашняя команда» (см. `cto.subtractable`):
         # брони команд, которые подстраиваются под эту, базу не уменьшают.
@@ -339,8 +359,8 @@ class ResourceBaseService:
                 role_totals[e.role] = role_totals.get(e.role, 0.0) + total
 
         # external_qa_hours переопределяет сумму по роли «qa»
-        if scenario.external_qa_hours is not None:
-            role_totals["qa"] = scenario.external_qa_hours
+        if ext_qa is not None:
+            role_totals["qa"] = ext_qa
 
         return ResourceBase(
             year=year,
@@ -348,7 +368,8 @@ class ResourceBaseService:
             team=team,
             employees=result_emps,
             role_totals=role_totals,
-            external_qa_hours=scenario.external_qa_hours,
+            external_qa_hours=ext_qa,
+            qa_counted=qa_on,
         )
 
     def _absences_by_emp(
@@ -475,6 +496,12 @@ class ResourceBaseService:
                 Role.counts_in_planning == False  # noqa: E712
             )
         }
+        # Выключатель команды: без него тестировщики — как роль вне планирования,
+        # а заданные часы внешнего тестировщика не действуют.
+        qa_on = counts_qa(self.db, team)
+        ext_qa = scenario.external_qa_hours if qa_on else None
+        if not qa_on:
+            outside_planning.add("qa")
         employees = [
             e for e in self.db.query(Employee)
             .filter(Employee.id.in_(list(intervals.keys())), Employee.is_active == True)  # noqa: E712
@@ -681,7 +708,7 @@ class ResourceBaseService:
         # Если задан external_qa_hours, добавляем 'qa' в список даже при отсутствии
         # ТС-сотрудников в команде — чтобы колонка Тестировщики всегда отображалась.
         base_roles = set(gross_by_role.keys())
-        if scenario.external_qa_hours is not None:
+        if ext_qa is not None:
             # Внешний QA ПОЛНОСТЬЮ замещает часы штатных QA-сотрудников —
             # так же, как в compute() (role_totals['qa'] = external_qa_hours)
             # и как описано в тултипе ExternalQaInput: «При пустом значении
@@ -689,7 +716,7 @@ class ResourceBaseService:
             # бы qa = внутренний + внешний, а правый блок — только внешний,
             # что давало расхождение у пользователя (680 vs 340).
             base_roles.add('qa')
-            ext = float(scenario.external_qa_hours)
+            ext = float(ext_qa)
             gross_by_role['qa'] = ext
             calendar_gross_by_role['qa'] = ext
             role_employee_names.setdefault('qa', [])
@@ -726,7 +753,7 @@ class ResourceBaseService:
                 pct = wt_pct_for_role(wt.id, role)
                 pct_by_role[role] = pct
                 if wt.subtracts_from_pool and not (
-                    role == "qa" and scenario.external_qa_hours is not None
+                    role == "qa" and ext_qa is not None
                 ):
                     raw = rule_gross_by_role.get(role, 0.0) * (pct or 0.0) / 100.0 + sum(
                         gross_by_emp[emp_id] * personal_normed[emp_id].get(wt.id, 0.0) / 100.0
@@ -757,7 +784,7 @@ class ResourceBaseService:
                 role = emp_role[emp_id]
                 if not role or h <= 0:
                     continue
-                if role == "qa" and scenario.external_qa_hours is not None:
+                if role == "qa" and ext_qa is not None:
                     continue
                 per_role[role] = round(per_role.get(role, 0.0) + h, 2)
             return per_role
@@ -777,7 +804,7 @@ class ResourceBaseService:
             # вручную командой. Обязательные работы (совещания и т.п.) к ним не
             # применяются: команда сама закладывает нужное число. Иначе введённое
             # значение урезалось на % обязательных работ (визуально «делилось»).
-            if role == "qa" and scenario.external_qa_hours is not None:
+            if role == "qa" and ext_qa is not None:
                 available_by_role[role] = round(gross, 2)
                 continue
             mandatory_total = sum(
@@ -831,7 +858,7 @@ class ResourceBaseService:
                 if not role:
                     continue
                 # Внешний QA задан вручную на всю команду и группе не принадлежит.
-                if role == "qa" and scenario.external_qa_hours is not None:
+                if role == "qa" and ext_qa is not None:
                     continue
                 emp_gross = gross_by_emp[emp_id]
                 emp_taken = booked_by_emp_group[emp_id]
@@ -876,7 +903,7 @@ class ResourceBaseService:
             work_type_rows=wt_rows,
             available_by_role=available_by_role,
             available_total=available_total,
-            external_qa_hours=scenario.external_qa_hours,
+            external_qa_hours=ext_qa,
             calendar_gross_by_role=calendar_gross_by_role,
             absence_days_by_employee=absence_days_by_employee,
             subgroups=subgroups,
@@ -894,4 +921,5 @@ class ResourceBaseService:
                 ),
                 key=lambda x: x["display_name"],
             ),
+            qa_counted=qa_on,
         )

@@ -9,6 +9,7 @@ import {
   putSubgroupShare,
   renameSubgroup,
   setEmployeeSubgroup,
+  setTeamCountsQa,
   setTeamHasSubgroups,
   type TeamRegistryRow,
 } from '../api/teams';
@@ -36,6 +37,19 @@ export const useSetTeamHasSubgroups = () => {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: KEY });
       qc.invalidateQueries({ queryKey: ['teams'] });
+    },
+  });
+};
+
+export const useSetTeamCountsQa = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
+      setTeamCountsQa(name, enabled),
+    // Признак меняет сводку ресурса во всех сценариях команды.
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: KEY });
+      qc.invalidateQueries({ queryKey: ['planning'] });
     },
   });
 };

@@ -7,7 +7,7 @@ from openpyxl import load_workbook
 
 from app.models import (
     BacklogItem, Employee, EmployeeTeam, MandatoryWorkType,
-    PlanningScenario, ScenarioAllocation, Role,
+    PlanningScenario, ScenarioAllocation, Role, Team,
 )
 from app.services.scenario_xlsx_export import ScenarioXlsxExporter
 
@@ -57,6 +57,8 @@ def minimal_scenario(db_session):
         name="Q2 2026 Alpha Base", year=2026, quarter="Q2",
         team="Alpha", status="draft",
     )
+    # Команда учитывает тестировщиков; выключенный учёт — tests/test_scenario_qa_switch.py.
+    db_session.add(Team(name="Alpha", counts_qa=True))
     db_session.add(scenario)
     db_session.flush()
 

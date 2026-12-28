@@ -357,6 +357,7 @@ class ResourceBaseOut(BaseModel):
     employees: List[ResourceBaseEmployeeOut]
     role_totals: Dict[str, float]
     external_qa_hours: Optional[float] = None
+    qa_counted: bool = True
 
 
 class WorkTypeRowOut(BaseModel):
@@ -401,6 +402,8 @@ class ResourceSummaryOut(BaseModel):
     # Активные сотрудники без группы хоть в один день участия в квартале:
     # [{employee_id, display_name}]. Пока список не пуст, утвердить нельзя.
     ungrouped_employees: List[Dict] = []
+    # Выключатель команды «Тестировщики в сценариях»; False — их в сводке нет.
+    qa_counted: bool = True
 
 
 # === Helpers ===
@@ -546,6 +549,7 @@ def _resource_to_response(base) -> ResourceBaseOut:
         ],
         role_totals=base.role_totals,
         external_qa_hours=base.external_qa_hours,
+        qa_counted=getattr(base, "qa_counted", True),
     )
 
 
@@ -1911,6 +1915,7 @@ def scenario_resource_summary(
         primary_normed_by_role=summary.primary_normed_by_role,
         primary_normed_people=summary.primary_normed_people,
         ungrouped_employees=summary.ungrouped_employees,
+        qa_counted=summary.qa_counted,
     )
 
 

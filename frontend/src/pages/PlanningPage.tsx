@@ -353,7 +353,7 @@ function usePlanningPage() {
 
   const deficit = useMemo(() => {
     if (!resourceSummary || !allocations) return {};
-    const demand = demandByAssigneeRole(allocations, resourceBase?.employees ?? []);
+    const demand = demandByAssigneeRole(allocations, resourceBase?.employees ?? [], resourceSummary.qa_counted !== false);
     return computeDeficitByRole(resourceSummary.available_for_backlog_by_role, demand);
   }, [resourceSummary, allocations, resourceBase]);
 
@@ -1155,6 +1155,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                 scenarioId={scenarioId}
                 summary={resourceSummary}
               />
+              {resourceBase && resourceBase.qa_counted !== false && (
               <Card size="small" styles={{ body: { padding: 12 } }}>
                 <ExternalQaInput
                   scenarioId={scenarioId}
@@ -1162,6 +1163,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                   disabled={!isDraft}
                 />
               </Card>
+              )}
             </div>
           </div>
         </div>

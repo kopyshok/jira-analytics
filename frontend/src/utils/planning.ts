@@ -198,10 +198,14 @@ export function demandByEmployee(
  * Особенность: если задача назначена на РП или Консультанта, аналитический
  * объём «закрывает» эта роль (на неё уходят часы аналитика), а часы
  * программиста и тестировщика по-прежнему идут в свои пулы.
+ *
+ * `countQa = false` — команда тестировщиков не учитывает: часы тестирования
+ * в потребность не идут (см. `qaHoursOutside`).
  */
 export function demandByAssigneeRole(
   allocations: AllocationResponse[],
   employees: EmployeeLike[],
+  countQa = true,
 ): Record<string, number> {
   const d: Record<string, number> = {};
   for (const a of allocations) {
@@ -223,7 +227,12 @@ export function demandByAssigneeRole(
 
     d[analystTarget] = (d[analystTarget] ?? 0) + analystPortion;
     d['dev'] = (d['dev'] ?? 0) + devPortion;
-    d['qa'] = (d['qa'] ?? 0) + qaPortion;
+    if (countQa) d['qa'] = (d['qa'] ?? 0) + qaPortion;
   }
   return d;
+}
+
+/** Часы тестирования включённых работ — справочная строка «вне расчёта». */
+export function qaHoursOutside(allocations: AllocationResponse[]): number {
+  return allocations.reduce((sum, a) => sum + (a.included ? effectiveEstimate(a).qa : 0), 0);
 }

@@ -2,7 +2,13 @@ import { api } from './client';
 import type { SubgroupShareItem, SubgroupShareRecord } from '../types/api';
 
 export type Subgroup = { id: string; name: string; sort_order: number };
-export type TeamRegistryRow = { name: string; has_subgroups: boolean; subgroups: Subgroup[] };
+export type TeamRegistryRow = {
+  name: string;
+  has_subgroups: boolean;
+  /** Тестировщики учитываются в сценариях команды. */
+  counts_qa: boolean;
+  subgroups: Subgroup[];
+};
 
 const enc = encodeURIComponent;
 
@@ -10,6 +16,9 @@ export const getTeamRegistry = () => api.get<TeamRegistryRow[]>('/teams/registry
 
 export const setTeamHasSubgroups = (name: string, has_subgroups: boolean) =>
   api.patch<TeamRegistryRow>(`/teams/registry/${enc(name)}`, { has_subgroups });
+
+export const setTeamCountsQa = (name: string, counts_qa: boolean) =>
+  api.patch<TeamRegistryRow>(`/teams/registry/${enc(name)}`, { counts_qa });
 
 export const addSubgroup = (team: string, name: string) =>
   api.post<Subgroup>(`/teams/registry/${enc(team)}/subgroups`, { name });

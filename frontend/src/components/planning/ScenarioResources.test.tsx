@@ -237,3 +237,27 @@ it('верх и правая панель пересчитывают дефиц�
   expect(screen.queryByText(/Перегруз по одной/)).toBeNull();
   expect(screen.getByTestId('capacity-qa-demand').textContent).toBe('0');
 });
+
+it('команда без учёта тестировщиков: их нет в плане, ролях и нехватке, часы тестирования — справочно', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  summary.qa_counted = false;
+  try {
+    const base = { employees: [], role_totals: {}, qa_counted: false } as unknown as ResourceBase;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ScenarioResourceSummary scenarioId="s" enabled allocations={[allocation]} employees={base.employees} />
+        <PlanningCapacityPanel resourceBase={base} summary={summary} scenarioId="s" quarter="1"
+          allocations={[allocation]} includedCount={1} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId('capacity-qa-demand')).toBeNull();
+    expect(screen.queryByText('-20 ч')).toBeNull();
+    expect(screen.queryByText(/Перегруз по одной/)).toBeNull();
+    // 200 доступно − 50 анализа − 40 разработки; 20 ч тестирования в план не идут.
+    expect(screen.getByText('110 ч')).toBeTruthy();
+    expect(screen.getByText(/Запас 110 ч/)).toBeTruthy();
+    expect(screen.getByTestId('qa-outside').textContent).toBe('Тестирование 20 ч — вне расчёта');
+  } finally {
+    delete summary.qa_counted;
+  }
+});

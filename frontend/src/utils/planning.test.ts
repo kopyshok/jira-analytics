@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AllocationResponse } from '../types/api';
-import { allocationsByGroup, computeDeficitByRole, demandByEmployee, reorderVisibleIds, scenarioRows, visibleAllocations } from './planning';
+import { allocationsByGroup, computeDeficitByRole, demandByAssigneeRole, demandByEmployee, qaHoursOutside, reorderVisibleIds, scenarioRows, visibleAllocations } from './planning';
 import { sectionId, teamGroupFilter } from './projectGroups';
 
 const alloc = (p: Partial<AllocationResponse>): AllocationResponse =>
@@ -130,4 +130,16 @@ it('счётчики и строки считают два утверждённ�
   expect(rows).toHaveLength(2);
   expect(rows.filter(row => row.included)).toHaveLength(1);
   expect(rows[0].items).toHaveLength(2);
+});
+
+it('команда без учёта тестировщиков: часы тестирования не в потребности, а справочной суммой', () => {
+  const row = (included: boolean) => ({
+    included, estimate_analyst_hours: 10, estimate_dev_hours: 20, estimate_qa_hours: 5, estimate_opo_hours: 0,
+    override_estimate_analyst_hours: null, override_estimate_dev_hours: null,
+    override_estimate_qa_hours: null, override_estimate_opo_hours: null,
+  }) as AllocationResponse;
+  const rows = [row(true), row(true), row(false)];
+  expect(demandByAssigneeRole(rows, [])).toEqual({ analyst: 20, dev: 40, qa: 10 });
+  expect(demandByAssigneeRole(rows, [], false)).toEqual({ analyst: 20, dev: 40 });
+  expect(qaHoursOutside(rows)).toBe(10);
 });

@@ -53,6 +53,7 @@ def _to_out(team: Team) -> TeamOut:
     return TeamOut(
         name=team.name,
         has_subgroups=team.has_subgroups,
+        counts_qa=team.counts_qa,
         subgroups=[SubgroupOut.model_validate(g) for g in team.subgroups],
     )
 
@@ -117,8 +118,20 @@ def list_ungrouped(
 
 @router.patch("/registry/{name}", response_model=TeamOut, dependencies=_admin_only)
 def patch_registry(name: str, data: TeamPatch, db: Session = Depends(get_db)) -> TeamOut:
-    """Включить или выключить деление команды на группы."""
-    return _to_out(TeamRegistryService(db).set_has_subgroups(name, data.has_subgroups))
+    """Настройки команды: деление на группы, учёт тестировщиков в сценариях.
+
+    Открытые сценарии у других пользователей пересчитает событие роутера
+    («employees» обновляет и планирование).
+    """
+    service = TeamRegistryService(db)
+    if data.has_subgroups is not None:
+        service.set_has_subgroups(name, data.has_subgroups)
+    if data.counts_qa is not None:
+        service.set_counts_qa(name, data.counts_qa)
+    team = service.get(name)
+    if team is None:
+        raise HTTPException(status_code=404, detail="Команда не найдена")
+    return _to_out(team)
 
 
 @router.post(

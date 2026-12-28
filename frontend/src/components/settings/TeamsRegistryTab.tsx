@@ -9,6 +9,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { DeleteOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
@@ -18,6 +19,7 @@ import {
   useAddSubgroup,
   useDeleteSubgroup,
   useRenameSubgroup,
+  useSetTeamCountsQa,
   useSetTeamHasSubgroups,
   useTeamRegistry,
 } from '../../hooks/useTeamRegistry';
@@ -90,6 +92,7 @@ export default function TeamsRegistryTab() {
   const { data: teams = [], isLoading } = useTeamRegistry();
   const autoDetect = useAutoDetectTeams();
   const toggle = useSetTeamHasSubgroups();
+  const toggleQa = useSetTeamCountsQa();
 
   return (
     <Space orientation="vertical" style={{ width: '100%' }} size={16}>
@@ -148,6 +151,31 @@ export default function TeamsRegistryTab() {
                 loading={toggle.isPending && toggle.variables?.name === row.name}
                 onChange={(next) =>
                   toggle.mutate(
+                    { name: row.name, enabled: next },
+                    {
+                      onError: () =>
+                        notification.error({ title: 'Не удалось сохранить признак' }),
+                    },
+                  )
+                }
+              />
+            ),
+          },
+          {
+            title: (
+              <Tooltip title="Включено — в сценариях команды считаются тестировщики: их часы, часы тестирования задач и внешний тестировщик. Выключено — сводка ресурсов показывает команду без них.">
+                Тестировщики в сценариях
+              </Tooltip>
+            ),
+            dataIndex: 'counts_qa',
+            width: 220,
+            render: (enabled: boolean, row) => (
+              <Switch
+                checked={enabled}
+                aria-label={`Тестировщики в сценариях: ${row.name}`}
+                loading={toggleQa.isPending && toggleQa.variables?.name === row.name}
+                onChange={(next) =>
+                  toggleQa.mutate(
                     { name: row.name, enabled: next },
                     {
                       onError: () =>

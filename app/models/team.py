@@ -25,6 +25,11 @@ class Team(Base, TimestampMixin):
     has_subgroups: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
+    # Учитывать ли тестировщиков в сценариях команды: их часы в «доступно»,
+    # часы тестирования задач в «плане», внешний тестировщик.
+    counts_qa: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
 
     subgroups: Mapped[List["TeamSubgroup"]] = relationship(
         back_populates="team",

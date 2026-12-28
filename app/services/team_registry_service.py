@@ -66,6 +66,20 @@ class TeamRegistryService:
         SubgroupResolver(self.db).recompute_effective(team=name)
         return team
 
+    def set_counts_qa(self, name: str, enabled: bool) -> Team:
+        """Включить или выключить учёт тестировщиков в сценариях команды.
+
+        Часы внешнего тестировщика у сценариев не стираются: выключено — не
+        действуют, включено — возвращаются.
+        """
+        team = self.get(name)
+        if team is None:
+            team = Team(name=name)
+            self.db.add(team)
+        team.counts_qa = enabled
+        self.db.commit()
+        return team
+
     def add_subgroup(self, name: str, subgroup_name: str) -> TeamSubgroup:
         team = self.get(name)
         if team is None:

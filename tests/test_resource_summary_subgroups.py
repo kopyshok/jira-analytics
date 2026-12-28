@@ -156,10 +156,12 @@ def test_external_qa_stays_out_of_groups(db_session, two_groups):
     """Внешний QA задан на всю команду и группе не принадлежит."""
     _dev(db_session, "e1", "sg-1", role="qa")
     scenario = _scenario(db_session, external_qa=100.0)
+    db_session.get(Team, "t-1").counts_qa = True
     db_session.flush()
 
     summary = ResourceBaseService(db_session).compute_summary(scenario)
 
+    assert summary.available_by_role["qa"] == 100.0
     assert all("qa" not in b for b in summary.gross_by_subgroup_role.values())
 
 
