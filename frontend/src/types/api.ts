@@ -1263,6 +1263,8 @@ export interface HoursBalanceDailyEntry {
   absence_label: string | null;
   /** Оплаченная переработка дня; в delta не входит. */
   paid_hours?: number;
+  /** Переработка дня без разнесённых часов управления: те в delta входят, сюда нет. */
+  overtime_hours?: number;
   paid_by?: string | null;
   paid_at?: string | null;
 }

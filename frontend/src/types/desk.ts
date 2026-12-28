@@ -100,6 +100,8 @@ export interface BalanceDay {
   date: string;
   kind: string;
   delta: number;
+  /** Переработка дня без разнесённых часов управления: те в delta входят, сюда нет. */
+  overtime: number;
 }
 export interface HoursBalanceData {
   balance_hours: number;

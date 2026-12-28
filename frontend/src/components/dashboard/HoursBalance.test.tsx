@@ -126,6 +126,21 @@ it('отметку «оплачено» на дне без переработк�
   ));
 });
 
+it('в смешанном дне переработкой показана только часть без часов управления', async () => {
+  vi.mocked(api.get).mockImplementation(async (path: string) => (path === BASE ? LIST : {
+    ...DETAIL,
+    days: [{
+      day: '2026-02-03', norm: 8, fact: 13, delta: 5, overtime_hours: 2,
+      kind: 'overtime', absence_label: null, paid_hours: 0,
+    }],
+  }));
+  wrap(<HoursBalanceModal employeeId="e1" onClose={() => {}} />);
+  await screen.findByText(/Баланс часов — Тестов Пётр/);
+  expect(dayCell('2026-02-03').textContent).toBe('3+2');
+  fireEvent.click(dayCell('2026-02-03'));
+  expect(await screen.findByText(/\+2ч за 03\.02\.2026 перестанут учитываться/)).toBeTruthy();
+});
+
 it('сброс на дату позже конца окна: виджет говорит, что счёт ещё не начался', async () => {
   vi.mocked(api.get).mockResolvedValue({
     ...LIST, period: { from: '2026-03-05', to: '2026-03-03', working_days: 0 },

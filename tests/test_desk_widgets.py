@@ -157,6 +157,7 @@ def test_hours_balance_shape(db_session, seed_employee):
     out = _dispatch(db_session, desk, "hours_balance")
     assert isinstance(out["balance_hours"], float)
     assert isinstance(out["days"], list)
+    assert all({"date", "kind", "delta", "overtime"} <= d.keys() for d in out["days"])
 
 
 def test_hours_balance_starts_at_reset(db_session, seed_employee):

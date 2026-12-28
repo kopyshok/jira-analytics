@@ -77,6 +77,8 @@ class DailyEntry(BaseModel):
     kind: DayKind
     absence_label: str | None = None
     paid_hours: float = 0.0  # оплаченная переработка дня; в delta не входит
+    # Переработка дня без разнесённых часов управления: те в delta входят, сюда нет.
+    overtime_hours: float = 0.0
     paid_by: str | None = None
     paid_at: datetime | None = None
 

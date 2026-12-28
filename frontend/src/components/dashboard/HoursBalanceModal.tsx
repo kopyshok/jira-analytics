@@ -124,9 +124,13 @@ function MonthCalendar({
             ? c.absence_label ?? 'Отсутствие'
             : `Норма ${c.norm}ч / Факт ${c.fact}ч / ${c.delta > 0 ? '+' : ''}${c.delta}ч`;
           const paidHours = c.paid_hours ?? 0;
+          // Переработка дня может быть меньше отклонения: разнесённые часы управления
+          // в баланс идут, переработкой не считаются.
+          const over = c.overtime_hours ?? c.delta;
           let tip = c.kind === 'overtime' && c.absence_label
             ? `${c.absence_label} · работал ${c.fact}ч / +${c.delta}ч`
             : base;
+          if (c.kind === 'overtime' && over < c.delta) tip += ` · из них переработка +${formatDelta(over)}ч`;
           if (c.kind === 'paid') {
             tip = `Оплачено · ${c.absence_label ? `${c.absence_label} · ` : ''}`
               + `Норма ${c.norm}ч / Факт ${c.fact}ч / +${formatDelta(paidHours)}ч не в балансе`
@@ -177,7 +181,7 @@ function MonthCalendar({
                   <span style={{
                     position: 'absolute', bottom: 1, right: 2,
                     fontSize: 7, color: overlayColor, fontWeight: 700,
-                  }}>+{formatDelta(c.delta)}</span>
+                  }}>+{formatDelta(over)}</span>
                 )}
                 {c.kind === 'skip' && (
                   <span style={{
@@ -200,7 +204,7 @@ function MonthCalendar({
                 ? `Переработки за ${formatDay(c.day)} сейчас нет — отметка ни на что не влияет.`
                 : paid
                 ? `+${formatDelta(paidHours)}ч за ${formatDay(c.day)} вернутся в баланс.`
-                : `+${formatDelta(c.delta)}ч за ${formatDay(c.day)} перестанут учитываться в балансе.`}
+                : `+${formatDelta(over)}ч за ${formatDay(c.day)} перестанут учитываться в балансе.`}
               okText={paid ? 'Снять отметку' : 'Оплачено'}
               cancelText="Отмена"
               onConfirm={() => onTogglePaid(c.day, !paid)}

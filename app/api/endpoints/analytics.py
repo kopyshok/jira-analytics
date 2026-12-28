@@ -471,6 +471,7 @@ def dashboard_hours_balance_employee(
                 kind=d.kind,
                 absence_label=d.absence_label,
                 paid_hours=d.paid_hours,
+                overtime_hours=d.overtime_hours,
                 paid_by=d.paid_by,
                 paid_at=d.paid_at,
             )

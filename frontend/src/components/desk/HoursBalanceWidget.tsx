@@ -25,7 +25,7 @@ export default function HoursBalanceWidget({ token, title }: { token: string; ti
   let underDays = 0;
   let underSum = 0;
   for (const d of days) {
-    if (d.delta > 0) { overDays += 1; overSum += d.delta; }
+    if (d.overtime > 0) { overDays += 1; overSum += d.overtime; }
     else if (d.delta < 0) { underDays += 1; underSum += d.delta; }
   }
   const recent = days.filter((d) => d.delta !== 0).slice(-5).reverse();

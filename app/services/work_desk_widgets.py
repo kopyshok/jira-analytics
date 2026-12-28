@@ -546,6 +546,8 @@ def _adapter_hours_balance(db: Session, desk: WorkDesk, year: int, quarter: int)
             "date": d.day.isoformat(),
             "kind": d.kind,
             "delta": round(d.delta, 1),
+            # Переработка дня без разнесённых часов управления (они — в delta).
+            "overtime": round(d.overtime_hours, 1),
         }
         for d in result.days
     ]

@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 import logging
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.absence import Absence
@@ -20,6 +20,7 @@ from app.models.employee_team import EmployeeTeam
 from app.models.hours_balance_adjustment import HoursBalancePaidDay, HoursBalanceReset
 from app.models.issue import Issue
 from app.models.worklog import Worklog
+from app.services import mgmt_hours
 from app.services import team_membership as tm
 from app.services.production_calendar_service import ProductionCalendarService
 
@@ -50,6 +51,9 @@ class DayCalc:
     paid_hours: float = 0.0  # оплаченная переработка дня: в delta и баланс не входит
     paid_by: Optional[str] = None
     paid_at: Optional[datetime] = None
+    # Переработка дня без разнесённых часов управления (и без оплаченной):
+    # delta может быть больше — часы управления в баланс идут, в переработку нет.
+    overtime_hours: float = 0.0
 
 
 @dataclass
@@ -190,23 +194,29 @@ class HoursBalanceService:
                 cur += timedelta(days=1)
         return result
 
-    def _worklog_map(
+    def _worklog_maps(
         self,
         employee_ids: list[str],
         from_: date,
         to_: date,
-    ) -> dict[tuple[str, date], float]:
-        """Карта (employee_id, day) -> sum(hours)."""
+    ) -> tuple[dict[tuple[str, date], float], dict[tuple[str, date], float]]:
+        """Две карты (employee_id, day) -> часы: всё списанное и из него часы управления.
+
+        Разнесённые часы управления отработаны и в баланс идут, но переработкой
+        не считаются: в конце месяца их разносят записями по всем дням, и день
+        «выше нормы» из-за них — не переработка. Правило — общее
+        (``mgmt_hours``); выключено — вторая карта пуста. Запрос один: второй
+        проход по списаниям стоит столько же, сколько первый.
+        """
         if not employee_ids:
-            return {}
+            return {}, {}
         from app.models.worklog import Worklog as W
         day_col = func.date(W.started_at).label("day")
+        cols = [W.employee_id, day_col, func.sum(W.hours).label("hours")]
+        if mgmt_hours.read_rule(self.db).enabled:
+            cols.append(func.sum(case((mgmt_hours.is_mgmt(self.db, W), W.hours), else_=0.0)))
         rows = (
-            self.db.query(
-                W.employee_id,
-                day_col,
-                func.sum(W.hours).label("hours"),
-            )
+            self.db.query(*cols)
             .filter(
                 W.employee_id.in_(employee_ids),
                 W.started_at >= from_,
@@ -216,12 +226,15 @@ class HoursBalanceService:
             .all()
         )
         result: dict[tuple[str, date], float] = {}
-        for emp_id, day_val, hours in rows:
+        mgmt: dict[tuple[str, date], float] = {}
+        for emp_id, day_val, hours, *mgmt_sum in rows:
             # SQLite func.date returns string; coerce
             if isinstance(day_val, str):
                 day_val = date.fromisoformat(day_val)
             result[(emp_id, day_val)] = float(hours or 0)
-        return result
+            if mgmt_sum and mgmt_sum[0]:
+                mgmt[(emp_id, day_val)] = float(mgmt_sum[0])
+        return result, mgmt
 
     def _resets(self, employee_ids: list[str]) -> dict[str, HoursBalanceReset]:
         """Сбросы отклонений: employee_id -> запись с датой начала счёта."""
@@ -424,7 +437,7 @@ class HoursBalanceService:
 
         cal_hours = self.production_calendar.hours_in_range_map(from_, to_)
         absences = self._absence_map(employee_ids, from_, to_)
-        worklogs = self._worklog_map(employee_ids, from_, to_)
+        worklogs, mgmt = self._worklog_maps(employee_ids, from_, to_)
 
         # Build list of working days + ALL days that have worklog activity
         working_days = 0
@@ -496,15 +509,18 @@ class HoursBalanceService:
                     sparkline.append(balance)
                     continue
                 delta = fact - norm_eff
-                if delta > 0 and (emp_id, d) in paid:
+                # Переработка — превышение нормы без разнесённых часов управления.
+                over = max(0.0, delta - mgmt.get((emp_id, d), 0.0)) if delta > 0 else 0.0
+                if over > 0 and (emp_id, d) in paid:
                     # Оплаченная переработка: в баланс и счётчики не идёт.
                     paid_days += 1
-                    paid_hours += delta
-                    delta = 0.0
+                    paid_hours += over
+                    delta -= over
+                    over = 0.0
                 balance += delta
-                if delta > 0 and (norm_eff == 0 or delta > norm_eff * CLASS_THRESHOLD_PCT):
+                if over > 0 and (norm_eff == 0 or over > norm_eff * CLASS_THRESHOLD_PCT):
                     overtime_days += 1
-                    overtime_hours += delta
+                    overtime_hours += over
                 elif delta < 0 and abs(delta) > norm_eff * CLASS_THRESHOLD_PCT:
                     skip_days += 1
                     skip_hours += delta  # negative
@@ -577,7 +593,7 @@ class HoursBalanceService:
 
         cal_hours = self.production_calendar.hours_in_range_map(from_, to_)
         absences = self._absence_map([employee_id], from_, to_)
-        worklogs = self._worklog_map([employee_id], from_, to_)
+        worklogs, mgmt = self._worklog_maps([employee_id], from_, to_)
 
         days: list[DayCalc] = []
         balance = 0.0
@@ -611,44 +627,42 @@ class HoursBalanceService:
 
             paid_row = paid.get((employee_id, cur))
             norm_eff = 0.0 if absence_label else max(0.0, base_norm)
-            if paid_row is not None and fact > norm_eff:
+            # Переработка — превышение нормы без разнесённых часов управления:
+            # они остаются в delta и балансе, в счётчики переработки не идут.
+            over = max(0.0, fact - norm_eff - mgmt.get((employee_id, cur), 0.0))
+            if paid_row is not None and over > 0:
                 # Оплаченная переработка: день виден, в баланс и счётчики не идёт.
+                # Часы управления сверх нормы этого дня в балансе остаются.
+                rest = fact - norm_eff - over
                 paid_days += 1
-                paid_hours += fact - norm_eff
-                monthly_acc[(cur.year, cur.month)]  # месяц нужен календарю и без баланса
+                paid_hours += over
+                balance += rest
+                monthly_acc[(cur.year, cur.month)]["balance"] += rest
                 days.append(DayCalc(
-                    cur, norm_eff, fact, 0.0, "paid", absence_label,
-                    paid_hours=fact - norm_eff,
+                    cur, norm_eff, fact, rest, "paid", absence_label,
+                    paid_hours=over,
                     paid_by=paid_row.set_by_name,
                     paid_at=paid_row.created_at,
                 ))
                 cur += timedelta(days=1)
                 continue
 
-            if absence_label:
+            if norm_eff == 0:
+                # Отпуск, больничный, выходной: любая работа — сверх нормы.
                 if fact > 0:
-                    # Сотрудник работал в отпуск/больничный → переработка +fact.
-                    delta = fact
-                    balance += delta
-                    overtime_days += 1
-                    overtime_hours += delta
-                    monthly_acc[(cur.year, cur.month)]["balance"] += delta
-                    monthly_acc[(cur.year, cur.month)]["overtime_days"] += 1
-                    days.append(DayCalc(cur, 0.0, fact, delta, "overtime", absence_label))
-                else:
+                    balance += fact
+                    monthly_acc[(cur.year, cur.month)]["balance"] += fact
+                    kind = "absence" if absence_label else "holiday"
+                    if over > 0:
+                        kind = "overtime"
+                        overtime_days += 1
+                        overtime_hours += over
+                        monthly_acc[(cur.year, cur.month)]["overtime_days"] += 1
+                    days.append(DayCalc(
+                        cur, 0.0, fact, fact, kind, absence_label, overtime_hours=over,
+                    ))
+                elif absence_label:
                     days.append(DayCalc(cur, 0.0, 0.0, 0.0, "absence", absence_label))
-                cur += timedelta(days=1)
-                continue
-
-            if base_norm == 0:
-                if fact > 0:
-                    delta = fact
-                    balance += delta
-                    overtime_days += 1
-                    overtime_hours += delta
-                    monthly_acc[(cur.year, cur.month)]["balance"] += delta
-                    monthly_acc[(cur.year, cur.month)]["overtime_days"] += 1
-                    days.append(DayCalc(cur, 0.0, fact, delta, "overtime"))
                 elif paid_row is not None:
                     # Выходной без списаний в календарь не идёт — но с отметкой
                     # «оплачено» идёт, иначе её не снять.
@@ -661,10 +675,10 @@ class HoursBalanceService:
             balance += delta
             month_key = (cur.year, cur.month)
             monthly_acc[month_key]["balance"] += delta
-            if delta > base_norm * CLASS_THRESHOLD_PCT:
+            if over > base_norm * CLASS_THRESHOLD_PCT:
                 kind = "overtime"
                 overtime_days += 1
-                overtime_hours += delta
+                overtime_hours += over
                 monthly_acc[month_key]["overtime_days"] += 1
             elif -delta > base_norm * CLASS_THRESHOLD_PCT:
                 kind = "skip"
@@ -673,7 +687,7 @@ class HoursBalanceService:
                 monthly_acc[month_key]["skip_days"] += 1
             else:
                 kind = "norm"
-            days.append(DayCalc(cur, base_norm, fact, delta, kind))
+            days.append(DayCalc(cur, base_norm, fact, delta, kind, overtime_hours=over))
             cur += timedelta(days=1)
 
         # Отметка «оплачено» на дне без переработки (часы потом поправили):

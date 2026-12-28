@@ -310,7 +310,7 @@ def test_paid_day_endpoint_excludes_overtime(test_client, test_db_session):
     r = test_client.put(f"{url}/emp-rp/paid-days", json={"day": "2026-02-03", "paid": False})
     assert r.status_code == 200
     detail = test_client.get(f"{url}/emp-rp", params=window).json()
-    assert detail["days"][0]["kind"] == "overtime"
+    assert (detail["days"][0]["kind"], detail["days"][0]["overtime_hours"]) == ("overtime", 2.0)
     assert detail["kpi"]["paid_days"] == 0
 
 
