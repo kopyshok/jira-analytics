@@ -231,3 +231,24 @@ def test_migration_seeds_once_and_keeps_admin_choice(db_session):
     run("downgrade")
     assert db.query(Category).filter_by(code=mgmt_hours.CATEGORY).count() == 0
     assert not mgmt_hours.read_rule(db).enabled
+
+
+def test_screens_work_with_rule_off(data):
+    """Оба условия пустые: всё на эпиках — снова факт проекта, ни один экран не падает."""
+    client, db = data
+    set_rule(db, "", "")
+    total = MGMT + FACT
+    assert hours(db, mgmt_hours.not_mgmt(db)) == total
+    plan = client.get("/api/v1/projects/T-1/plan", params={"year": 2026, "quarter": 4}).json()
+    assert (plan["total_fact"] + plan["external_hours"], plan["mgmt_hours"]) == (total, 0)
+    assert [(c["hours"], c["mgmt_hours"]) for c in plan["children"]] == [(total - 4, 0)]
+    (stage,) = client.get("/api/v1/backlog/stages", params={"team": "A"}).json()["items"]
+    assert (stage["hours"], stage["mgmt_hours"]) == (total - 4, 0)
+    assert client.get("/api/v1/projects/T-1").json()["total_hours"] == total
+    assert HoursBreakdownService(db).calculate("T-1", 2027, 1)["fact_past"]["analyst"] == total
+    report = client.get("/api/v1/analytics/mgmt-hours", params={"start": "2026-10-01", "end": "2026-12-31"}).json()
+    assert report == {"enabled": False, "total_hours": 0, "rows": []}
+    assert report_category_hours(client, teams="A") == 0
+    assert client.get("/api/v1/analytics/dashboard/categories", params={"year": 2026, "quarter": 4}).status_code == 200
+    assert client.get("/api/v1/analytics/dashboard/norm-work", params={"year": 2026, "quarter": 4}).status_code == 200
+    assert client.get("/api/v1/analytics/dashboard/projects", params={"year": 2026, "quarter": 4}).status_code == 200

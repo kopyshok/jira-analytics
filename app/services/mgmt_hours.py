@@ -18,7 +18,7 @@ from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from typing import Any, Optional
 
-from sqlalchemy import and_, exists, false, func, not_, or_
+from sqlalchemy import and_, exists, func, not_, or_
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import ColumnElement
 
@@ -70,7 +70,9 @@ def is_mgmt(db: Session, wl: Any = Worklog) -> ColumnElement[bool]:
     """
     rule = read_rule(db)
     if not rule.enabled:
-        return false()
+        # «Никогда», но выражением по колонке: константу нельзя ставить в
+        # GROUP BY — SQLite читает её как номер колонки, PostgreSQL отвергает.
+        return wl.id.is_(None)
     from app.services.backlog_service import initiative_filter  # импорт по месту: цикл
     from app.services.stage_rules import EPICS
 
