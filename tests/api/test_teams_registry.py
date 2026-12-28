@@ -40,7 +40,7 @@ def test_registry_lists_teams_with_groups(client, seeded):
 
     assert resp.status_code == 200
     assert resp.json() == [
-        {"name": "Команда А", "has_subgroups": False, "subgroups": []}
+        {"name": "Команда А", "has_subgroups": False, "counts_qa": False, "subgroups": []}
     ]
 
 

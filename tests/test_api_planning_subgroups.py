@@ -148,6 +148,8 @@ def test_shared_project_allocations_and_excel_keep_one_row_and_split_hours(clien
     from app.services.scenario_xlsx_export import ScenarioXlsxExporter
 
     sid = _seed(db_session, has_subgroups=True)
+    # Итоги по группам ниже включают час тестирования — учёт тестировщиков включён.
+    db_session.get(Team, "t-1").counts_qa = True
     issue = db_session.get(Issue, "i-1")
     issue.issue_type = "Инициатива"
     ids = ["sg-1", "sg-2"]
