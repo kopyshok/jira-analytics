@@ -1,7 +1,7 @@
 """issues: финансовые поля карточки проекта из Jira
 
 Revision ID: fn01_issue_finance_fields
-Revises: hb01_hours_balance_adjustments
+Revises: tq01_team_counts_qa
 Create Date: 2026-12-28
 
 Стоимость анализа и разработки, экономический эффект, экономия, ожидаемый
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "fn01_issue_finance_fields"
-down_revision: Union[str, None] = "hb01_hours_balance_adjustments"
+down_revision: Union[str, None] = "tq01_team_counts_qa"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
