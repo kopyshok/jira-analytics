@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.app_setting import AppSetting
+from app.services import mgmt_hours
 from app.services import team_membership as tm
 
 if TYPE_CHECKING:
@@ -352,7 +353,7 @@ def own_fact_by_issue(
                 func.coalesce(func.sum(Worklog.hours), 0.0).label("hours"),
             )
             .join(Employee, Employee.id == Worklog.employee_id)
-            .filter(Worklog.issue_id.in_(part), Worklog.started_at <= end_dt)
+            .filter(Worklog.issue_id.in_(part), Worklog.started_at <= end_dt, mgmt_hours.not_mgmt(db))
             .group_by(Worklog.issue_id, Worklog.employee_id, Employee.role, day_col)
             .all()
         )
@@ -407,7 +408,10 @@ def role_breakdown(
     (QA — общий ресурс, либо команда проекта не определена), считается своим
     всегда.
 
-    Возвращает {root_issue_id: {"plan": {role: ч}, "fact": {role: ч}, "info": ч}}.
+    Распределённые часы управления (``mgmt_hours``) не входят ни в факт, ни в
+    «прочее» — идут отдельной цифрой ``mgmt``.
+
+    Возвращает {root_issue_id: {"plan": {role: ч}, "fact": {role: ч}, "info": ч, "mgmt": ч}}.
     """
     from app.models import (
         BacklogItem, Employee, PlanningScenario, ResourcePlan, ResourcePlanAssignment, Worklog,
@@ -416,7 +420,7 @@ def role_breakdown(
 
     ids = [i for i in root_ids if i]
     out: Dict[str, dict] = {
-        i: {"plan": {r: 0.0 for r in ROLES}, "fact": {r: 0.0 for r in ROLES}, "info": 0.0}
+        i: {"plan": {r: 0.0 for r in ROLES}, "fact": {r: 0.0 for r in ROLES}, "info": 0.0, "mgmt": 0.0}
         for i in ids
     }
     if not ids:
@@ -474,12 +478,14 @@ def role_breakdown(
     if all_ids:
         end_dt = datetime.combine(fact_until, time.max)
         day_col = func.date(Worklog.started_at).label("day")
+        mgmt_col = mgmt_hours.is_mgmt(db).label("mgmt")
         rows = (
             db.query(
                 Worklog.issue_id,
                 Worklog.employee_id,
                 Employee.role,
                 day_col,
+                mgmt_col,
                 func.coalesce(func.sum(Worklog.hours), 0.0).label("hours"),
             )
             .join(Employee, Employee.id == Worklog.employee_id)
@@ -487,14 +493,17 @@ def role_breakdown(
                 Worklog.issue_id.in_(all_ids),
                 Worklog.started_at <= end_dt,
             )
-            .group_by(Worklog.issue_id, Worklog.employee_id, Employee.role, day_col)
+            .group_by(Worklog.issue_id, Worklog.employee_id, Employee.role, day_col, mgmt_col)
             .all()
         )
-        for issue_id, emp_id, role, day_val, hours in rows:
+        for issue_id, emp_id, role, day_val, mgmt, hours in rows:
             root = issue_to_root.get(issue_id)
             if root not in out:
                 continue
             h = float(hours or 0.0)
+            if mgmt:
+                out[root]["mgmt"] += h
+                continue
             r = (role or "").lower()
             if r == "rp":  # РП засчитываем в Анализ
                 r = "analyst"

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     Issue, Worklog, Employee, BacklogItem, ScenarioAllocation, PlanningScenario,
 )
+from app.services import mgmt_hours
 from app.services.backlog_service import CANCEL_STATUSES
 from app.services.plan_common import approved_period
 from app.services.project_quarters import approved_by_issue
@@ -84,6 +85,7 @@ class HoursBreakdownService:
                 Worklog.issue_id.in_(issue_ids),
                 Worklog.started_at >= start_dt,
                 Worklog.started_at <= end_dt,
+                mgmt_hours.not_mgmt(self.db),
             )
             .all()
         )
@@ -122,7 +124,7 @@ class HoursBreakdownService:
     def _issue_has_worklog(self, issue_id: str) -> bool:
         return (
             self.db.query(Worklog.id)
-            .filter(Worklog.issue_id == issue_id)
+            .filter(Worklog.issue_id == issue_id, mgmt_hours.not_mgmt(self.db))
             .first() is not None
         )
 

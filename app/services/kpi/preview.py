@@ -19,6 +19,7 @@ from app.models.employee import Employee
 from app.models.issue import Issue
 from app.models.kpi import KpiMetric
 from app.models.worklog import Worklog
+from app.services import mgmt_hours
 from app.services.kpi.conditions import (
     ConditionSet,
     condition_clauses,
@@ -179,6 +180,13 @@ def worklog_funnel(
         clauses.append(Issue.team.in_(teams))
         remaining = base.filter(and_(*clauses)).count()
         steps.append(FunnelStep("Команда задачи", remaining, previous - remaining))
+    if mgmt_hours.read_rule(db).enabled:
+        previous = steps[-1].remaining
+        clauses.append(mgmt_hours.not_mgmt(db))
+        remaining = base.filter(and_(*clauses)).count()
+        steps.append(FunnelStep(
+            "Не распределение часов управления на эпики", remaining, previous - remaining,
+        ))
 
     rows = base.filter(and_(*clauses)).all() if clauses else base.all()
     judged = [w for w in rows if w.jira_created_at is not None and w.started_at is not None]

@@ -19,6 +19,7 @@ from app.models.employee import Employee
 from app.models.category import Category
 from app.models.scenario_allocation import ScenarioAllocation
 from app.models.backlog_item import BacklogItem
+from app.services import mgmt_hours
 from app.services import subgroup_filter as sgf
 from app.services import team_membership as tm
 from app.services.plan_common import approved_period, chunked, quarter_bounds
@@ -120,6 +121,7 @@ class ProjectDetail:
     employees: list[EmployeeBreakdown] = field(default_factory=list)
     top_issues: list[TopIssue] = field(default_factory=list)
     stages: list[dict] = field(default_factory=list)
+    mgmt_hours: float = 0.0
     issue_hours_by_key: list[tuple[str, float]] = field(default_factory=list)
 
 
@@ -213,7 +215,7 @@ class ProjectsService:
                     Employee.team,
                 )
                 .join(Employee, Worklog.employee_id == Employee.id)
-                .where(Worklog.issue_id.in_(all_issue_ids))
+                .where(Worklog.issue_id.in_(all_issue_ids), mgmt_hours.not_mgmt(db))
             )
             .all()
         )
@@ -234,6 +236,7 @@ class ProjectsService:
                     select(Worklog.issue_id)
                     .where(
                         Worklog.issue_id.in_(all_issue_ids),
+                        mgmt_hours.not_mgmt(db),
                         tm.membership_on_column_exists(
                             team_filter, Worklog.employee_id, Worklog.started_at
                         ),
@@ -378,12 +381,17 @@ class ProjectsService:
                     Worklog.started_at,
                     Employee.display_name,
                     Employee.team,
+                    mgmt_hours.is_mgmt(db).label("mgmt"),
                 )
                 .join(Employee, Worklog.employee_id == Employee.id)
                 .where(Worklog.issue_id.in_(subtree_ids))
             )
             .all()
         )
+        # Распределённые часы управления — не факт проекта: показываем отдельно.
+        mgmt_rows = [r for r in wl_rows if r.mgmt]
+        wl_rows = [r for r in wl_rows if not r.mgmt]
+        mgmt_total = sum(r.hours for r in mgmt_rows)
 
         research_ids=research(db)
         stages = []
@@ -410,8 +418,10 @@ class ProjectsService:
                 stamp = row.started_at
                 label = f"{stamp.year}-Q{(stamp.month - 1) // 3 + 1}"
                 quarters[label] = quarters.get(label, 0) + row.hours
+            mgmt = sum(r.hours for r in mgmt_rows if r.issue_id in trees[epic.id])
             stages.append(dict(key=epic.key, kind=kind, quarters=quarters,
-                               separate=round(separate,2), included=round(included,2)))
+                               separate=round(separate,2), included=round(included,2),
+                               mgmt=round(mgmt,2)))
         wl_rows=[r for r in wl_rows if research_ids.get(r.issue_id,True)]
 
         # Часы по сотрудникам.
@@ -558,6 +568,7 @@ class ProjectsService:
             top_issues=top_issues,
             issue_hours_by_key=issue_hours_by_key,
             stages=stages,
+            mgmt_hours=round(mgmt_total, 2),
         )
 
     # ------------------------------------------------------------------

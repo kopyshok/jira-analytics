@@ -26,6 +26,7 @@ from app.api.endpoints.issue_config import ARCHIVE_CATEGORY_CODES
 from app.services import subgroup_filter as sgf
 from app.services import team_membership as tm
 from app.services.categories import UNFILLED_WORKLOG_CODE, get_category_work_types
+from app.services import mgmt_hours
 from app.services.stage_rules import separate_research, worklog_category
 from app.schemas.dashboard import (
     DashboardProjectsResponse,
@@ -388,6 +389,8 @@ class AnalyticsService:
         direct = {i.id for i in issues if i.id in plan_by_issue and not is_initiative_type(i.issue_type)}
         child_to_parent = descendant_to_rfa
         all_wl_ids = (set(descendant_to_rfa) | direct) - separate_research(self.db)
+        # Распределённые часы управления лежат на самих эпиках: в факт проекта не идут.
+        not_mgmt = mgmt_hours.not_mgmt(self.db)
 
         # Условие «ворклог сделан членом команды» — для split team vs alien
         # (Task M11). Участие проверяется НА ДАТУ списания: часы, списанные
@@ -409,7 +412,7 @@ class AnalyticsService:
         # Last worklog per epic (для silence)
         last_wl_rows = (
             self.db.query(Worklog.issue_id, func.max(Worklog.started_at).label("last_wl"))
-            .filter(Worklog.issue_id.in_(all_wl_ids))
+            .filter(Worklog.issue_id.in_(all_wl_ids), not_mgmt)
             .group_by(Worklog.issue_id)
             .all()
         )
@@ -431,7 +434,7 @@ class AnalyticsService:
         fact_rows = (
             self.db.query(Worklog.issue_id, func.sum(Worklog.time_spent_seconds).label("secs"))
             .filter(
-                Worklog.issue_id.in_(all_wl_ids),
+                Worklog.issue_id.in_(all_wl_ids), not_mgmt,
                 Worklog.started_at <= period_end_dt,
             )
             .group_by(Worklog.issue_id)
@@ -460,7 +463,7 @@ class AnalyticsService:
             team_fact_rows = (
                 self.db.query(Worklog.issue_id, func.sum(Worklog.time_spent_seconds).label("secs"))
                 .filter(
-                    Worklog.issue_id.in_(all_wl_ids),
+                    Worklog.issue_id.in_(all_wl_ids), not_mgmt,
                     Worklog.started_at <= period_end_dt,
                     team_wl_clause,
                 )
@@ -495,7 +498,7 @@ class AnalyticsService:
 
         last7_rows = (
             self.db.query(Worklog.issue_id, func.sum(Worklog.time_spent_seconds).label("secs"))
-            .filter(Worklog.issue_id.in_(all_wl_ids), Worklog.started_at >= trend_cutoff_now)
+            .filter(Worklog.issue_id.in_(all_wl_ids), not_mgmt, Worklog.started_at >= trend_cutoff_now)
             .group_by(Worklog.issue_id)
             .all()
         )
@@ -504,7 +507,7 @@ class AnalyticsService:
         prev7_rows = (
             self.db.query(Worklog.issue_id, func.sum(Worklog.time_spent_seconds).label("secs"))
             .filter(
-                Worklog.issue_id.in_(all_wl_ids),
+                Worklog.issue_id.in_(all_wl_ids), not_mgmt,
                 Worklog.started_at >= trend_cutoff_prev,
                 Worklog.started_at < trend_cutoff_now,
             )
@@ -536,7 +539,7 @@ class AnalyticsService:
                 Worklog.employee_id,
                 func.sum(Worklog.time_spent_seconds).label("secs"),
             )
-            .filter(Worklog.issue_id.in_(all_wl_ids))
+            .filter(Worklog.issue_id.in_(all_wl_ids), not_mgmt)
             .group_by(Worklog.issue_id, Worklog.employee_id)
             .all()
         )
@@ -561,7 +564,7 @@ class AnalyticsService:
                     Worklog.employee_id,
                     func.sum(Worklog.time_spent_seconds).label("secs"),
                 )
-                .filter(Worklog.issue_id.in_(all_wl_ids), team_wl_clause)
+                .filter(Worklog.issue_id.in_(all_wl_ids), not_mgmt, team_wl_clause)
                 .group_by(Worklog.issue_id, Worklog.employee_id)
                 .all()
             )
@@ -602,7 +605,7 @@ class AnalyticsService:
 
         first_wl_rows = (
             self.db.query(Worklog.issue_id, func.min(Worklog.started_at).label("first_wl"))
-            .filter(Worklog.issue_id.in_(all_wl_ids))
+            .filter(Worklog.issue_id.in_(all_wl_ids), not_mgmt)
             .group_by(Worklog.issue_id)
             .all()
         )
@@ -644,7 +647,7 @@ class AnalyticsService:
         window_rows = (
             self.db.query(Worklog.issue_id, Worklog.started_at, Worklog.time_spent_seconds)
             .filter(
-                Worklog.issue_id.in_(all_wl_ids),
+                Worklog.issue_id.in_(all_wl_ids), not_mgmt,
                 Worklog.started_at >= window_start,
                 Worklog.started_at < period_end_dt,
             )

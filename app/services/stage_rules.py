@@ -9,6 +9,7 @@ from sqlalchemy.sql import ColumnElement
 from fastapi import HTTPException
 from app.models import Issue, ProjectStage
 from app.models.team import Team
+from app.services import mgmt_hours
 from app.services.plan_common import subtree_ids
 
 EPICS = ("Эпик","Epic")
@@ -166,9 +167,12 @@ def worklog_category(db: Session) -> ColumnElement[str | None]:
             project_ids.add(iid)
         else:
             project_ids.discard(iid)
-    if not project_ids:
+    whens = []
+    # Распределённые часы управления — своя категория, на каком бы эпике ни лежали.
+    if mgmt_hours.read_rule(db).enabled:
+        whens.append((mgmt_hours.is_mgmt(db), mgmt_hours.CATEGORY))
+    if project_ids:
+        whens.append(((Issue.category == "research_discovery") & Issue.id.in_(project_ids), BACKLOG_CATEGORY))
+    if not whens:
         return Issue.category.label("category")
-    return case(
-        ((Issue.category == "research_discovery") & Issue.id.in_(project_ids), BACKLOG_CATEGORY),
-        else_=Issue.category,
-    ).label("category")
+    return case(*whens, else_=Issue.category).label("category")

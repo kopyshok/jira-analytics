@@ -3,12 +3,12 @@
 import re
 import httpx
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -22,7 +22,7 @@ from app.services.plan_sources import PLAN_HOURS_SETTING_KEYS, field_layout, par
 from app.services.jira_migration.fields import FIELD_SETTING_RE
 from app.services.jira_migration.state import STATE_DONE, get_migration_state
 from app.services.token_renewal import expiry_known, load_state, renewal_status, state_key
-from app.services import sso
+from app.services import mgmt_hours, sso
 from app.core.auth_deps import get_login_method
 from app.core.ai_deps import require_ai_enabled
 from app.services.llm.base import ConfigurationError
@@ -516,3 +516,28 @@ def update_stage_rules(team: str, body: Rules, db: Session = Depends(get_db)):
     result=apply_rules(db,team,body)
     get_event_bus().publish_nowait({"type":"entity_changed","entities":["issues","backlog","projects","planning"]})
     return result
+
+
+class MgmtHoursRule(BaseModel):
+    """Правило «часы управления на эпиках»: оба условия действуют вместе."""
+
+    start: Optional[date] = None
+    phrase: str = Field("", max_length=200)
+
+
+@router.get("/mgmt-hours", response_model=MgmtHoursRule)
+def get_mgmt_hours_rule(db: Session = Depends(get_db)):
+    rule = mgmt_hours.read_rule(db)
+    return MgmtHoursRule(start=rule.start, phrase=rule.phrase)
+
+
+@router.put("/mgmt-hours", response_model=MgmtHoursRule)
+def save_mgmt_hours_rule(body: MgmtHoursRule, db: Session = Depends(get_db)):
+    """Сохранить правило. Оба поля пустые — правило выключено."""
+    saved = MgmtHoursRule(start=body.start, phrase=body.phrase.strip())
+    _set_setting(db, mgmt_hours.KEY_FROM, saved.start.isoformat() if saved.start else "")
+    _set_setting(db, mgmt_hours.KEY_PHRASE, saved.phrase)
+    db.commit()
+    # Факт проектов, отчёты и KPI считаются по правилу — обновляем экраны у всех.
+    get_event_bus().publish_nowait({"type": "entity_changed", "entities": ["issues", "planning"]})
+    return saved

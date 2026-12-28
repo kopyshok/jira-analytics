@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app.models.work_desk import WorkDesk
 from app.services.project_stages import EPICS, team_priorities
+from app.services import mgmt_hours
 from app.services.stage_rules import project_only
 from app.services.plan_common import (
     DISPLAY_ROLES as _DISPLAY_ROLES,
@@ -92,6 +93,7 @@ def _worklog_fact_map(
                 Worklog.employee_id.in_(emp_ids),
                 Worklog.issue_id.in_(part),
                 Worklog.started_at <= end_dt,
+                mgmt_hours.not_mgmt(db),
             )
             .group_by(Worklog.employee_id, Worklog.issue_id)
             .all()
@@ -297,6 +299,7 @@ def _worklog_span_map(
             Worklog.issue_id.in_(issue_ids),
             Worklog.started_at >= start_dt,
             Worklog.started_at <= end_dt,
+            mgmt_hours.not_mgmt(db),
         )
         .group_by(Worklog.employee_id, Worklog.issue_id)
         .all()

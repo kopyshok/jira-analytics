@@ -113,6 +113,8 @@ class ProjectDetailSchema(BaseModel):
     employees: List[EmployeeBreakdownSchema]
     top_issues: List[TopIssueSchema]
     stages: List[dict] = []
+    # Часы управления, распределённые на эпики проекта: в total_hours не входят.
+    mgmt_hours: float = 0.0
     issue_hours_by_key: List[IssueHoursSchema] = []
     rating_quality: Optional[int] = None
     rating_speed: Optional[int] = None
@@ -156,6 +158,7 @@ class PlanChildSchema(BaseModel):
     status_category: Optional[str] = None
     jira_url: Optional[str] = None
     hours: float
+    mgmt_hours: float = 0.0
 
 
 class TeamHoursSchema(BaseModel):
@@ -170,6 +173,7 @@ class ProjectPlanSchema(BaseModel):
     key: str
     work_types: List[WorkTypeSchema]
     external_hours: float
+    mgmt_hours: float = 0.0
     total_plan: Optional[float] = None
     total_fact: float
     total_pct: Optional[int] = None
@@ -442,6 +446,7 @@ def get_project(key: str, db: Session = Depends(get_db)):
         top_issues=top_issues,
         issue_hours_by_key=issue_hours_by_key,
         stages=detail.stages,
+        mgmt_hours=detail.mgmt_hours,
         rating_quality=detail.rating_quality,
         rating_speed=detail.rating_speed,
         rating_result=detail.rating_result,

@@ -27,7 +27,7 @@ from app.models.employee import Employee
 from app.models.issue import Issue
 from app.models.scenario_allocation import ScenarioAllocation
 from app.models.worklog import Worklog
-from app.services import opo_policy, team_membership as tm
+from app.services import mgmt_hours, opo_policy, team_membership as tm
 from app.services.allocation_estimates import effective_estimate_hours
 from app.services.plan_common import approved_period
 from app.services.project_quarters import plan_view
@@ -395,6 +395,7 @@ class ExecutiveDashboardService:
                     Worklog.started_at >= sdt,
                     Worklog.started_at <= edt,
                     Worklog.issue_id.in_(scenario_issue_ids),
+                    mgmt_hours.not_mgmt(self.db),
                 )
                 .group_by(Employee.role)
             )

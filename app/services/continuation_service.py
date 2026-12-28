@@ -14,6 +14,7 @@ from datetime import date, datetime
 from typing import Dict, Optional
 
 from sqlalchemy.orm import Session, joinedload
+from app.services import mgmt_hours
 from app.services.backlog_service import is_initiative_type
 from app.services.project_stages import EPICS
 
@@ -135,6 +136,7 @@ class ContinuationService:
                     .filter(
                         Worklog.issue_id.in_(chunk),
                         Worklog.started_at < q_start_dt,
+                        mgmt_hours.not_mgmt(self.db),
                     )
                     .all()
                 )

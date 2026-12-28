@@ -18,6 +18,7 @@ from app.services.backlog_service import (
 )
 from app.services.category_resolver import CategoryResolver, reset_parent_context
 from app.services.plan_common import chunked, subtree_ids
+from app.services import mgmt_hours
 from app.services.stage_rules import resolved, project_only, project_epics
 
 EPICS = ("Эпик", "Epic")
@@ -188,10 +189,12 @@ def stage_index(db: Session, team: str, period: tuple[int, int] | None = None,
             links[b].add(epics[a].key)
     plans = _plans(db, list(epics), team)
     trees = project_only(db, subtree_ids(db, list(epics)))
-    hours = {}
+    hours, mgmt = {}, {}
+    mgmt_col = mgmt_hours.is_mgmt(db).label("mgmt")
     for batch in chunked([iid for ids in trees.values() for iid in ids]):
-        hours.update(db.query(Worklog.issue_id, func.sum(Worklog.hours))
-                     .filter(Worklog.issue_id.in_(batch)).group_by(Worklog.issue_id).all())
+        for child, flag, total in (db.query(Worklog.issue_id, mgmt_col, func.sum(Worklog.hours))
+                                   .filter(Worklog.issue_id.in_(batch)).group_by(Worklog.issue_id, mgmt_col)):
+            (mgmt if flag else hours)[child] = total
     items = []
     for iid, e in epics.items():
         parent = parents[e.parent_id]
@@ -201,6 +204,7 @@ def stage_index(db: Session, team: str, period: tuple[int, int] | None = None,
             key=e.key, title=e.summary, parent=parent.key, parent_title=parent.summary,
             subgroup_id=e.effective_subgroup_id,
             hours=round(sum(hours.get(child, 0) for child in trees[iid]), 2),
+            mgmt_hours=round(sum(mgmt.get(child, 0) for child in trees[iid]), 2),
             done=e.status_category == "done", category=e.category, plans=plans[iid],
             jira_links=sorted(links[iid]), kind=resolved(e,stage),
             peer=peer.key if peer else None, expected=stage.expected if stage else None,

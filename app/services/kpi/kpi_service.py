@@ -24,6 +24,7 @@ from app.services.kpi.conditions import (
 )
 from app.services.kpi.settings import KpiSettings, read_kpi_settings
 from app.services.kpi.timeliness import is_worklog_late, load_calendar
+from app.services import mgmt_hours
 from app.services import subgroup_filter as sgf
 from app.services.team_membership import (
     active_on_clause,
@@ -281,6 +282,9 @@ def worklog_rows(
         .join(Issue, Issue.id == Worklog.issue_id)
         .filter(Worklog.employee_id == emp.id)
         .filter(or_(*period_clauses))
+        # Распределение часов управления вносят одним днём в конце месяца на
+        # даты с его начала: это не опоздание сотрудника, в метрику не идёт.
+        .filter(mgmt_hours.not_mgmt(db))
     )
     attr_clauses = issue_attribute_clauses(cs, st.excluded_statuses, teams)
     if attr_clauses:

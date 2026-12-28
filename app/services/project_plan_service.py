@@ -13,6 +13,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.services.project_stages import linked_peers, project_roots, project_priorities, EPICS
+from app.services import mgmt_hours
 from app.services.stage_rules import project_only
 from app.services.plan_common import (
     DISPLAY_ROLES,
@@ -40,6 +41,7 @@ def _combine_stages(per_stage: dict, peers: dict[str, str]) -> None:
             for role, hours in other[field].items():
                 target[field][role] += hours
         target["info"] += other["info"]
+        target["mgmt"] += other["mgmt"]
 
 
 class ProjectPlanService:
@@ -81,6 +83,8 @@ class ProjectPlanService:
             "key": root.key,
             "work_types": work_types,
             "external_hours": round(bd["info"], 1),
+            # Распределённые часы управления: ни в факт, ни в «прочее» не входят.
+            "mgmt_hours": round(bd["mgmt"], 1),
             "total_plan": total_plan,
             "total_fact": total_fact,
             "total_pct": _pct(total_fact, total_plan),
@@ -284,7 +288,8 @@ class ProjectPlanService:
         all_ids = {i for ids in subtree.values() for i in ids}
         last_rows = (
             self._db.query(Worklog.issue_id, func.max(Worklog.started_at).label("last"))
-            .filter(Worklog.issue_id.in_(all_ids))
+            # Распределение часов управления — не работа по проекту: молчание не прерывает.
+            .filter(Worklog.issue_id.in_(all_ids), mgmt_hours.not_mgmt(self._db))
             .group_by(Worklog.issue_id)
             .all()
         )
@@ -505,16 +510,19 @@ class ProjectPlanService:
         sub = project_only(self._db, subtree_ids(self._db, child_ids))
         all_ids = {i for ids in sub.values() for i in ids}
         end_dt = datetime.combine(fact_until, time.max)
+        mgmt_col = mgmt_hours.is_mgmt(self._db).label("mgmt")
         hours_rows = (
             self._db.query(
                 Worklog.issue_id,
+                mgmt_col,
                 func.coalesce(func.sum(Worklog.hours), 0.0).label("hours"),
             )
             .filter(Worklog.issue_id.in_(all_ids), Worklog.started_at <= end_dt)
-            .group_by(Worklog.issue_id)
+            .group_by(Worklog.issue_id, mgmt_col)
             .all()
         )
-        by_issue = {r.issue_id: float(r.hours or 0.0) for r in hours_rows}
+        by_issue = {r.issue_id: float(r.hours or 0.0) for r in hours_rows if not r.mgmt}
+        mgmt_by_issue = {r.issue_id: float(r.hours or 0.0) for r in hours_rows if r.mgmt}
         out: Dict[str, List[dict]] = {}
         for r in rows:
             out.setdefault(r.parent_id, []).append(
@@ -525,6 +533,7 @@ class ProjectPlanService:
                     "status_category": r.status_category,
                     "jira_url": jira_url(r.key, base),
                     "hours": round(sum(by_issue.get(i, 0.0) for i in sub.get(r.id, ())), 1),
+                    "mgmt_hours": round(sum(mgmt_by_issue.get(i, 0.0) for i in sub.get(r.id, ())), 1),
                 }
             )
         for items in out.values():

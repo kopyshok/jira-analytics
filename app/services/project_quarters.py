@@ -12,6 +12,7 @@ from app.services.allocation_estimates import effective_estimate_hours, has_over
 from app.services.backlog_service import is_cancel_like
 from app.services.plan_common import ROLES, subtree_ids
 from app.services.project_stages import EPICS, _initiative
+from app.services import mgmt_hours
 from app.services.stage_rules import project_only
 
 
@@ -181,7 +182,8 @@ def _plans(db: Session, project: Issue, team: str | None):
 def _facts(db: Session, project: Issue, team: str | None):
     ids = project_only(db, subtree_ids(db, [project.id]))[project.id]
     logs = (db.query(Worklog.employee_id, Worklog.started_at, Worklog.hours, Employee.team)
-            .join(Employee, Employee.id == Worklog.employee_id).filter(Worklog.issue_id.in_(ids)).all())
+            .join(Employee, Employee.id == Worklog.employee_id)
+            .filter(Worklog.issue_id.in_(ids), mgmt_hours.not_mgmt(db)).all())
     membership = tm.membership_rows(db, list({entry.employee_id for entry in logs}))
     totals = defaultdict(float)
     for eid, stamp, hours, current in logs:
@@ -261,7 +263,8 @@ def epic_estimates(db: Session, team: str, year: int, quarter: int,
                        or_(PlanningScenario.year != year, PlanningScenario.quarter != f"Q{quarter}")))}
     trees = subtree_ids(db, epic_ids)
     logged = {iid for iid, in db.query(Worklog.issue_id).filter(
-        Worklog.issue_id.in_(set().union(*trees.values())), Worklog.hours > 0).distinct()}
+        Worklog.issue_id.in_(set().union(*trees.values())), Worklog.hours > 0,
+        mgmt_hours.not_mgmt(db)).distinct()}
     return {pid: dict(hours, epic=epic.key) for pid, (epic, hours) in options.items()
             if pid not in planned and epic.id not in planned and not trees[epic.id].intersection(logged)}
 
