@@ -18,7 +18,8 @@ import {
 } from '../api/backlog';
 import { getProjects } from '../api/projects';
 import { choosePlanSource, type PlanChoiceBody } from '../api/issues';
-import type { BacklogView } from '../types/api';
+import type { BacklogItemResponse, BacklogView } from '../types/api';
+import { invalidateForEntities } from './useEventStream';
 
 /** Сводка минорных изменений по командам шапки. */
 export const useMinorChangesSummary = (teams?: string) =>
@@ -159,16 +160,38 @@ export const useSetProjectPriority = (onError: (e: Error) => void) => {
   });
 };
 
+/** Переключатель «В план» срабатывает сразу: значение пишем в уже загруженные
+ *  списки «Бэклога», а экран перечитывается в фоне — раньше переключатель ждал
+ *  конца всех загрузок (секунды). Отказ сервера возвращает только эту строку. */
+async function setActiveRow(
+  qc: ReturnType<typeof useQueryClient>,
+  queryKey: unknown[],
+  match: (row: BacklogItemResponse) => boolean,
+  values: Partial<BacklogItemResponse>,
+) {
+  // Загрузка, начатая до клика (после предыдущего переключения), несёт старое
+  // значение и вернула бы переключатель назад: её ответ отбрасываем.
+  await qc.cancelQueries({ queryKey });
+  qc.setQueriesData<BacklogItemResponse[]>({ queryKey }, (rows) =>
+    rows?.map((row) => (match(row) ? { ...row, ...values } : row)));
+}
+
 export const useSetProjectIncluded = (onError?: (e: Error) => void) => {
   const qc = useQueryClient();
+  // Участие проекта своё у каждой команды: правим только её списки.
+  const show = ({ key, team }: { key: string; team: string }, included: boolean) =>
+    setActiveRow(qc, ['backlog', 'active', team], (row) => row.jira_key === key,
+      { project_included: included, included_in_planning: included });
   return useMutation({
     mutationFn: setProjectIncluded,
-    onError,
-    onSettled: () => Promise.all([
-      qc.invalidateQueries({ queryKey: ['backlog'] }),
-      qc.invalidateQueries({ queryKey: ['planning'] }),
-      qc.invalidateQueries({ queryKey: ['resource-plans'] }),
-    ]),
+    onMutate: (change) => show(change, change.included),
+    onError: async (e, change) => {
+      await show(change, !change.included);
+      onError?.(e);
+    },
+    // Те же области, что в событии сервера: своё событие вкладка пропускает.
+    // После отказа тоже: сервер мог изменить участие, пока список был открыт.
+    onSettled: () => invalidateForEntities(['backlog', 'planning', 'resource_planning'], qc),
   });
 };
 
@@ -177,17 +200,19 @@ export const useSetProjectIncluded = (onError?: (e: Error) => void) => {
  *  в полёте срабатывает только у последней. */
 export const useSetBacklogIncluded = (onError?: (e: Error) => void) => {
   const qc = useQueryClient();
+  const show = (id: string, included: boolean) =>
+    setActiveRow(qc, ['backlog', 'active'], (row) => row.id === id, { included_in_planning: included });
   return useMutation({
     mutationKey: SET_INCLUDED_KEY,
-    onError,
     mutationFn: ({ id, included }: { id: string; included: boolean }) =>
       setBacklogIncluded(id, included),
-    // Ждём свежий список: иначе переключатель на миг отскакивает к старому значению.
+    onMutate: ({ id, included }) => show(id, included),
+    onError: async (e, { id, included }) => {
+      await show(id, !included);
+      onError?.(e);
+    },
     // После отказа тоже: сервер мог заблокировать включение, пока список был открыт.
-    onSettled: () => Promise.all([
-      qc.invalidateQueries({ queryKey: ['backlog'] }),
-      qc.invalidateQueries({ queryKey: ['planning'] }),
-    ]),
+    onSettled: () => invalidateForEntities(['backlog', 'planning'], qc),
   });
 };
 

@@ -117,7 +117,8 @@ it('сохраняет порядок выдачи, исключает прое�
   fireEvent.click(toggle);
   expect(api.patch).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByText('Исключить'));
-  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/included', { team: 'А', included: false }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-2/included',
+    { team: 'А', included: false, tab_id: expect.stringMatching(/^[a-f0-9]{32}$/) }));
   const inPlan = screen.getByRole('checkbox', { name: 'В плане · 1' });
   fireEvent.click(inPlan);
   expect(screen.getByText('P-2')).toBeTruthy();
@@ -128,7 +129,8 @@ it('сохраняет порядок выдачи, исключает прое�
   expect(restore.getAttribute('aria-checked')).toBe('false');
   await waitFor(() => expect(restore.hasAttribute('disabled')).toBe(false));
   fireEvent.click(restore);
-  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-1/included', { team: 'А', included: true }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/backlog/projects/P-1/included',
+    { team: 'А', included: true, tab_id: expect.stringMatching(/^[a-f0-9]{32}$/) }));
 });
 
 it('показывает выбранные отборы и не возвращает исключённые проекты по отбору без этапов', async () => {

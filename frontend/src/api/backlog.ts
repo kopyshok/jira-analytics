@@ -1,5 +1,6 @@
 import type { PersonField } from './planning';
 import { api, BASE_URL } from './client';
+import { tabId } from './events';
 import { pushError } from '../utils/errorStore';
 import type {
   BacklogItemResponse,
@@ -165,7 +166,7 @@ export const restoreBacklogItem = (id: string) =>
   api.post<BacklogItemResponse>(`/backlog/${id}/restore`);
 
 export const setBacklogIncluded = (id: string, included: boolean) =>
-  api.patch<{ id: string; included_in_planning: boolean }>(`/backlog/${id}/included`, { included });
+  api.patch<{ id: string; included_in_planning: boolean }>(`/backlog/${id}/included`, { included, tab_id: tabId });
 
 export const setProjectPerson = ({ key, ...data }: {
   key: string; team: string; year: number; quarter: number; field: PersonField; value: string | null; previous: string | null;
@@ -176,7 +177,7 @@ export const setProjectPriority = ({ key, ...data }: {
 }) => api.patch<{ priority: number | null }>(`/backlog/projects/${encodeURIComponent(key)}/priority`, data);
 
 export const setProjectIncluded = ({ key, team, included }: { key: string; team: string; included: boolean }) =>
-  api.patch<{ included: boolean }>(`/backlog/projects/${encodeURIComponent(key)}/included`, { team, included });
+  api.patch<{ included: boolean }>(`/backlog/projects/${encodeURIComponent(key)}/included`, { team, included, tab_id: tabId });
 
 export type MinorRoleHours = Record<'analyst' | 'dev' | 'qa' | 'opo', number | null>;
 

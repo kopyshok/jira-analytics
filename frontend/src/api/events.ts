@@ -7,6 +7,8 @@ export type GlobalEvent =
   | { type: 'stage_failed'; stage: string; run_id: string; error: string }
   | { type: 'pipeline_done'; run_id: string; status: string }
   | { type: 'entity_changed'; entity?: string; entities?: string[];
+      // Вкладка автора: она обновляет экран сама и своё событие пропускает.
+      tab_id?: string;
       allocation_change?: { scenario_id: string; tab_id: string } };
 
 // У двух вкладок одного пользователя разные подписки и независимые списки.

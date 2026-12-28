@@ -74,8 +74,9 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
         if (event.entities?.includes('resource_planning')) invalidateForEntity('resource_planning', qc);
         break;
       }
-      const entities = event.entities ?? (event.entity ? [event.entity] : []);
-      entities.forEach((e) => invalidateForEntity(e, qc));
+      // Автор уже обновил свой экран тем же набором (см. useSetBacklogIncluded).
+      if (event.tab_id === tabId) break;
+      invalidateForEntities(event.entities ?? (event.entity ? [event.entity] : []), qc);
       break;
     }
     case 'pipeline_done':
@@ -92,7 +93,25 @@ function handleEvent(event: GlobalEvent, qc: ReturnType<typeof useQueryClient>) 
   }
 }
 
-export function invalidateForEntity(entity: string, qc: ReturnType<typeof useQueryClient>) {
+type Invalidator = Pick<ReturnType<typeof useQueryClient>, 'invalidateQueries'>;
+
+/** Обновить всё, что зависит от изменённых областей, — каждый список один раз.
+ *  У областей общие списки, а повторная отметка обрывает начатую загрузку
+ *  и запускает её заново: после одного изменения экран читался дважды. */
+export function invalidateForEntities(entities: string[], qc: Invalidator) {
+  const done = new Set<string>();
+  const once: Invalidator = {
+    invalidateQueries: (filters, options) => {
+      const id = JSON.stringify(filters);
+      if (done.has(id)) return Promise.resolve();
+      done.add(id);
+      return qc.invalidateQueries(filters, options);
+    },
+  };
+  entities.forEach((e) => invalidateForEntity(e, once));
+}
+
+export function invalidateForEntity(entity: string, qc: Invalidator) {
   switch (entity) {
     case 'issues':
       qc.invalidateQueries({ queryKey: ['planning', 'results'] });

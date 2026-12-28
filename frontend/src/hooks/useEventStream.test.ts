@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { invalidateForEntity } from './useEventStream';
+import { invalidateForEntities, invalidateForEntity } from './useEventStream';
 
 function invalidatedKeys(entity: string) {
   const qc = new QueryClient();
@@ -23,6 +23,19 @@ describe('invalidateForEntity', () => {
       ['plan-quality'],
       ['plan-diff'],
     ]);
+  });
+});
+
+describe('invalidateForEntities', () => {
+  it('у областей общие списки: каждый обновляется один раз, ни один не теряется', () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue(undefined);
+    invalidateForEntities(['backlog', 'planning'], qc);
+    const keys = spy.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(new Set(keys)).toEqual(new Set(
+      [...invalidatedKeys('backlog'), ...invalidatedKeys('planning')].map(key => JSON.stringify(key)),
+    ));
   });
 });
 
