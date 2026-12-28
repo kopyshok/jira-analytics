@@ -17,6 +17,7 @@ from app.models.absence import Absence
 from app.models.absence_reason import AbsenceReason
 from app.models.employee import Employee
 from app.models.employee_team import EmployeeTeam
+from app.models.hours_balance_adjustment import HoursBalancePaidDay, HoursBalanceReset
 from app.models.issue import Issue
 from app.models.worklog import Worklog
 from app.services import team_membership as tm
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 DAY_OFF_CODE = "day_off"
 CLASS_THRESHOLD_PCT = 0.10  # ±10% от нормы — считается «норма»
+# Баланс не обнуляется в новый год: копится с этой даты, пока сотруднику не
+# поставят сброс (HoursBalanceReset). До отмены новогоднего обнуления счёт шёл
+# с 1 января 2026 — с него и продолжается.
+# ponytail: одна дата на сервис; своя дата у сотрудника или команды — сбросом.
+DEFAULT_BALANCE_START = date(2026, 1, 1)
 
 MONTH_LABELS_RU = [
     "Янв", "Фев", "Мар", "Апр", "Май", "Июн",
@@ -39,8 +45,11 @@ class DayCalc:
     norm: float
     fact: float
     delta: float
-    kind: str  # norm | overtime | skip | absence | holiday
+    kind: str  # norm | overtime | paid | skip | absence | holiday
     absence_label: Optional[str] = None
+    paid_hours: float = 0.0  # оплаченная переработка дня: в delta и баланс не входит
+    paid_by: Optional[str] = None
+    paid_at: Optional[datetime] = None
 
 
 @dataclass
@@ -57,6 +66,9 @@ class EmployeeBalanceResult:
     skip_hours: float
     sparkline: list
     left_at: Optional[date] = None
+    paid_days: int = 0
+    paid_hours: float = 0.0
+    reset_date: Optional[date] = None
 
 
 @dataclass
@@ -69,6 +81,7 @@ class TeamBalanceResult:
     team_summary_skip_hours: float
     team_summary_net_balance: float
     employees: list
+    team_summary_paid_hours: float = 0.0
 
 
 @dataclass
@@ -98,6 +111,11 @@ class EmployeeDetailResult:
     skip_hours: float
     monthly: list
     days: list
+    paid_days: int = 0
+    paid_hours: float = 0.0
+    reset_date: Optional[date] = None
+    reset_by: Optional[str] = None
+    reset_at: Optional[datetime] = None
 
 
 class HoursBalanceService:
@@ -204,6 +222,85 @@ class HoursBalanceService:
                 day_val = date.fromisoformat(day_val)
             result[(emp_id, day_val)] = float(hours or 0)
         return result
+
+    def _resets(self, employee_ids: list[str]) -> dict[str, HoursBalanceReset]:
+        """Сбросы отклонений: employee_id -> запись с датой начала счёта."""
+        if not employee_ids:
+            return {}
+        rows = (
+            self.db.query(HoursBalanceReset)
+            .filter(HoursBalanceReset.employee_id.in_(employee_ids))
+            .all()
+        )
+        return {r.employee_id: r for r in rows}
+
+    def _paid(
+        self, employee_ids: list[str], from_: date, to_: date
+    ) -> dict[tuple[str, date], HoursBalancePaidDay]:
+        """Оплаченные дни: (employee_id, day) -> отметка."""
+        if not employee_ids:
+            return {}
+        rows = (
+            self.db.query(HoursBalancePaidDay)
+            .filter(
+                HoursBalancePaidDay.employee_id.in_(employee_ids),
+                HoursBalancePaidDay.day >= from_,
+                HoursBalancePaidDay.day <= to_,
+            )
+            .all()
+        )
+        return {(r.employee_id, r.day): r for r in rows}
+
+    def own_starts(self, employee_ids: list[str], from_: date) -> dict[str, date]:
+        """С какой даты у каждого идёт счёт: начало окна или дата его сброса."""
+        resets = self._resets(employee_ids)
+        return {
+            e: max(from_, resets[e].reset_date) if e in resets else from_
+            for e in employee_ids
+        }
+
+    def set_reset(
+        self, employee_ids: list[str], reset_date: Optional[date], by: Optional[str]
+    ) -> int:
+        """Поставить сотрудникам сброс отклонений до даты; без даты — убрать.
+
+        Незнакомые id пропускаются. Возвращает число затронутых сотрудников.
+        """
+        known = [
+            row[0]
+            for row in self.db.query(Employee.id).filter(Employee.id.in_(set(employee_ids)))
+        ] if employee_ids else []
+        existing = self._resets(known)
+        for emp_id in known:
+            row = existing.get(emp_id)
+            if reset_date is None:
+                if row is not None:
+                    self.db.delete(row)
+            elif row is None:
+                self.db.add(HoursBalanceReset(
+                    employee_id=emp_id, reset_date=reset_date, set_by_name=by,
+                ))
+            else:
+                row.reset_date = reset_date
+                row.set_by_name = by
+        self.db.commit()
+        return len(known)
+
+    def set_paid(self, employee_id: str, day: date, paid: bool, by: Optional[str]) -> None:
+        """Отметить переработку дня оплаченной или снять отметку."""
+        row = (
+            self.db.query(HoursBalancePaidDay)
+            .filter(
+                HoursBalancePaidDay.employee_id == employee_id,
+                HoursBalancePaidDay.day == day,
+            )
+            .first()
+        )
+        if paid and row is None:
+            self.db.add(HoursBalancePaidDay(employee_id=employee_id, day=day, set_by_name=by))
+        elif not paid and row is not None:
+            self.db.delete(row)
+        self.db.commit()
 
     def membership_windows(
         self,
@@ -315,6 +412,16 @@ class HoursBalanceService:
                 employees=[],
             )
 
+        # Окно начинается с самой ранней даты, с которой хоть у кого-то идёт
+        # счёт: сброшены все показанные — дни до сброса не листаем вовсе.
+        resets = self._resets([e.id for e in employees])
+        own_from = {
+            e.id: max(from_, resets[e.id].reset_date) if e.id in resets else from_
+            for e in employees
+        }
+        from_ = min(own_from.values())
+        paid = self._paid(employee_ids, from_, to_)
+
         cal_hours = self.production_calendar.hours_in_range_map(from_, to_)
         absences = self._absence_map(employee_ids, from_, to_)
         worklogs = self._worklog_map(employee_ids, from_, to_)
@@ -341,11 +448,18 @@ class HoursBalanceService:
         days_iter = sorted(set(days_iter))
 
         windows = self.membership_windows(teams_filter, from_, to_)
-        starts = self.team_starts([e.id for e in employees], teams_filter, from_)
+        # Старт в командах ищем от собственного начала счёта сотрудника — так же,
+        # как календарь сотрудника: иначе карточка и календарь расходятся, когда
+        # сброс попал в перерыв между периодами участия.
+        starts: dict[str, date] = {}
+        for start in set(own_from.values()):
+            ids = [emp_id for emp_id, s in own_from.items() if s == start]
+            starts.update(self.team_starts(ids, teams_filter, start))
 
         emp_results: list[EmployeeBalanceResult] = []
         team_overtime = 0.0
         team_skip = 0.0
+        team_paid = 0.0
         for e in employees:
             emp_id = e.id  # атрибут ORM дорог в цикле по дням × сотрудникам
             intervals = None if windows is None else windows.get(emp_id, [])
@@ -355,7 +469,10 @@ class HoursBalanceService:
             skip_days = 0
             skip_hours = 0.0
             sparkline: list[float] = []
-            eff_from = starts[emp_id]
+            paid_days = 0
+            paid_hours = 0.0
+            eff_from = starts[emp_id]  # уже не раньше даты сброса
+            reset = resets.get(emp_id)
             for d in days_iter:
                 # Дни вне участия в выбранных командах — не наши: до вступления,
                 # после выбытия/перевода. Нулевая точка в спарклайне.
@@ -379,6 +496,11 @@ class HoursBalanceService:
                     sparkline.append(balance)
                     continue
                 delta = fact - norm_eff
+                if delta > 0 and (emp_id, d) in paid:
+                    # Оплаченная переработка: в баланс и счётчики не идёт.
+                    paid_days += 1
+                    paid_hours += delta
+                    delta = 0.0
                 balance += delta
                 if delta > 0 and (norm_eff == 0 or delta > norm_eff * CLASS_THRESHOLD_PCT):
                     overtime_days += 1
@@ -408,9 +530,13 @@ class HoursBalanceService:
                 skip_hours=round(skip_hours, 1),
                 sparkline=[round(v, 1) for v in sparkline],
                 left_at=left_at,
+                paid_days=paid_days,
+                paid_hours=round(paid_hours, 1),
+                reset_date=reset.reset_date if reset is not None else None,
             ))
             team_overtime += overtime_hours
             team_skip += skip_hours
+            team_paid += paid_hours
 
         # Нетто-баланс команды = сумма индивидуальных балансов сотрудников.
         # team_overtime / team_skip считают только дни с переработкой/отгулом
@@ -426,6 +552,7 @@ class HoursBalanceService:
             team_summary_skip_hours=round(team_skip, 1),
             team_summary_net_balance=round(team_balance, 1),
             employees=emp_results,
+            team_summary_paid_hours=round(team_paid, 1),
         )
 
     def compute_employee(
@@ -439,6 +566,14 @@ class HoursBalanceService:
         e = self.db.get(Employee, employee_id)
         if e is None:
             raise ValueError(f"Employee {employee_id} not found")
+
+        # Сброс отклонений: счёт и календарь начинаются с его даты.
+        reset = self._resets([employee_id]).get(employee_id)
+        if reset is not None:
+            from_ = max(from_, reset.reset_date)
+        paid = self._paid([employee_id], from_, to_)
+        paid_days = 0
+        paid_hours = 0.0
 
         cal_hours = self.production_calendar.hours_in_range_map(from_, to_)
         absences = self._absence_map([employee_id], from_, to_)
@@ -474,6 +609,22 @@ class HoursBalanceService:
             absence_label = absences.get((employee_id, cur))
             fact = worklogs.get((employee_id, cur), 0.0)
 
+            paid_row = paid.get((employee_id, cur))
+            norm_eff = 0.0 if absence_label else max(0.0, base_norm)
+            if paid_row is not None and fact > norm_eff:
+                # Оплаченная переработка: день виден, в баланс и счётчики не идёт.
+                paid_days += 1
+                paid_hours += fact - norm_eff
+                monthly_acc[(cur.year, cur.month)]  # месяц нужен календарю и без баланса
+                days.append(DayCalc(
+                    cur, norm_eff, fact, 0.0, "paid", absence_label,
+                    paid_hours=fact - norm_eff,
+                    paid_by=paid_row.set_by_name,
+                    paid_at=paid_row.created_at,
+                ))
+                cur += timedelta(days=1)
+                continue
+
             if absence_label:
                 if fact > 0:
                     # Сотрудник работал в отпуск/больничный → переработка +fact.
@@ -498,9 +649,10 @@ class HoursBalanceService:
                     monthly_acc[(cur.year, cur.month)]["balance"] += delta
                     monthly_acc[(cur.year, cur.month)]["overtime_days"] += 1
                     days.append(DayCalc(cur, 0.0, fact, delta, "overtime"))
-                else:
-                    # Weekend / holiday with no work — skip (don't include in days list)
-                    pass
+                elif paid_row is not None:
+                    # Выходной без списаний в календарь не идёт — но с отметкой
+                    # «оплачено» идёт, иначе её не снять.
+                    days.append(DayCalc(cur, 0.0, 0.0, 0.0, "holiday"))
                 cur += timedelta(days=1)
                 continue
 
@@ -523,6 +675,13 @@ class HoursBalanceService:
                 kind = "norm"
             days.append(DayCalc(cur, base_norm, fact, delta, kind))
             cur += timedelta(days=1)
+
+        # Отметка «оплачено» на дне без переработки (часы потом поправили):
+        # день несёт отметку, чтобы её было видно и можно было снять.
+        for dc in days:
+            row = paid.get((employee_id, dc.day))
+            if row is not None and dc.kind != "paid":
+                dc.paid_by, dc.paid_at = row.set_by_name, row.created_at
 
         monthly = []
         for (y, m), acc in sorted(monthly_acc.items()):
@@ -552,4 +711,9 @@ class HoursBalanceService:
             skip_hours=round(skip_hours, 1),
             monthly=monthly,
             days=days,
+            paid_days=paid_days,
+            paid_hours=round(paid_hours, 1),
+            reset_date=reset.reset_date if reset is not None else None,
+            reset_by=reset.set_by_name if reset is not None else None,
+            reset_at=reset.updated_at if reset is not None else None,
         )

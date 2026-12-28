@@ -177,6 +177,7 @@ def anonymize(db: sqlite3.Connection, demo_password: str) -> None:
         ("scenario_allocation_snapshots", ("quarter_result", "project_people")),
         ("team_project_people", ("assignee_name", "customer")),
         ("team_project_quarters", ("assignee_name", "customer")),
+        ("issues", ("customer_display_name",)),
         ("teams", ("stage_rules",)),
     ):
         existing = {c[1] for c in cur.execute(f"PRAGMA table_info({table})")}

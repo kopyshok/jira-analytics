@@ -1,7 +1,7 @@
 import { Area, AreaChart, ResponsiveContainer, Tooltip } from 'recharts';
 import WidgetShell from './WidgetShell';
 import { useDeskWidget } from './useDeskWidget';
-import { fmtDayWithWeekday, fmtShortDate, fmtSignedHours } from './format';
+import { fmtDate, fmtDayWithWeekday, fmtShortDate, fmtSignedHours } from './format';
 import type { HoursBalanceData } from '../../types/desk';
 
 export default function HoursBalanceWidget({ token, title }: { token: string; title: string }) {
@@ -41,7 +41,8 @@ export default function HoursBalanceWidget({ token, title }: { token: string; ti
         {fmtSignedHours(balance)}
       </div>
       <div className="desk-overwork-desc">
-        {positive ? 'наработано сверх нормы с 1 января' : 'недоработка с 1 января'}
+        {positive ? 'наработано сверх нормы' : 'недоработка'}
+        {data?.since ? ` с ${fmtDate(data.since)}` : ''}
       </div>
 
       {series.length > 0 && (

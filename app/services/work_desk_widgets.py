@@ -514,28 +514,30 @@ def _adapter_my_timeline(db: Session, desk: WorkDesk, year: int, quarter: int) -
 
 
 def _employee_balance(db: Session, desk: WorkDesk):
-    """EmployeeDetailResult с 1 января по сегодня для сотрудника стола.
+    """EmployeeDetailResult с начала учёта баланса по сегодня для сотрудника стола.
+
+    Те же правила, что у дашборда: без новогоднего обнуления, со сбросом
+    отклонений и оплаченными днями (их применяет сам сервис).
 
     None, если сотрудника нет (инвариант FK не должен это допускать, но
     адаптеры баланса возвращают пустой результат вместо 500).
     """
-    from app.services.hours_balance_service import HoursBalanceService
+    from app.services.hours_balance_service import DEFAULT_BALANCE_START, HoursBalanceService
 
-    today = date.today()
-    from_ = date(today.year, 1, 1)
     try:
         return HoursBalanceService(db).compute_employee(
-            desk.employee_id, from_, today, teams_filter=_desk_teams(desk) or None
+            desk.employee_id, DEFAULT_BALANCE_START, date.today(),
+            teams_filter=_desk_teams(desk) or None,
         )
     except ValueError:
         return None
 
 
 def _adapter_hours_balance(db: Session, desk: WorkDesk, year: int, quarter: int) -> dict:
-    """Накопительный баланс часов сотрудника с начала года."""
+    """Накопительный баланс часов сотрудника; ``since`` — с какой даты идёт счёт."""
     result = _employee_balance(db, desk)
     if result is None:
-        return {"balance_hours": 0.0, "days": []}
+        return {"balance_hours": 0.0, "days": [], "since": None}
     days = [
         {
             "date": d.day.isoformat(),
@@ -544,7 +546,11 @@ def _adapter_hours_balance(db: Session, desk: WorkDesk, year: int, quarter: int)
         }
         for d in result.days
     ]
-    return {"balance_hours": round(result.balance_hours, 1), "days": days}
+    return {
+        "balance_hours": round(result.balance_hours, 1),
+        "days": days,
+        "since": result.period_from.isoformat(),
+    }
 
 
 def _adapter_category_breakdown(
@@ -1152,7 +1158,7 @@ def _projects_in_progress(db: Session, desk: WorkDesk, year: int, quarter: int) 
 def desk_summary(db: Session, desk: WorkDesk, year: int, quarter: int) -> dict:
     """Три hero-числа шапки стола. Защищён от 500 — при ошибке часть → 0.
 
-    - overtime_hours: накопительный баланс факт−норма с 1 января
+    - overtime_hours: накопительный баланс факт−норма с начала учёта
       (тот же путь, что у виджета hours_balance).
     - remaining_workdays_month: рабочих дней до конца текущего месяца включительно.
     - projects_in_progress: незавершённые проекты сотрудника на свежем плане.

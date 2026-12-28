@@ -40,6 +40,8 @@ from app.models import (
     EmployeePersonalSetting,
     EmployeeSubgroupShare,
     EmployeeTeam,
+    HoursBalancePaidDay,
+    HoursBalanceReset,
     PlanConflict,
     ResourcePlanAssignment,
     ResourcePlanWatch,
@@ -99,6 +101,8 @@ _SCOPED: list[tuple[Any, tuple[str, ...], str]] = [
     (EmployeeCapacityOverride, ("year", "quarter", "work_type_id"), "Правки ёмкости"),
     (ResourcePlanWatch, ("plan_id",), "Наблюдение за планами"),
     (ScheduledBlockEmployee, ("block_id",), "Блоки графика работ"),
+    (HoursBalanceReset, (), "Баланс часов — сброс отклонений"),
+    (HoursBalancePaidDay, ("day",), "Баланс часов — оплаченные переработки"),
 ]
 
 

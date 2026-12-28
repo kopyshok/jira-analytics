@@ -221,6 +221,10 @@ class Issue(Base, SyncedMixin):
     developer_display_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     dev_est_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
+    # Заказчик из карточки Jira (настройка ``jira_customer_field_id``), пишет
+    # только синк. Строка бэклога показывает его, пока заказчика не выбрали вручную.
+    customer_display_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # Jira metadata for triage (e.g. «какие Done висят давно — в архив»)
     status_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     # Jira `updated` — дата последнего изменения задачи (любое касание).

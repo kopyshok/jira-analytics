@@ -64,3 +64,9 @@ describe('invalidateForEntity — сценарии, ресурсный план 
     expect(keys).toContainEqual(['resource-plans']);
   });
 });
+
+describe('invalidateForEntity — баланс часов', () => {
+  it('сброс или отметка «оплачено» у коллеги обновляет виджет и окно сотрудника', () => {
+    expect(invalidatedKeys('hours_balance')).toEqual([['dashboard', 'hours-balance']]);
+  });
+});

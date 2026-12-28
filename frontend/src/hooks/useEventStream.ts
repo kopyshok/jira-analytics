@@ -183,6 +183,9 @@ export function invalidateForEntity(entity: string, qc: Invalidator) {
       qc.invalidateQueries({ queryKey: ['dashboard-norm-work'] });
       qc.invalidateQueries({ queryKey: ['dashboard', 'hours-balance'] });
       break;
+    case 'hours_balance':
+      qc.invalidateQueries({ queryKey: ['dashboard', 'hours-balance'] });
+      break;
     case 'projects':
       for (const key of ['projects', 'project-detail', 'project-plan', 'projects-portfolio', 'dashboard-norm-work']) {
         qc.invalidateQueries({ queryKey: [key] });

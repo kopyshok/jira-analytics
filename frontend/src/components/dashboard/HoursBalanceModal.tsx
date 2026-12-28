@@ -1,8 +1,10 @@
-import { Modal, Spin, Tooltip } from 'antd';
+import { useState } from 'react';
+import { App, Button, Modal, Popconfirm, Spin, Tooltip } from 'antd';
 import { DARK_THEME } from '../../utils/constants';
 import { useAppTheme } from '../../contexts/ThemeContext';
-import { useHoursBalanceDetail } from '../../hooks/useHoursBalance';
+import { useHoursBalanceDetail, useSetPaidDay } from '../../hooks/useHoursBalance';
 import type { HoursBalanceDailyEntry } from '../../types/api';
+import BalanceResetModal from './BalanceResetModal';
 
 interface Props {
   employeeId: string | null;
@@ -25,6 +27,10 @@ function balanceColor(b: number): string {
 
 // Часы в overlay ячейки: с 1 знаком после запятой если есть дробь, иначе целое.
 // Сумма округлений ≠ округление суммы — поэтому overlay должен отражать точную величину.
+function formatDay(iso: string): string {
+  return iso.slice(0, 10).split('-').reverse().join('.');
+}
+
 function formatDelta(d: number): string {
   const rounded = Math.round(d * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
@@ -34,6 +40,7 @@ type DayStyle = { bg: string; border: string; tone: string };
 
 const DAY_PALETTE_DARK: Record<string, DayStyle> = {
   overtime: { bg: '#3d1b1d', border: '#ff4d4f', tone: '#ff7875' },
+  paid:     { bg: '#12353a', border: '#13c2c2', tone: '#5cdbd3' },
   skip:     { bg: '#2a2f42', border: '#6e7a99', tone: 'var(--text-muted, #a4b8d8)' },
   norm:     { bg: '#1d3d22', border: '#52c41a', tone: '#52c41a' },
   absence:  { bg: '#3b3155', border: '#6e5fb0', tone: '#b39ddb' },
@@ -42,6 +49,7 @@ const DAY_PALETTE_DARK: Record<string, DayStyle> = {
 
 const DAY_PALETTE_LIGHT: Record<string, DayStyle> = {
   overtime: { bg: '#fbd5d3', border: '#e05647', tone: '#a8281d' },
+  paid:     { bg: '#cfeeed', border: '#13a8a8', tone: '#075e5d' },
   skip:     { bg: '#dde3ee', border: '#7a8298', tone: '#3f4860' },
   norm:     { bg: '#d3eed7', border: '#1f9e6f', tone: '#0e6646' },
   absence:  { bg: '#e8dcf2', border: '#7c5db0', tone: '#4c3074' },
@@ -58,11 +66,13 @@ function MonthCalendar({
   month,
   days,
   isLight,
+  onTogglePaid,
 }: {
   year: number;
   month: number;
   days: HoursBalanceDailyEntry[];
   isLight: boolean;
+  onTogglePaid: (day: string, paid: boolean) => void;
 }) {
   const monthDays = days.filter((d) => {
     const dt = new Date(d.day);
@@ -113,19 +123,56 @@ function MonthCalendar({
           const base = c.kind === 'absence'
             ? c.absence_label ?? 'Отсутствие'
             : `Норма ${c.norm}ч / Факт ${c.fact}ч / ${c.delta > 0 ? '+' : ''}${c.delta}ч`;
-          const tip = c.kind === 'overtime' && c.absence_label
+          const paidHours = c.paid_hours ?? 0;
+          let tip = c.kind === 'overtime' && c.absence_label
             ? `${c.absence_label} · работал ${c.fact}ч / +${c.delta}ч`
             : base;
-          return (
+          if (c.kind === 'paid') {
+            tip = `Оплачено · ${c.absence_label ? `${c.absence_label} · ` : ''}`
+              + `Норма ${c.norm}ч / Факт ${c.fact}ч / +${formatDelta(paidHours)}ч не в балансе`
+              + (c.paid_by ? ` · отметил(а) ${c.paid_by}` : '')
+              + (c.paid_at ? ` ${formatDay(c.paid_at)}` : '');
+          }
+          // Отметка стоит, а переработки уже нет (часы поправили) — её видно и можно снять.
+          const staleMark = c.kind !== 'paid' && !!c.paid_at;
+          if (staleMark) tip += ' · стоит отметка «оплачено», переработки нет';
+          // Переработку дня можно отметить оплаченной, оплаченную — вернуть в баланс.
+          const clickable = c.kind === 'overtime' || c.kind === 'paid' || staleMark;
+          const cell = (
             <Tooltip key={i} title={tip}>
-              <div data-testid="balance-calendar-day" style={{
+              <div
+                data-testid="balance-calendar-day"
+                data-day={c.day}
+                {...(clickable ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault(); // пробел не должен прокручивать окно
+                    e.currentTarget.click();
+                  },
+                } : {})}
+                style={{
                 height: 24, background: bg,
                 border: `1px solid ${border}`, borderRadius: 3,
                 fontSize: 9, color: tone,
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 position: 'relative',
+                cursor: clickable ? 'pointer' : undefined,
               }}>
                 {new Date(c.day).getDate()}
+                {c.kind === 'paid' && (
+                  <span style={{
+                    position: 'absolute', bottom: 1, right: 2,
+                    fontSize: 7, color: overlayColor, fontWeight: 700,
+                  }}>✓</span>
+                )}
+                {staleMark && (
+                  <span style={{
+                    position: 'absolute', top: 0, right: 2,
+                    fontSize: 7, color: overlayColor, fontWeight: 700,
+                  }}>✓</span>
+                )}
                 {c.kind === 'overtime' && (
                   <span style={{
                     position: 'absolute', bottom: 1, right: 2,
@@ -140,6 +187,26 @@ function MonthCalendar({
                 )}
               </div>
             </Tooltip>
+          );
+          if (!clickable) return cell;
+          const paid = c.kind === 'paid' || staleMark;
+          return (
+            <Popconfirm
+              key={i}
+              // Подсказка дня всплывает сверху — подтверждение снизу, чтобы не перекрывались.
+              placement="bottom"
+              title={paid ? 'Снять отметку «оплачено»?' : 'Отметить переработку оплаченной?'}
+              description={staleMark
+                ? `Переработки за ${formatDay(c.day)} сейчас нет — отметка ни на что не влияет.`
+                : paid
+                ? `+${formatDelta(paidHours)}ч за ${formatDay(c.day)} вернутся в баланс.`
+                : `+${formatDelta(c.delta)}ч за ${formatDay(c.day)} перестанут учитываться в балансе.`}
+              okText={paid ? 'Снять отметку' : 'Оплачено'}
+              cancelText="Отмена"
+              onConfirm={() => onTogglePaid(c.day, !paid)}
+            >
+              {cell}
+            </Popconfirm>
           );
         })}
       </div>
@@ -173,6 +240,14 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
   const { data, isLoading } = useHoursBalanceDetail(employeeId);
   const { mode } = useAppTheme();
   const isLight = mode === 'light';
+  const { message } = App.useApp();
+  const [resetOpen, setResetOpen] = useState(false);
+  const setPaid = useSetPaidDay(employeeId);
+  const togglePaid = (day: string, paid: boolean) => {
+    setPaid.mutate({ day, paid }, {
+      onError: () => { message.error('Не удалось сохранить отметку'); },
+    });
+  };
 
   return (
     <Modal
@@ -201,7 +276,7 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* KPI tiles */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
             <KpiTile
               label="Баланс"
               value={`${data.kpi.balance_hours > 0 ? '+' : ''}${Math.round(data.kpi.balance_hours)}ч`}
@@ -220,6 +295,31 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
               caption=""
               color="var(--dim-text, #a4b8d8)"
             />
+            <KpiTile
+              label="Оплачено"
+              value={`${data.kpi.paid_days ?? 0} дн / ${Math.round(data.kpi.paid_hours ?? 0)}ч`}
+              caption="в баланс не входит"
+              color="var(--ink-info, #5cdbd3)"
+            />
+          </div>
+          {/* С какой даты идёт счёт и сброс отклонений */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+            fontSize: 12, color: DARK_THEME.textMuted,
+          }}>
+            <span>
+              Отклонения считаются с {formatDay(data.period.from)}
+              {data.reset && (
+                <>
+                  {' · сброс'}
+                  {data.reset.by ? ` поставил(а) ${data.reset.by}` : ''}
+                  {data.reset.at ? ` ${formatDay(data.reset.at)}` : ''}
+                </>
+              )}
+            </span>
+            <Button size="small" onClick={() => setResetOpen(true)}>
+              {data.reset ? 'Изменить дату' : 'Сбросить до даты'}
+            </Button>
           </div>
           {/* Monthly strip — wrap, без горизонтального scroll'а */}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -255,6 +355,7 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
                 month={m.month}
                 days={data.days}
                 isLight={isLight}
+                onTogglePaid={togglePaid}
               />
             ))}
           </div>
@@ -263,11 +364,12 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
             display: 'flex', gap: 16, fontSize: 11, color: DARK_THEME.textMuted,
             flexWrap: 'wrap',
           }}>
-            {(['norm', 'overtime', 'skip', 'absence', 'holiday'] as const).map((k) => {
+            {(['norm', 'overtime', 'paid', 'skip', 'absence', 'holiday'] as const).map((k) => {
               const { bg, border } = dayBg(k, isLight);
               const labels: Record<string, string> = {
                 norm: 'норма',
                 overtime: 'переработка',
+                paid: 'оплачено',
                 skip: 'автоотгул',
                 absence: 'отпуск/больничный',
                 holiday: 'выходной/праздник',
@@ -284,8 +386,17 @@ export default function HoursBalanceModal({ employeeId, onClose }: Props) {
             })}
           </div>
           <div style={{ fontSize: 11, color: DARK_THEME.textMuted, fontStyle: 'italic' }}>
+            Клик по дню переработки — отметить её оплаченной: такие часы в баланс не входят.
             Детали задач — в Jira.
           </div>
+          <BalanceResetModal
+            open={resetOpen}
+            employeeIds={[data.employee.id]}
+            whom={`у сотрудника ${data.employee.full_name}`}
+            currentDate={data.reset?.date}
+            canClear={!!data.reset}
+            onClose={() => setResetOpen(false)}
+          />
         </div>
       )}
     </Modal>

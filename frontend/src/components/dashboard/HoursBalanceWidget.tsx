@@ -1,11 +1,12 @@
 import { useState, useMemo } from 'react';
 import { Card, Spin, Empty, Select, Modal, InputNumber, Form, Button, Tooltip, message } from 'antd';
-import { SettingOutlined } from '@ant-design/icons';
+import { SettingOutlined, UndoOutlined } from '@ant-design/icons';
 import { DARK_THEME } from '../../utils/constants';
 import { useHoursBalance } from '../../hooks/useHoursBalance';
 import { useAppearance, usePatchAppearance } from '../../api/appearance';
 import type { HoursBalanceEmployee } from '../../types/api';
 import HoursBalanceModal from './HoursBalanceModal';
+import BalanceResetModal from './BalanceResetModal';
 import SubgroupFlowLine from '../common/SubgroupFlowLine';
 
 type SortKey =
@@ -18,6 +19,11 @@ type SortKey =
 function formatDay(iso: string): string {
   const [y, m, d] = iso.split('-');
   return `${d}.${m}.${y.slice(2)}`;
+}
+
+// «у 1 сотрудника», «у 5 сотрудников» — родительный падеж после «у».
+function employeesGenitive(n: number): string {
+  return `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'сотрудника' : 'сотрудников'}`;
 }
 
 function balanceColor(b: number): string {
@@ -116,6 +122,15 @@ function EmployeeCard({
               Выбыл {formatDay(emp.left_at)} · часы только за время в команде
             </span>
           )}
+          {emp.reset_date && (
+            <span style={{
+              display: 'inline-block', marginTop: 4,
+              fontSize: 11, padding: '1px 6px', borderRadius: 4,
+              background: 'var(--faint-fill, rgba(255,255,255,.06))', color: DARK_THEME.textMuted,
+            }}>
+              Счёт с {formatDay(emp.reset_date)}
+            </span>
+          )}
         </div>
         <div style={{ fontSize: 28, fontWeight: 700, color }}>
           {sign}{Math.round(emp.balance_hours)}ч
@@ -135,6 +150,14 @@ function EmployeeCard({
         }}>
           Отгулов: {emp.skip_days} дн · {Math.round(emp.skip_hours)}ч
         </span>
+        {(emp.paid_days ?? 0) > 0 && (
+          <span style={{
+            fontSize: 11, padding: '2px 8px', borderRadius: 4,
+            background: 'rgba(19,194,194,.14)', color: 'var(--ink-info, #5cdbd3)',
+          }}>
+            Оплачено: {emp.paid_days} дн · {Math.round(emp.paid_hours ?? 0)}ч
+          </span>
+        )}
       </div>
       <div style={{
         fontSize: 11, color: DARK_THEME.textMuted,
@@ -200,6 +223,7 @@ export default function HoursBalanceWidget() {
   const [sortKey, setSortKey] = useState<SortKey>('abs_desc');
   const [openId, setOpenId] = useState<string | null>(null);
   const [lagModalOpen, setLagModalOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
 
   const sorted = useMemo(() => {
     if (!data) return [];
@@ -254,7 +278,12 @@ export default function HoursBalanceWidget() {
             Баланс часов команды
           </div>
           <div style={{ color: DARK_THEME.textMuted, fontSize: 12, fontWeight: 400, marginTop: 2 }}>
-            С {data.period.from.split('-').reverse().join('.')} по {data.period.to.split('-').reverse().join('.')} · {data.period.working_days} рабочих дней · норма с учётом отпусков
+            {data.period.from > data.period.to ? (
+              // Сброс поставлен на дату позже конца окна: учитывать пока нечего.
+              <>Счёт начнётся с {data.period.from.split('-').reverse().join('.')} · учтённых дней пока нет</>
+            ) : (
+              <>С {data.period.from.split('-').reverse().join('.')} по {data.period.to.split('-').reverse().join('.')} · {data.period.working_days} рабочих дней · норма с учётом отпусков</>
+            )}
             {lagDays > 0 && (
               <> · лаг {lagDays} раб. дн.</>
             )}
@@ -278,6 +307,16 @@ export default function HoursBalanceWidget() {
               ]}
             />
           </span>
+          <Tooltip title="Сбросить отклонения до даты у всех показанных сотрудников">
+            <Button
+              data-testid="dash-balance-reset"
+              size="small"
+              icon={<UndoOutlined />}
+              onClick={() => setResetOpen(true)}
+            >
+              Сброс
+            </Button>
+          </Tooltip>
           <Tooltip title="Настроить лаг рабочих дней">
             <Button
               data-testid="dash-balance-lag-gear"
@@ -302,6 +341,9 @@ export default function HoursBalanceWidget() {
         нетто <span style={{ color: balanceColor(t.net_balance), fontWeight: 600 }}>
           {t.net_balance > 0 ? '+' : ''}{Math.round(t.net_balance)}ч
         </span>
+        {(t.paid_hours ?? 0) > 0 && (
+          <> · оплачено <span style={{ color: 'var(--ink-info, #5cdbd3)' }}>{Math.round(t.paid_hours ?? 0)}ч</span></>
+        )}
       </div>
       {data.subgroup_flow && data.subgroup_flow.length > 0 && (
         <div style={{ marginBottom: 16 }}>
@@ -326,10 +368,18 @@ export default function HoursBalanceWidget() {
         color: DARK_THEME.textMuted, fontStyle: 'italic',
       }}>
         Работа в выходные, праздники, отпуск или больничный засчитывается переработкой.
+        Оплаченные переработки в баланс не входят.
       </div>
       <HoursBalanceModal
         employeeId={openId}
         onClose={() => setOpenId(null)}
+      />
+      <BalanceResetModal
+        open={resetOpen}
+        employeeIds={data.employees.map((e) => e.id)}
+        whom={`у ${employeesGenitive(data.employees.length)}, показанных в виджете`}
+        canClear={data.employees.some((e) => e.reset_date)}
+        onClose={() => setResetOpen(false)}
       />
       <LagSettingsModal
         open={lagModalOpen}

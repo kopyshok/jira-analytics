@@ -9,7 +9,7 @@ from app.models import (
     BacklogItem, Employee, Issue, PlanningScenario, ProjectStage, ScenarioAllocationSnapshot, ScenarioRevision,
 )
 from app.models.project_stage import TeamProjectQuarter, TeamProjectSettings
-from app.services.backlog_service import choose_assignee, is_initiative_type
+from app.services.backlog_service import choose_assignee, choose_customer, is_initiative_type
 from app.services.project_stages import EPICS, _eligible, _initiative, _participates, project_quarter_rows
 from app.services.project_groups import project_groups
 from app.services.stage_rules import resolved
@@ -177,14 +177,16 @@ def people_for(item: BacklogItem, sources: dict, roles_by_name=None) -> People:
             customer=customer, subgroup_id=group, subgroup_ids=ids,
         )
     if source is None:
-        return People()
+        # Команда не выбрана или не участвует: назначений нет, заказчик проекта общий.
+        return People(customer=item.customer)
     analyst = developer = customer = source
     if source is not item and item.issue.issue_type in EPICS:
         if item.assignee_manual or not (source.assignee_employee_id or source.issue.assignee_display_name):
             analyst = item
         if item.developer_employee_id:
             developer = item
-        if item.customer_manual or not source.customer:
+        # Заказчик Discovery — свой, от парного Delivery берём, только когда своего нет.
+        if item.customer:
             customer = item
     name = None
     if not analyst.assignee_manual and analyst.issue:
@@ -299,5 +301,4 @@ def apply_people(db: Session, item: BacklogItem, patch: dict) -> None:
     if "developer_employee_id" in patch:
         item.developer_employee_id = patch["developer_employee_id"]
     if "customer" in patch:
-        item.customer = (patch["customer"] or "").strip() or None
-        item.customer_manual = bool(item.customer)
+        choose_customer(item, patch["customer"])

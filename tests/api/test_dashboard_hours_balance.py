@@ -74,13 +74,13 @@ def test_hours_balance_returns_200_on_empty(test_client):
 
 
 def test_hours_balance_default_period_from_jan_1(test_client):
-    """Default period: from = current year Jan 1, to = today − default lag (2 раб дня)."""
+    """Default period: from = начало учёта баланса, to = today (лаг 0)."""
     r = test_client.get("/api/v1/analytics/dashboard/hours-balance?lag_days=0")
     assert r.status_code == 200
     body = r.json()
     today = date.today()
     period = body["period"]
-    assert period["from"] == f"{today.year}-01-01"
+    assert period["from"] == "2026-01-01"
     assert period["to"] == today.isoformat()
 
 
@@ -213,3 +213,190 @@ def test_hours_balance_hides_leaver_before_selected_quarter(test_client, test_db
 
     assert names(4) == {"Остался"}
     assert names(3) == {"Остался", "Выбыл"}
+
+
+# ---------------------------------------------------------------------------
+# Сброс отклонений до даты и оплаченные переработки
+# ---------------------------------------------------------------------------
+
+
+def _seed_worker(db, emp_id="emp-rp", hours=10.0, day=datetime(2026, 2, 3, 10, 0)):
+    """Сотрудник с одним списанием: вторник 3 февраля 2026, 10 ч при норме 8."""
+    db.add(Project(id="proj-rp", jira_project_id="RP-1", key="RP", name="RP"))
+    db.add(Employee(id=emp_id, jira_account_id=f"jira-{emp_id}", display_name="Тестов Пётр", is_active=True))
+    db.add(Issue(
+        id="iss-rp", jira_issue_id="RP-100", key="RP-1", summary="t",
+        issue_type="Task", status="Open", project_id="proj-rp",
+    ))
+    db.add(Worklog(
+        id="wl-rp", jira_worklog_id="j-rp", issue_id="iss-rp", employee_id=emp_id,
+        hours=hours, time_spent_seconds=int(hours * 3600), started_at=day,
+    ))
+    db.commit()
+
+
+def test_balance_window_does_not_restart_in_new_year(test_client, monkeypatch):
+    """В новом году окно по умолчанию не переезжает на 1 января — баланс копится дальше."""
+    from app.api.endpoints import analytics
+    from app.services.hours_balance_service import DEFAULT_BALANCE_START
+
+    class NextYear(date):
+        @classmethod
+        def today(cls):
+            return date(DEFAULT_BALANCE_START.year + 1, 2, 10)
+
+    monkeypatch.setattr(analytics, "date", NextYear)
+    body = test_client.get("/api/v1/analytics/dashboard/hours-balance?lag_days=0").json()
+    assert body["period"]["from"] == DEFAULT_BALANCE_START.isoformat()
+    assert body["period"]["to"] == f"{DEFAULT_BALANCE_START.year + 1}-02-10"
+
+
+def test_reset_endpoint_moves_start_and_can_be_cleared(test_client, test_db_session):
+    _seed_worker(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    window = {"to": "2026-03-31", "lag_days": 0}
+
+    r = test_client.put(f"{url}/reset", json={"employee_ids": ["emp-rp"], "reset_date": "2026-03-01"})
+    assert r.status_code == 200
+    assert r.json() == {"updated": 1}
+
+    body = test_client.get(url, params=window).json()
+    assert body["period"]["from"] == "2026-03-01"
+    emp = body["employees"][0]
+    assert emp["reset_date"] == "2026-03-01"
+    assert emp["overtime_days"] == 0  # февральская переработка до даты сброса
+
+    detail = test_client.get(f"{url}/emp-rp", params=window).json()
+    assert detail["period"]["from"] == "2026-03-01"
+    assert detail["reset"]["date"] == "2026-03-01"
+    assert detail["reset"]["by"]
+
+    r = test_client.put(f"{url}/reset", json={"employee_ids": ["emp-rp"], "reset_date": None})
+    assert r.status_code == 200
+    body = test_client.get(url, params=window).json()
+    assert body["employees"][0]["reset_date"] is None
+    assert body["employees"][0]["overtime_days"] == 1
+    assert test_client.get(f"{url}/emp-rp", params=window).json()["reset"] is None
+
+
+def test_reset_endpoint_requires_employees(test_client):
+    r = test_client.put(
+        "/api/v1/analytics/dashboard/hours-balance/reset",
+        json={"employee_ids": [], "reset_date": "2026-03-01"},
+    )
+    assert r.status_code == 422
+
+
+def test_paid_day_endpoint_excludes_overtime(test_client, test_db_session):
+    _seed_worker(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    window = {"from": "2026-02-03", "to": "2026-02-03"}
+
+    r = test_client.put(f"{url}/emp-rp/paid-days", json={"day": "2026-02-03", "paid": True})
+    assert r.status_code == 200
+
+    body = test_client.get(url, params=window).json()
+    emp = body["employees"][0]
+    assert (emp["overtime_days"], emp["balance_hours"]) == (0, 0)
+    assert (emp["paid_days"], emp["paid_hours"]) == (1, 2.0)
+    assert body["team_summary"]["paid_hours"] == 2.0
+
+    detail = test_client.get(f"{url}/emp-rp", params=window).json()
+    assert (detail["kpi"]["paid_days"], detail["kpi"]["paid_hours"]) == (1, 2.0)
+    day = detail["days"][0]
+    assert (day["kind"], day["delta"], day["paid_hours"]) == ("paid", 0, 2.0)
+    assert day["paid_by"]
+
+    r = test_client.put(f"{url}/emp-rp/paid-days", json={"day": "2026-02-03", "paid": False})
+    assert r.status_code == 200
+    detail = test_client.get(f"{url}/emp-rp", params=window).json()
+    assert detail["days"][0]["kind"] == "overtime"
+    assert detail["kpi"]["paid_days"] == 0
+
+
+def test_paid_day_endpoint_404_on_missing_employee(test_client):
+    r = test_client.put(
+        "/api/v1/analytics/dashboard/hours-balance/no-such-id/paid-days",
+        json={"day": "2026-02-03", "paid": True},
+    )
+    assert r.status_code == 404
+
+
+def test_reset_endpoint_rejects_date_before_counting_start(test_client, test_db_session):
+    """Дата раньше начала учёта ничего не меняет — её не принимаем."""
+    _seed_worker(test_db_session)
+    r = test_client.put(
+        "/api/v1/analytics/dashboard/hours-balance/reset",
+        json={"employee_ids": ["emp-rp"], "reset_date": "2025-06-01"},
+    )
+    assert r.status_code == 422
+    assert "01.01.2026" in r.json()["detail"]
+
+
+def _seed_team_with_leaver(db):
+    from app.models.employee_team import EmployeeTeam
+
+    stay = Employee(id="emp-stay", jira_account_id="acc-stay", display_name="Остался", is_active=True)
+    left = Employee(id="emp-left", jira_account_id="acc-left", display_name="Выбыл", is_active=True)
+    db.add_all([stay, left])
+    db.flush()
+    db.add_all([
+        EmployeeTeam(employee_id=stay.id, team="T", is_primary=True),
+        EmployeeTeam(employee_id=left.id, team="T", is_primary=True, left_at=date(2026, 7, 20)),
+    ])
+    db.commit()
+
+
+def test_leaver_before_reset_date_is_hidden(test_client, test_db_session):
+    """Общий сброс позже ухода из команды: у выбывшего считать нечего — в виджете его нет."""
+    _seed_team_with_leaver(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    window = {"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 3}
+
+    def names() -> set[str]:
+        return {e["full_name"] for e in test_client.get(url, params=window).json()["employees"]}
+
+    assert names() == {"Остался", "Выбыл"}
+    test_client.put(
+        f"{url}/reset", json={"employee_ids": ["emp-stay", "emp-left"], "reset_date": "2026-08-01"}
+    )
+    assert names() == {"Остался"}
+
+
+def test_reset_after_window_end_keeps_members_visible(test_client, test_db_session):
+    """Сброс на дату позже конца окна (лаг): сотрудник остаётся в виджете — сброс можно убрать."""
+    _seed_team_with_leaver(test_db_session)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    test_client.put(f"{url}/reset", json={"employee_ids": ["emp-stay"], "reset_date": "2026-10-21"})
+
+    body = test_client.get(
+        url, params={"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 4}
+    ).json()
+    assert [(e["full_name"], e["reset_date"], e["balance_hours"]) for e in body["employees"]] == [
+        ("Остался", "2026-10-21", 0),
+    ]
+
+
+def test_group_filter_and_flow_follow_reset_window(test_client, test_db_session, monkeypatch):
+    """После общего сброса состав групп и переток считаются с даты сброса, а не с начала учёта."""
+    from app.api.endpoints import analytics
+
+    _seed_team_with_leaver(test_db_session)
+    seen: dict[str, date] = {}
+
+    def fake_subgroups(db, subgroups, teams, from_, to_):
+        seen["subgroups"] = from_
+        return None
+
+    def fake_flow(db, teams, from_, to_):
+        seen["flow"] = from_
+        return []
+
+    monkeypatch.setattr(analytics, "subgroup_employee_ids", fake_subgroups)
+    monkeypatch.setattr(analytics, "flow_for_teams", fake_flow)
+    url = "/api/v1/analytics/dashboard/hours-balance"
+    test_client.put(f"{url}/reset", json={"employee_ids": ["emp-stay"], "reset_date": "2026-09-01"})
+
+    r = test_client.get(url, params={"teams": "T", "to": "2026-10-19", "year": 2026, "quarter": 4})
+    assert r.status_code == 200
+    assert seen == {"subgroups": date(2026, 9, 1), "flow": date(2026, 9, 1)}

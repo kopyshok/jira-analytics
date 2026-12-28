@@ -1188,7 +1188,7 @@ export interface IssueChildNode {
 
 // === Dashboard Hours Balance ===
 
-export type DayKind = 'norm' | 'overtime' | 'skip' | 'absence' | 'holiday';
+export type DayKind = 'norm' | 'overtime' | 'paid' | 'skip' | 'absence' | 'holiday';
 
 export interface HoursBalancePeriod {
   from: string;
@@ -1201,6 +1201,8 @@ export interface HoursBalanceTeamSummary {
   overtime_hours: number;
   skip_hours: number;
   net_balance: number;
+  /** Оплаченные переработки: в остальные цифры не входят. */
+  paid_hours?: number;
 }
 
 export interface HoursBalanceEmployee {
@@ -1216,6 +1218,10 @@ export interface HoursBalanceEmployee {
   skip_hours: number;
   sparkline: number[];
   left_at?: string | null;
+  paid_days?: number;
+  paid_hours?: number;
+  /** Отклонения до этой даты не учитываются. */
+  reset_date?: string | null;
 }
 
 export interface HoursBalanceResponse {
@@ -1242,6 +1248,10 @@ export interface HoursBalanceDailyEntry {
   delta: number;
   kind: DayKind;
   absence_label: string | null;
+  /** Оплаченная переработка дня; в delta не входит. */
+  paid_hours?: number;
+  paid_by?: string | null;
+  paid_at?: string | null;
 }
 
 export interface HoursBalanceEmployeeInfo {
@@ -1259,6 +1269,8 @@ export interface HoursBalanceEmployeeKpi {
   overtime_hours: number;
   skip_days: number;
   skip_hours: number;
+  paid_days?: number;
+  paid_hours?: number;
 }
 
 export interface HoursBalanceDetailResponse {
@@ -1267,6 +1279,8 @@ export interface HoursBalanceDetailResponse {
   kpi: HoursBalanceEmployeeKpi;
   monthly: HoursBalanceMonthlySummary[];
   days: HoursBalanceDailyEntry[];
+  /** Сброс отклонений: с какой даты идёт счёт, кто и когда поставил. */
+  reset?: { date: string; by: string | null; at: string | null } | null;
 }
 
 export interface InvolvementDefault {

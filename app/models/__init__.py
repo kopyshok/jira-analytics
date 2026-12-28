@@ -31,6 +31,7 @@ from app.models.scenario_allocation import ScenarioAllocation
 from app.models.app_setting import AppSetting
 from app.models.category import Category
 from app.models.hierarchy_rule import HierarchyRule
+from app.models.hours_balance_adjustment import HoursBalancePaidDay, HoursBalanceReset
 from app.models.production_calendar_day import ProductionCalendarDay
 from app.models.role import Role
 from app.models.scenario_rule import ScenarioRule
@@ -91,6 +92,8 @@ __all__ = [
     "EmployeeTeam",
     "EmployeeSubgroupShare",
     "Project",
+    "HoursBalancePaidDay",
+    "HoursBalanceReset",
     "Issue",
     "IssueLink",
     "ProjectStage",

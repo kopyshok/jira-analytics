@@ -1199,8 +1199,8 @@ async def _perform_refresh(
          (архивные элементы бэклога не перечитываем — их поля в анализе не
          участвуют, restore/archive решается локально по резолверу).
       2) ОДИН поход в Jira: ``SyncService.refresh_issues_by_keys`` тянет
-         свежие плановые часы / impact / risk / цели / команду + исполнителя
-         + заказчика + тип затрат сразу (через ``extra_field_ids`` и коллбек
+         свежие плановые часы / impact / risk / цели / команду / заказчика
+         + исполнителя + тип затрат сразу (через ``extra_field_ids`` и коллбек
          ``on_issue``, который обновляет BacklogItem на предзагруженных
          справочниках — без N+1). Если связь с Jira не настроена, шаг
          пропускается и работа продолжается на локальных данных.
@@ -1247,9 +1247,9 @@ async def _perform_refresh(
     # 2) Один поход в Jira за всеми нужными полями сразу.
     if fetch_keys and jira_client is not None:
         async with jira_client as jira:
-            customer_field_id = await _discover_field_id(
-                jira, db, "jira_customer_field_id", "Заказчик (user)"
-            )
+            # Заказчика читает сам синк по этой настройке (см. ``_upsert_issue``).
+            # Здесь только находим поле по названию, если оно ещё не задано.
+            await _discover_field_id(jira, db, "jira_customer_field_id", "Заказчик (user)")
             cost_type_field_id = await _discover_field_id(
                 jira, db, "jira_cost_type_field_id", "Тип затрат"
             )
@@ -1273,13 +1273,6 @@ async def _perform_refresh(
                 # Исполнитель — если его не выбрали в сценарии вручную. Учётку
                 # берём из строки задачи: синк уже заменил учётку слитой карточки.
                 apply_jira_assignee(item, issue_row.assignee_account_id, emp_by_account)
-                # Заказчик
-                if customer_field_id and not item.customer_manual:
-                    raw = (jira_issue.fields._extra or {}).get(customer_field_id)
-                    item.customer = (
-                        (raw.get("displayName") or raw.get("name"))
-                        if isinstance(raw, dict) else None
-                    )
                 # Тип затрат
                 if cost_type_field_id:
                     raw = (jira_issue.fields._extra or {}).get(cost_type_field_id)
@@ -1296,7 +1289,7 @@ async def _perform_refresh(
                     return await http_request.is_disconnected()
 
             service = SyncService(db, jira, cancel_check=checker)
-            extra_ids = [f for f in (customer_field_id, cost_type_field_id) if f]
+            extra_ids = [cost_type_field_id] if cost_type_field_id else []
             matched, _total = await service.refresh_issues_by_keys(
                 fetch_keys,
                 extra_field_ids=extra_ids,
@@ -1718,6 +1711,8 @@ def link_jira(
     item.estimate_opo_hours = issue.planned_opo_hours
     item.impact = issue.impact
     item.risk = issue.risk
+    if not item.customer:
+        item.customer = issue.customer_display_name
     _recompute_total(item)
     db.commit()
     # Reload with joined issue for response.

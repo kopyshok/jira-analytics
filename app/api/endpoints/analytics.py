@@ -19,7 +19,10 @@ from app.schemas.dashboard import (
 )
 from app.schemas.analytics_report import AnalyticsReportResponse, IssueWorklogItem
 from app.schemas.hours_balance import (
+    BalanceResetRequest,
     HoursBalanceResponse,
+    PaidDayRequest,
+    ResetInfo,
     SubgroupFlowItem,
     PeriodInfo,
     TeamSummary,
@@ -38,7 +41,8 @@ from app.services.subgroup_filter import (
     parse_subgroups_csv,
 )
 from app.services.export_service import ExportService
-from app.services.hours_balance_service import HoursBalanceService
+from app.services.event_bus import EventBroadcaster, get_event_bus
+from app.services.hours_balance_service import DEFAULT_BALANCE_START, HoursBalanceService
 from app.utils.period import quarter_to_dates
 from app.models.employee import Employee
 
@@ -210,12 +214,13 @@ def dashboard_hours_balance(
 ):
     """Виджет баланс часов команды: переработки/автоотгулы по сотрудникам.
 
-    Баланс копится с начала года, а состав — на выбранный в шапке квартал:
-    выбывший до его начала в виджет не попадает, хотя его часы за время в
-    команде остались в отчётах.
+    Баланс копится без новогоднего обнуления (с начала учёта или со сброса
+    сотрудника), а состав — на выбранный в шапке квартал: выбывший до его
+    начала в виджет не попадает, хотя его часы за время в команде остались в
+    отчётах.
     """
     today = date.today()
-    resolved_from = from_ or date(today.year, 1, 1)
+    resolved_from = from_ or DEFAULT_BALANCE_START
     svc = HoursBalanceService(db)
     resolved_to = to or svc.subtract_workdays(today, lag_days)
 
@@ -236,10 +241,25 @@ def dashboard_hours_balance(
             for row in db.query(Employee.id).filter(Employee.is_active == True).all()  # noqa: E712
         ]
 
+    # Сброс позже ухода из команды: считать у человека нечего — в виджет не
+    # попадает. Сброс позже конца окна (лаг) состав не трогает.
+    own = svc.own_starts(employee_ids, resolved_from)
+    if team_ids:
+        for start in {s for s in own.values() if s > resolved_from}:
+            still = team_membership.members_overlapping(
+                db, team_ids, min(start, resolved_to), resolved_to
+            )
+            employee_ids = [e for e in employee_ids if own[e] != start or e in still]
+    # ponytail: состав групп и переток считаем от общего начала окна, а не от
+    # даты каждого; по-сотрудничьи — если личные сбросы станут частыми.
+    window_from = min(
+        min((own[e] for e in employee_ids), default=resolved_from), resolved_to
+    )
+
     # Баланс часов — показатель человека, поэтому режется по его доле в
     # группе за период: общий сотрудник виден в каждой своей группе целиком.
     in_subgroups = subgroup_employee_ids(
-        db, parse_subgroups_csv(subgroups), team_ids, resolved_from, resolved_to
+        db, parse_subgroups_csv(subgroups), team_ids, window_from, resolved_to
     )
     if in_subgroups is not None:
         employee_ids = [e for e in employee_ids if e in in_subgroups]
@@ -251,7 +271,7 @@ def dashboard_hours_balance(
         teams_filter=team_ids if team_ids else None,
     )
 
-    flow = flow_for_teams(db, team_ids, resolved_from, resolved_to)
+    flow = flow_for_teams(db, team_ids, window_from, resolved_to)
 
     return HoursBalanceResponse(
         subgroup_flow=[
@@ -273,6 +293,7 @@ def dashboard_hours_balance(
             overtime_hours=result.team_summary_overtime_hours,
             skip_hours=result.team_summary_skip_hours,
             net_balance=result.team_summary_net_balance,
+            paid_hours=result.team_summary_paid_hours,
         ),
         employees=[
             EmployeeBalance(
@@ -288,10 +309,52 @@ def dashboard_hours_balance(
                 skip_hours=e.skip_hours,
                 sparkline=e.sparkline,
                 left_at=e.left_at,
+                paid_days=e.paid_days,
+                paid_hours=e.paid_hours,
+                reset_date=e.reset_date,
             )
             for e in result.employees
         ],
     )
+
+
+@router.put("/dashboard/hours-balance/reset")
+def dashboard_hours_balance_reset(
+    body: BalanceResetRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    event_bus: EventBroadcaster = Depends(get_event_bus),
+):
+    """Сброс отклонений до даты у перечисленных сотрудников; без даты — убрать сброс."""
+    if body.reset_date is not None and body.reset_date < DEFAULT_BALANCE_START:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Счёт ведётся с {DEFAULT_BALANCE_START:%d.%m.%Y} — "
+                "более ранняя дата ничего не изменит"
+            ),
+        )
+    by = user.display_name  # снимок до commit (см. ORM caveat)
+    updated = HoursBalanceService(db).set_reset(body.employee_ids, body.reset_date, by)
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["hours_balance"]})
+    return {"updated": updated}
+
+
+@router.put("/dashboard/hours-balance/{employee_id}/paid-days")
+def dashboard_hours_balance_paid_day(
+    employee_id: str,
+    body: PaidDayRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    event_bus: EventBroadcaster = Depends(get_event_bus),
+):
+    """Отметить переработку дня оплаченной (или снять отметку)."""
+    if db.get(Employee, employee_id) is None:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    by = user.display_name
+    HoursBalanceService(db).set_paid(employee_id, body.day, body.paid, by)
+    event_bus.publish_nowait({"type": "entity_changed", "entities": ["hours_balance"]})
+    return {"day": body.day, "paid": body.paid}
 
 
 @router.get("/dashboard/hours-balance/{employee_id}", response_model=EmployeeBalanceDetail)
@@ -308,7 +371,7 @@ def dashboard_hours_balance_employee(
 ):
     """Drill-in: посуточный баланс часов одного сотрудника."""
     today = date.today()
-    resolved_from = from_ or date(today.year, 1, 1)
+    resolved_from = from_ or DEFAULT_BALANCE_START
     svc = HoursBalanceService(db)
     resolved_to = to or svc.subtract_workdays(today, lag_days)
     team_ids = parse_teams_csv(teams)
@@ -336,7 +399,7 @@ def dashboard_hours_balance_employee(
             to=result.period_to,
             working_days=sum(
                 1 for d in result.days
-                if d.kind in ("norm", "overtime", "skip")
+                if d.kind in ("norm", "overtime", "paid", "skip")
             ),
         ),
         kpi=EmployeeKpi(
@@ -345,7 +408,12 @@ def dashboard_hours_balance_employee(
             overtime_hours=result.overtime_hours,
             skip_days=result.skip_days,
             skip_hours=result.skip_hours,
+            paid_days=result.paid_days,
+            paid_hours=result.paid_hours,
         ),
+        reset=ResetInfo(date=result.reset_date, by=result.reset_by, at=result.reset_at)
+        if result.reset_date
+        else None,
         monthly=[
             MonthlySummary(
                 year=m.year,
@@ -365,6 +433,9 @@ def dashboard_hours_balance_employee(
                 delta=d.delta,
                 kind=d.kind,
                 absence_label=d.absence_label,
+                paid_hours=d.paid_hours,
+                paid_by=d.paid_by,
+                paid_at=d.paid_at,
             )
             for d in result.days
         ],
