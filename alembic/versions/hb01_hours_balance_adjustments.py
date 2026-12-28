@@ -1,7 +1,7 @@
 """hours_balance_resets, hours_balance_paid_days — ручные правки баланса часов
 
 Revision ID: hb01_hours_balance_adjustments
-Revises: st15_project_customer_from_jira
+Revises: st16_issue_customer
 Create Date: 2026-12-28
 
 Сброс отклонений до даты (одна запись на сотрудника) и дни, переработка
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import context, op
 
 revision: str = "hb01_hours_balance_adjustments"
-down_revision: Union[str, None] = "st15_project_customer_from_jira"
+down_revision: Union[str, None] = "st16_issue_customer"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
