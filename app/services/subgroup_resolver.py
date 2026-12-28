@@ -185,6 +185,19 @@ class SubgroupResolver:
         self._load()
         enabled = self._enabled_teams or set()
 
+        if team is not None and team not in enabled:
+            # Команда без деления: группы быть не может, остаётся убрать хвост.
+            # Один запрос вместо чтения всех задач — синхронизация зовёт пересчёт
+            # по разу на каждую затронутую команду.
+            changed = (
+                self.db.query(Issue)
+                .filter(Issue.team == team, Issue.effective_subgroup_id.isnot(None))
+                .update({Issue.effective_subgroup_id: None}, synchronize_session=False)
+            )
+            if changed:
+                self.db.commit()
+            return changed
+
         parents: dict[str, Optional[str]] = {}
         assigned: dict[str, Optional[str]] = {}
         for iid, pid, aid in self.db.query(

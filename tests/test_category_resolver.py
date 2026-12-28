@@ -336,3 +336,36 @@ def test_reset_parent_context_sets_baseline_and_clears_flag(db_session):
     assert child.parent_changed is False
     assert child.category_context == "tech_debt"
     assert child.category_context_key == "RS-1"
+
+
+def test_resolve_all_matches_row_by_row(db_session, project):
+    """Массовый расчёт по дереву обязан совпадать с лесенкой по одной задаче."""
+    root = _make_issue(db_session, project, "ALL-1")
+    root.assigned_category = CategoryCode.TECH_DEBT
+    mid = _make_issue(db_session, project, "ALL-2", parent=root)
+    _make_issue(db_session, project, "ALL-3", parent=mid)
+    own = _make_issue(db_session, project, "ALL-4", parent=mid)
+    own.assigned_category = CategoryCode.MEETINGS
+    overridden = _make_issue(db_session, project, "ALL-5", parent=mid)
+    _make_issue(db_session, project, "ALL-6", parent=overridden)
+    scoped = _make_issue(db_session, project, "ALL-7")
+    _make_issue(db_session, project, "ALL-8", parent=scoped)
+    _make_issue(db_session, project, "ALL-9")
+    # Цикл в иерархии: обход обязан оборваться, а не зависнуть.
+    loop_a = _make_issue(db_session, project, "ALL-10")
+    loop_b = _make_issue(db_session, project, "ALL-11", parent=loop_a)
+    loop_a.parent_id = loop_b.id
+    _make_issue(db_session, project, "ALL-12", parent=loop_b)
+    db_session.add_all([
+        CategoryOverride(jira_issue_key="ALL-5", category_code=CategoryCode.SUPPORT_CONSULTATION),
+        ScopeRoot(category_code=CategoryCode.BUSINESS_ANALYSIS, jira_issue_key="ALL-7", is_enabled=True),
+    ])
+    db_session.flush()
+
+    resolver = CategoryResolver(db_session)
+    resolved = resolver.resolve_all()
+
+    issues = db_session.query(Issue).all()
+    assert len(resolved) == len(issues) == 12
+    for issue in issues:
+        assert resolved[issue.id] == resolver.resolve_for_issue(issue), issue.key

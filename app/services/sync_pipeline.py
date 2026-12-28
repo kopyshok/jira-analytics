@@ -415,7 +415,7 @@ class MappingStage(Stage):
                 rows = self.svc.db.query(Issue.id).filter(Issue.key.in_(keys)).all()
                 ids = [row[0] for row in rows]
 
-        # Пересчёт по всем задачам — минуты (копия прода, 138 тыс. задач: 1–2 мин).
+        # Пересчёт по всем задачам — десятки секунд (копия прода, 144 тыс. задач: 15 с на SQLite).
         # В цикле обработки он остановил бы весь сервис — считаем в рабочем потоке.
         self.svc.db.commit()
         if ids:

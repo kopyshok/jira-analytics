@@ -440,3 +440,81 @@ def test_archived_issue_in_approved_scenario_keeps_card(db_session, project):
     db_session.flush()
     MappingService(db_session).recalculate_for_issues([issue.id])
     assert card.archived_at is None
+
+
+# ---------------------------------------------------------------------------
+# Массовый пересчёт: тот же результат, что построчно, и без запроса на строку
+# ---------------------------------------------------------------------------
+
+
+def _statements(db_session, fn):
+    """SQL, выполненный за вызов."""
+    from sqlalchemy import event
+
+    seen: list[str] = []
+
+    def _hook(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", _hook)
+    try:
+        fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _hook)
+    return seen
+
+
+def test_bulk_recalculation_matches_row_by_row_resolver(db_session, project, employee):
+    from app.services.category_resolver import CategoryResolver
+
+    epic = _issue(db_session, project, "BLK-1")
+    epic.assigned_category = "tech_debt"
+    child = _issue(db_session, project, "BLK-2", parent=epic)
+    grandchild = _issue(db_session, project, "BLK-3", parent=child)
+    scoped = _issue(db_session, project, "BLK-4")
+    db_session.add(ScopeRoot(category_code=CategoryCode.MEETINGS, jira_issue_key="BLK-4", is_enabled=True))
+    plain = _issue(db_session, project, "BLK-5")
+    worklogs = [
+        _worklog(db_session, grandchild, employee, "Разобрал ошибку обмена", "blk-1"),
+        _worklog(db_session, grandchild, employee, "", "blk-2"),
+        _worklog(db_session, scoped, employee, "Созвон с заказчиком", "blk-3"),
+        _worklog(db_session, plain, employee, "Прочая работа", "blk-4"),
+    ]
+    db_session.flush()
+
+    MappingService(db_session).recalculate_all()
+
+    resolver = CategoryResolver(db_session)
+    mappings = {
+        (m.entity_type, m.entity_id): (m.category, m.source_rule)
+        for m in db_session.query(CategoryMapping)
+    }
+    for issue in db_session.query(Issue):
+        expected = resolver.resolve_for_issue(issue)
+        assert issue.category == expected.category_code, issue.key
+        assert mappings[("issue", issue.id)] == (expected.category_code, expected.source), issue.key
+    for worklog in worklogs:
+        expected = resolver.resolve_for_worklog(worklog)
+        assert mappings[("worklog", worklog.id)] == (expected.category_code, expected.source)
+
+
+def test_steady_recalculation_reads_in_bulk_and_writes_nothing(db_session, project, employee):
+    """Повторный пересчёт без изменений: ни запроса на строку, ни одной записи."""
+    epic = _issue(db_session, project, "ST-EPIC")
+    epic.assigned_category = "tech_debt"
+    for n in range(30):
+        child = _issue(db_session, project, f"ST-{n}", parent=epic)
+        _worklog(db_session, child, employee, "Содержательный комментарий", f"st-{n}")
+    db_session.flush()
+    MappingService(db_session).recalculate_all()
+
+    service = MappingService(db_session)
+    statements = _statements(db_session, service.recalculate_all)
+
+    assert service.stats.issues_processed == 31
+    assert service.stats.worklogs_processed == 30
+    # 31 задача и 30 списаний: число обращений к базе от них не зависит.
+    assert len(statements) < 30, statements
+    writes = [s for s in statements if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+    assert writes == []

@@ -152,3 +152,32 @@ def test_guess_on_date_materialized(db_session, setup):
     assert {
         i.id: i.effective_subgroup_id for i in (closed, open_, split)
     } == expected
+
+
+def test_team_without_subgroups_clears_tail_without_reading_all_issues(db_session, setup):
+    """Команда без деления: хвост убирается одним запросом, задачи не перечитываются."""
+    from sqlalchemy import event
+
+    mine = _issue(db_session, "OS-30", assigned_subgroup_id=setup["calc"].id)
+    SubgroupResolver(db_session).recompute_effective()
+    stale = _issue(db_session, "OS-31", team=OTHER_TEAM)
+    stale.effective_subgroup_id = setup["calc"].id
+    db_session.commit()
+
+    statements: list[str] = []
+
+    def _hook(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", _hook)
+    try:
+        changed = SubgroupResolver(db_session).recompute_effective(team=OTHER_TEAM)
+    finally:
+        event.remove(engine, "before_cursor_execute", _hook)
+    db_session.expire_all()
+
+    assert changed == 1
+    assert stale.effective_subgroup_id is None
+    assert mine.effective_subgroup_id == setup["calc"].id
+    assert not [s for s in statements if s.lstrip().upper().startswith("SELECT") and "FROM issues" in s]

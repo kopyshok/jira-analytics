@@ -7,6 +7,7 @@
 4. Категория «незаполненные / сомнительные worklog» (fallback)
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Optional
 
@@ -79,68 +80,87 @@ class CategoryResolver:
 
         self._loaded = True
 
+    def _own_resolution(self, key: str, assigned: Optional[str]) -> Optional[CategoryResolution]:
+        """Категория, заданная на самой задаче: назначение → переопределение → scope root."""
+        if assigned:
+            return CategoryResolution(assigned, MappingSource.ASSIGNED, key)
+        if key in self._overrides:
+            return CategoryResolution(self._overrides[key], MappingSource.OVERRIDE, key)
+        if key in self._roots_by_key:
+            return CategoryResolution(self._roots_by_key[key], MappingSource.SCOPE_ROOT, key)
+        return None
+
     def resolve_for_issue(self, issue: Issue) -> CategoryResolution:
         """Определить категорию для задачи.
 
-        Приоритет:
-        1. assigned_category на самой задаче
-        2. Ближайший предок с assigned_category (наследование)
-        3. Явное переопределение (CategoryOverride)
-        4. Scope root (walk up parent chain)
-        5. Fallback
+        Идём от задачи вверх по родителям; на каждом уровне:
+        1. assigned_category
+        2. Явное переопределение (CategoryOverride)
+        3. Scope root
+        Никто не ответил — fallback «незаполненные / сомнительные».
         """
         self._load_caches()
 
-        # 1. Прямое назначение на задаче
-        if issue.assigned_category:
-            return CategoryResolution(
-                category_code=issue.assigned_category,
-                source=MappingSource.ASSIGNED,
-                source_entity_key=issue.key,
-            )
-
-        # 2. Обход иерархии вверх
         current: Optional[Issue] = issue
         visited: set[str] = set()
-
         while current is not None and current.id not in visited:
             visited.add(current.id)
+            own = self._own_resolution(current.key, current.assigned_category)
+            if own is not None:
+                return own
+            current = self.db.get(Issue, current.parent_id) if current.parent_id else None
 
-            # assigned_category на предке
-            if current.id != issue.id and current.assigned_category:
-                return CategoryResolution(
-                    category_code=current.assigned_category,
-                    source=MappingSource.ASSIGNED,
-                    source_entity_key=current.key,
-                )
-
-            # Явное переопределение (category_overrides)
-            if current.key in self._overrides:
-                return CategoryResolution(
-                    category_code=self._overrides[current.key],
-                    source=MappingSource.OVERRIDE,
-                    source_entity_key=current.key,
-                )
-
-            # Scope root
-            if current.key in self._roots_by_key:
-                return CategoryResolution(
-                    category_code=self._roots_by_key[current.key],
-                    source=MappingSource.SCOPE_ROOT,
-                    source_entity_key=current.key,
-                )
-
-            # Идём к родителю
-            if current.parent_id:
-                current = self.db.get(Issue, current.parent_id)
-            else:
-                current = None
-
-        # 3. Fallback — «незаполненные / сомнительные»
         return CategoryResolution(
             category_code=UNFILLED_WORKLOG_CODE,
             source=MappingSource.FALLBACK,
         )
+
+    def resolve_all(self) -> dict[str, CategoryResolution]:
+        """Категории всех задач разом: ``{issue_id: resolution}`` — один запрос
+        вместо обращения к базе за каждым предком каждой задачи.
+
+        Снимок на момент вызова: для массового пересчёта, не для кэша.
+        """
+        return self.resolve_tree({
+            iid: (key, parent_id, assigned)
+            for iid, key, parent_id, assigned in self.db.query(
+                Issue.id, Issue.key, Issue.parent_id, Issue.assigned_category
+            )
+        })
+
+    def resolve_tree(
+        self, tree: Mapping[str, tuple[str, Optional[str], Optional[str]]]
+    ) -> dict[str, CategoryResolution]:
+        """Та же лесенка, что в ``resolve_for_issue``, по дереву в памяти.
+
+        ``tree`` — ``{issue_id: (key, parent_id, assigned_category)}`` по всем
+        задачам. Ответ общий для задачи и её потомков до первого своего ответа,
+        поэтому каждая задача проходится один раз.
+        """
+        self._load_caches()
+        fallback = CategoryResolution(UNFILLED_WORKLOG_CODE, MappingSource.FALLBACK)
+        resolved: dict[str, CategoryResolution] = {}
+        for start in tree:
+            path: list[str] = []
+            on_path: set[str] = set()
+            result = fallback
+            current: Optional[str] = start
+            # Цикл в иерархии обрывает обход так же, как visited выше.
+            while current is not None and current in tree and current not in on_path:
+                if current in resolved:
+                    result = resolved[current]
+                    break
+                path.append(current)
+                on_path.add(current)
+                key, parent_id, assigned = tree[current]
+                own = self._own_resolution(key, assigned)
+                if own is not None:
+                    result = own
+                    break
+                current = parent_id
+            for iid in path:
+                resolved[iid] = result
+        return resolved
 
     def resolve_inherited_for_issue(self, issue: Issue) -> CategoryResolution:
         """Категория, которую задача получает ОТ РОДИТЕЛЯ — без учёта своей
@@ -162,6 +182,18 @@ class CategoryResolver:
             )
         return self.resolve_for_issue(parent)
 
+    def comment_too_short(
+        self, comment_text: Optional[str], min_comment_length: Optional[int] = None
+    ) -> bool:
+        """Правило качества: комментарий списания пустой или короче порога."""
+        self._load_caches()
+        threshold = (
+            min_comment_length
+            if min_comment_length is not None
+            else self._min_comment_length
+        )
+        return len((comment_text or "").strip()) < threshold
+
     def resolve_for_worklog(
         self,
         worklog: Worklog,
@@ -177,17 +209,7 @@ class CategoryResolver:
         (rule_code=``min_comment_length``). Аргумент ``min_comment_length``
         оставлен как override для тестов и вызовов ad-hoc.
         """
-        self._load_caches()
-
-        threshold = (
-            min_comment_length
-            if min_comment_length is not None
-            else self._min_comment_length
-        )
-
-        # Правило качества: пустой или слишком короткий комментарий
-        comment = (worklog.comment_text or "").strip()
-        if len(comment) < threshold:
+        if self.comment_too_short(worklog.comment_text, min_comment_length):
             return CategoryResolution(
                 category_code=UNFILLED_WORKLOG_CODE,
                 source=MappingSource.QUALITY_RULE,

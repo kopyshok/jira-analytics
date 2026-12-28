@@ -5,15 +5,17 @@
 """
 
 import logging
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
 from app.models import BacklogItem, Issue, Worklog, CategoryMapping
 from app.repositories.base import BaseRepository
 from app.services.backlog_service import BacklogService, TRACKED_CATEGORIES, approved_included_backlog_ids
-from app.services.category_resolver import CategoryResolver
+from app.services.categories import MappingSource, UNFILLED_WORKLOG_CODE
+from app.services.category_resolver import CategoryResolution, CategoryResolver
 from app.services.subgroup_resolver import SubgroupResolver
 
 
@@ -94,26 +96,14 @@ class MappingService:
         entity_id: str,
         category: str,
         source_rule: str,
-        cache: Optional[dict] = None,
+        cache: dict,
     ) -> None:
         """Создать или обновить запись в category_mappings.
 
-        ``cache`` — опциональный pre-fetched dict ``{(type, entity_id): mapping}``,
-        используется в bulk-recalc чтобы избежать N+1 SELECT на 100k+ задач.
-        Новые записи автоматически добавляются в cache.
+        ``cache`` — заранее прочитанные записи ``{(type, entity_id): mapping}``,
+        чтобы не ходить в базу за каждой задачей. Новые записи добавляются в него.
         """
-        if cache is not None:
-            existing = cache.get((entity_type, entity_id))
-        else:
-            existing = (
-                self.db.query(CategoryMapping)
-                .filter(
-                    CategoryMapping.entity_type == entity_type,
-                    CategoryMapping.entity_id == entity_id,
-                )
-                .one_or_none()
-            )
-
+        existing = cache.get((entity_type, entity_id))
         if existing:
             if (
                 existing.category != category
@@ -131,8 +121,81 @@ class MappingService:
             )
             self.db.add(mapping)
             self.stats.mappings_created += 1
-            if cache is not None:
-                cache[(entity_type, entity_id)] = mapping
+            cache[(entity_type, entity_id)] = mapping
+
+    def _sync_mappings(
+        self, entity_type: str, wanted: Iterable[tuple[str, CategoryResolution]]
+    ) -> int:
+        """Привести category_mappings одного типа к рассчитанным категориям.
+
+        ``wanted`` — пары (id сущности, категория). Существующие записи читаем
+        лёгкими строками и поднимаем объектами только расходящиеся: на сотнях
+        тысяч записей отличий обычно единицы. Возвращает число сущностей.
+        """
+        existing = {
+            entity_id: (mapping_id, category, source_rule)
+            for entity_id, mapping_id, category, source_rule in self.db.query(
+                CategoryMapping.entity_id,
+                CategoryMapping.id,
+                CategoryMapping.category,
+                CategoryMapping.source_rule,
+            ).filter(CategoryMapping.entity_type == entity_type)
+        }
+        created: list[tuple[str, CategoryResolution]] = []
+        updated: dict[str, CategoryResolution] = {}  # id записи -> новая категория
+        count = 0
+        for entity_id, resolution in wanted:
+            count += 1
+            row = existing.get(entity_id)
+            if row is None:
+                created.append((entity_id, resolution))
+            elif row[1] != resolution.category_code or row[2] != resolution.source:
+                updated[row[0]] = resolution
+
+        mapping_ids = list(updated)
+        for start in range(0, len(mapping_ids), _IN_CHUNK):
+            chunk = mapping_ids[start:start + _IN_CHUNK]
+            for mapping in self.db.query(CategoryMapping).filter(CategoryMapping.id.in_(chunk)):
+                mapping.category = updated[mapping.id].category_code
+                mapping.source_rule = updated[mapping.id].source
+            self.db.flush()
+        for start in range(0, len(created), _IN_CHUNK):
+            self.db.add_all(
+                CategoryMapping(
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    category=resolution.category_code,
+                    source_rule=resolution.source,
+                )
+                for entity_id, resolution in created[start:start + _IN_CHUNK]
+            )
+            self.db.flush()
+        self.stats.mappings_updated += len(updated)
+        self.stats.mappings_created += len(created)
+        return count
+
+    @staticmethod
+    def _context_assignments(issue: Any, inherited: str, parent_key: Optional[str]) -> dict[str, Any]:
+        """Что детект переезда к другому родителю записывает в задачу.
+
+        Значимый переезд — смена категории от родителя относительно
+        зафиксированной точки отсчёта. ``issue`` — задача или лёгкая строка
+        с теми же полями: по строке решаем, нужно ли вообще поднимать задачу.
+        """
+        if not bool(issue.include_in_analysis):
+            out: dict[str, Any] = {"category_context": inherited, "category_context_key": parent_key}
+            if issue.parent_changed:
+                out["parent_changed"] = False
+            return out
+        if issue.category_context is None:
+            # Первая встреча — тихо инициализируем, без пометки.
+            return {"category_context": inherited, "category_context_key": parent_key}
+        if issue.category_verified and inherited != issue.category_context:
+            # Группа наследуется от родителя так же, как категория, — значит
+            # переезд возвращает на переподтверждение и её.
+            # category_context / _key оставляем как «откуда / была».
+            return {"parent_changed": True, "category_verified": False, "subgroup_verified": False}
+        return {}
 
     def recalculate_issues(self) -> int:
         """Пересчитать категории всех задач.
@@ -144,43 +207,42 @@ class MappingService:
         соответствие с новыми категориями (создаются BacklogItem для
         новых ``initiatives_rfa``, удаляются для ушедших).
 
-        Note: per изменённую задачу sync_from_issue добавляет 1-3 запроса
-        (O(N) extra queries в худшем случае). Для MVP это ОК; при большом
-        количестве задач потребуется оптимизация (batch-вариант).
+        Категории считаются по дереву в памяти, а объектами поднимаются только
+        задачи, в которые есть что записать или у которых надо выровнять
+        карточку: на установившейся базе это несколько процентов задач.
         """
         logger.info("Recalculating categories for all issues...")
 
-        issues = self.db.query(Issue).all()
-        key_by_id = {i.id: i.key for i in issues}
-        # Bulk-prefetch existing mappings — устраняет N SELECT в _upsert_mapping
-        # на 100k+ задач (главная причина 130s+ recalc на полном бэклоге).
-        mapping_cache: dict = {
-            (m.entity_type, m.entity_id): m
-            for m in self.db.query(CategoryMapping)
-            .filter(CategoryMapping.entity_type == "issue")
-            .all()
-        }
-        count = 0
+        # Читаем колонками, мимо объектов сессии: несохранённое — сначала в базу.
+        self.db.flush()
+        rows = self.db.query(
+            Issue.id,
+            Issue.key,
+            Issue.parent_id,
+            Issue.assigned_category,
+            Issue.category,
+            Issue.include_in_analysis,
+            Issue.category_context,
+            Issue.category_context_key,
+            Issue.parent_changed,
+            Issue.category_verified,
+            Issue.subgroup_verified,
+        ).all()
+        key_by_id = {r.id: r.key for r in rows}
+        resolved = self.resolver.resolve_tree(
+            {r.id: (r.key, r.parent_id, r.assigned_category) for r in rows}
+        )
+        self._sync_mappings("issue", ((r.id, resolved[r.id]) for r in rows))
+
         backlog = BacklogService(self.db)
         closable = _closable_card_issue_ids(self.db)
 
-        for issue in issues:
-            resolution = self.resolver.resolve_for_issue(issue)
+        def inherited_code(parent_id: Optional[str]) -> str:
+            # Категория от родителя; родителя нет — fallback (стабильная точка отсчёта).
+            parent = resolved.get(parent_id) if parent_id else None
+            return parent.category_code if parent else UNFILLED_WORKLOG_CODE
 
-            # Обновляем denormalized поле
-            category_changed = issue.category != resolution.category_code
-            if category_changed:
-                issue.category = resolution.category_code
-
-            # Обновляем category_mappings
-            self._upsert_mapping(
-                entity_type="issue",
-                entity_id=issue.id,
-                category=resolution.category_code,
-                source_rule=resolution.source,
-                cache=mapping_cache,
-            )
-
+        def needs_card_sync(issue_id: str, category_changed: bool, code: str) -> bool:
             # Синкаем BacklogItem:
             #  - при смене категории (archive/restore + create);
             #  - либо если задача в TRACKED_CATEGORIES — чтобы Jira-поля
@@ -188,44 +250,56 @@ class MappingService:
             #    реестра инициатив при каждом синке, а не только при первом
             #    попадании в категорию.
             # Архив без смены категории (отмена в Jira) — карточку закрываем тоже.
-            if (
+            return (
                 category_changed
-                or resolution.category_code in TRACKED_CATEGORIES
-                or (resolution.category_code in _ARCHIVE_CODES and issue.id in closable)
-            ):
-                backlog.sync_from_issue(issue, restore_project=category_changed)
+                or code in TRACKED_CATEGORIES
+                or (code in _ARCHIVE_CODES and issue_id in closable)
+            )
 
-            # Детект значимого переезда к другому родителю (смена категории
-            # от родителя относительно зафиксированной точки отсчёта).
-            inherited = self.resolver.resolve_inherited_for_issue(issue).category_code
-            parent_key = key_by_id.get(issue.parent_id) if issue.parent_id else None
-            excluded = not bool(issue.include_in_analysis)
-            if excluded:
-                issue.category_context = inherited
-                issue.category_context_key = parent_key
-                if issue.parent_changed:
-                    issue.parent_changed = False
-            elif issue.category_context is None:
-                # Первая встреча — тихо инициализируем, без пометки.
-                issue.category_context = inherited
-                issue.category_context_key = parent_key
-            elif issue.category_verified and inherited != issue.category_context:
-                issue.parent_changed = True
-                issue.category_verified = False
-                # Группа наследуется от родителя так же, как категория, —
-                # значит переезд возвращает на переподтверждение и её.
-                issue.subgroup_verified = False
-                # category_context / _key оставляем как «откуда / была».
+        def has_work(r: Any) -> bool:
+            code = resolved[r.id].category_code
+            if needs_card_sync(r.id, r.category != code, code):
+                return True
+            assignments = self._context_assignments(r, inherited_code(r.parent_id), key_by_id.get(r.parent_id))
+            return any(getattr(r, attr) != value for attr, value in assignments.items())
 
-            count += 1
+        todo = [r.id for r in rows if has_work(r)]
+        todo_ids = set(todo)
+        loaded: dict[str, Issue] = {}
+        next_chunk = 0
+
+        # Порядок задач и точки сброса в базу — как при сплошном проходе:
+        # выравнивание карточек читает базу и должно видеть ту же картину.
+        for count, r in enumerate(rows, start=1):
+            if r.id in todo_ids:
+                if r.id not in loaded:
+                    chunk = todo[next_chunk:next_chunk + _IN_CHUNK]
+                    next_chunk += len(chunk)
+                    loaded = {i.id: i for i in self.db.query(Issue).filter(Issue.id.in_(chunk))}
+                issue = loaded[r.id]
+                code = resolved[r.id].category_code
+
+                # Обновляем denormalized поле
+                category_changed = issue.category != code
+                if category_changed:
+                    issue.category = code
+
+                if needs_card_sync(issue.id, category_changed, code):
+                    backlog.sync_from_issue(issue, restore_project=category_changed)
+
+                assignments = self._context_assignments(
+                    issue, inherited_code(issue.parent_id), key_by_id.get(issue.parent_id)
+                )
+                for attr, value in assignments.items():
+                    setattr(issue, attr, value)
+
             if count % 100 == 0:
                 self.db.flush()
-                logger.debug(f"Processed {count}/{len(issues)} issues")
 
-        self.stats.issues_processed = count
+        self.stats.issues_processed = len(rows)
         self.db.commit()
-        logger.info(f"Issue categories recalculated: {count}")
-        return count
+        logger.info(f"Issue categories recalculated: {len(rows)}")
+        return len(rows)
 
     def recalculate_worklogs(self) -> int:
         """Пересчитать категории для worklog.
@@ -235,30 +309,24 @@ class MappingService:
         """
         logger.info("Recalculating categories for worklogs...")
 
-        worklogs = self.db.query(Worklog).all()
-        mapping_cache: dict = {
-            (m.entity_type, m.entity_id): m
-            for m in self.db.query(CategoryMapping)
-            .filter(CategoryMapping.entity_type == "worklog")
-            .all()
-        }
-        count = 0
-
-        for worklog in worklogs:
-            resolution = self.resolver.resolve_for_worklog(worklog)
-
-            self._upsert_mapping(
-                entity_type="worklog",
-                entity_id=worklog.id,
-                category=resolution.category_code,
-                source_rule=resolution.source,
-                cache=mapping_cache,
-            )
-
-            count += 1
-            if count % 200 == 0:
-                self.db.flush()
-                logger.debug(f"Processed {count}/{len(worklogs)} worklogs")
+        self.db.flush()
+        resolved = self.resolver.resolve_all()
+        quality = CategoryResolution(UNFILLED_WORKLOG_CODE, MappingSource.QUALITY_RULE)
+        fallback = CategoryResolution(UNFILLED_WORKLOG_CODE, MappingSource.FALLBACK)
+        # Только нужные поля и порциями: списаний сотни тысяч.
+        worklogs = self.db.query(Worklog.id, Worklog.issue_id, Worklog.comment_text).yield_per(10_000)
+        count = self._sync_mappings(
+            "worklog",
+            (
+                (
+                    worklog_id,
+                    quality
+                    if self.resolver.comment_too_short(comment)
+                    else resolved.get(issue_id, fallback),
+                )
+                for worklog_id, issue_id, comment in worklogs
+            ),
+        )
 
         self.stats.worklogs_processed = count
         self.db.commit()
@@ -277,9 +345,17 @@ class MappingService:
         # а пересчёт после перечитывания задач с начала года приходит
         # с десятками тысяч идентификаторов.
         issues = []
+        mapping_cache: dict = {}
         for start in range(0, len(issue_ids), _IN_CHUNK):
             chunk = issue_ids[start:start + _IN_CHUNK]
             issues.extend(self.db.query(Issue).filter(Issue.id.in_(chunk)).all())
+            mapping_cache.update(
+                ((m.entity_type, m.entity_id), m)
+                for m in self.db.query(CategoryMapping).filter(
+                    CategoryMapping.entity_type == "issue",
+                    CategoryMapping.entity_id.in_(chunk),
+                )
+            )
         affected = 0
         backlog = BacklogService(self.db)
         closable = _closable_card_issue_ids(self.db)
@@ -303,6 +379,7 @@ class MappingService:
                 entity_id=issue.id,
                 category=resolution.category_code,
                 source_rule=resolution.source,
+                cache=mapping_cache,
             )
         self.db.commit()
         subgroups = SubgroupResolver(self.db)
