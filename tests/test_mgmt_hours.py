@@ -202,3 +202,32 @@ def test_analytics_report_matches_separate_report(data):
         {"include_in_analysis": False, "team": "B", "assigned_category": None})
     db.commit()
     assert report_category_hours(client, teams="A") == MGMT
+
+
+def test_migration_seeds_once_and_keeps_admin_choice(db_session):
+    """Обновление заводит категорию и стартовое правило, но не перетирает сделанное в настройках."""
+    from pathlib import Path
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    db = db_session
+    script = run_path(str(Path(__file__).parents[1] / "alembic/versions/mh01_mgmt_hours.py"))
+
+    def run(step):
+        with Operations.context(MigrationContext.configure(db.connection())):
+            script[step]()
+        db.expire_all()
+
+    db.add(MandatoryWorkType(id="wt", code="management_admin", label="Руководство и администрирование"))
+    db.add(AppSetting(key=mgmt_hours.KEY_PHRASE, value=""))   # администратор фразу уже очистил
+    db.flush()
+    run("upgrade")
+    run("upgrade")
+    (category,) = db.query(Category).filter_by(code=mgmt_hours.CATEGORY).all()
+    assert (category.label, category.work_type_id, category.is_system) == ("Управление (распределено)", "wt", True)
+    assert mgmt_hours.read_rule(db) == mgmt_hours.Rule(start=date(2026, 11, 1), phrase="")
+    run("downgrade")
+    assert db.query(Category).filter_by(code=mgmt_hours.CATEGORY).count() == 0
+    assert not mgmt_hours.read_rule(db).enabled
