@@ -456,6 +456,26 @@ def mode_excluded_backlog_ids(db: Session, items: list[BacklogItem] | None = Non
     return excluded - project_rows(db)[0]
 
 
+def mode_excludes_item(db: Session, item: BacklogItem) -> bool:
+    """То же, что ``item.id in mode_excluded_backlog_ids(db)``, — по одной задаче.
+
+    Смотрим задачу и её родителя. Есть ли у родителя дети, по-прежнему решает
+    весь бэклог, но сам бэклог ради одной галочки «В план» не перебирается:
+    на 7 тысячах строк полный отбор занимал около секунды на каждый клик.
+    """
+    issue = item.issue
+    if issue is None or item.id in project_rows(db, item_id=item.id)[0]:
+        return False
+    lock_enabled = multi_team_lock_enabled(db)
+    if lock_enabled and item.archived_at is None and issue_is_multi_team(issue):
+        return True
+    scope = [iid for iid in (issue.id, issue.parent_id) if iid]
+    by_epics, excluded = _mode_groups(db, lock_enabled, scope)
+    return item.id in excluded or any(
+        parent.id == item.id and not parent.included_in_planning for parent, _ in by_epics
+    )
+
+
 def multi_team_backlog_ids(db: Session) -> set[str]:
     """BacklogItem.id мультикомандных задач активного бэклога."""
     rows = (
@@ -722,7 +742,8 @@ class BacklogService:
         Не доливает, если у элемента снята галочка «В план».
         """
         item = self.db.query(BacklogItem).filter_by(id=item_id).one_or_none()
-        projects, stages, orphans = project_rows(self.db)
+        # Все проверки — по одной задаче: вызов идёт на каждый клик «В план».
+        projects, stages, orphans = project_rows(self.db, item_id=item_id)
         # Галочка «В план» снята — задача не кандидат ни в один черновик (кроме проекта).
         if item is not None and not item.included_in_planning and item_id not in projects:
             return
@@ -730,7 +751,7 @@ class BacklogService:
         if item_id in stages or item_id in orphans:
             return
         # Skip RFA-родителей в режиме «по эпикам» (контекст, не кандидат).
-        if item_id in mode_excluded_backlog_ids(self.db):
+        if item is not None and mode_excludes_item(self.db, item):
             return
         # Skip descendants of approved-included ancestors.
         if item is not None and item.issue_id is not None:
@@ -756,7 +777,7 @@ class BacklogService:
         draft_scenario_ids = [
             sid for sid, year, quarter, team in draft_q.with_entities(
                 PlanningScenario.id, PlanningScenario.year, PlanningScenario.quarter, PlanningScenario.team)
-            if item_id not in approved_conflict_ids(self.db, year, quarter, projects, team)
+            if item_id not in approved_conflict_ids(self.db, year, quarter, projects, team, item_id=item_id)
         ]
         if not draft_scenario_ids:
             return

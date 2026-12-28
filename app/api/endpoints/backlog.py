@@ -36,7 +36,7 @@ from app.services.backlog_service import (
     issue_is_multi_team,
     initiative_filter,
     stage_parent,
-    mode_excluded_backlog_ids,
+    mode_excludes_item,
     mode_group_ids,
     multi_team_lock_enabled,
     parse_participating_teams,
@@ -1825,6 +1825,16 @@ def archive_backlog_item(
 
 class IncludedRequest(BaseModel):
     included: bool
+    tab_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+def _changed(entities: list[str], tab_id: str | None) -> dict:
+    """Событие об изменении. Вкладка автора (``tab_id``) обновляет экран сама
+    и своё событие пропускает: иначе после одного клика экран перечитывается дважды."""
+    event: dict = {"type": "entity_changed", "entities": entities}
+    if tab_id:
+        event["tab_id"] = tab_id
+    return event
 
 
 class ProjectPeriodRequest(BaseModel):
@@ -1970,7 +1980,7 @@ def set_project_included(
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Другой сотрудник изменил участие команды. Обновите список")
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning", "resource_planning"]})
+    event_bus.publish_nowait(_changed(["backlog", "planning", "resource_planning"], payload.tab_id))
     return {"included": payload.included}
 
 
@@ -1984,7 +1994,7 @@ def _reconcile_mode(db: Session, item_id: str) -> None:
     """
     svc = BacklogService(db)
     bi = db.get(BacklogItem, item_id)
-    if item_id in mode_excluded_backlog_ids(db) or (bi is not None and not bi.included_in_planning):
+    if bi is not None and (not bi.included_in_planning or mode_excludes_item(db, bi)):
         svc._remove_draft_allocations(item_id)
     else:
         svc._ensure_draft_allocations(item_id)
@@ -2024,9 +2034,8 @@ def set_included(
         db.commit()
         return {"id": item_id, "included_in_planning": result_included}
 
-    # Выравнивание черновиков перебирает весь бэклог — в пуле потоков.
     result = work()
-    event_bus.publish_nowait({"type": "entity_changed", "entities": ["backlog", "planning"]})
+    event_bus.publish_nowait(_changed(["backlog", "planning"], payload.tab_id))
     return result
 
 
