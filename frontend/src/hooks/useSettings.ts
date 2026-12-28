@@ -4,7 +4,7 @@ import {
   getConfluenceSettings, saveConfluenceSettings, testConfluenceConnection,
   getTokenRenewal, getSsoSettings, saveSsoSettings, testSsoSettings,
 } from '../api/settings';
-import { getJiraBaseUrl, getJiraMigrationState } from '../api/uiConfig';
+import { getFinanceFields, getJiraBaseUrl, getJiraMigrationState } from '../api/uiConfig';
 import { jiraBrowseUrl } from '../utils/jiraLinks';
 
 export function useJiraSettings() {
@@ -19,6 +19,15 @@ export function useJiraBaseUrl() {
   return useQuery({
     queryKey: ['ui-config', 'jira-base-url'],
     queryFn: getJiraBaseUrl,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Финансовые колонки сценария — поля, включённые в настройках. Доступно всем вошедшим. */
+export function useFinanceFields() {
+  return useQuery({
+    queryKey: ['ui-config', 'finance-fields'],
+    queryFn: getFinanceFields,
     staleTime: 5 * 60_000,
   });
 }
@@ -50,6 +59,7 @@ export function useSaveGenericSetting() {
     mutationFn: ({ key, value }: { key: string; value: string }) => saveGenericSetting(key, value),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: ['settings', 'generic', vars.key] });
+      if (vars.key.startsWith('jira_finance_')) qc.invalidateQueries({ queryKey: ['ui-config', 'finance-fields'] });
     },
   });
 }

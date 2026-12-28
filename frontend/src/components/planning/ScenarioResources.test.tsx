@@ -261,3 +261,15 @@ it('команда без учёта тестировщиков: их нет в 
     delete summary.qa_counted;
   }
 });
+
+it('финансовые колонки: заполненное поле числом, пустое прочерком', () => {
+  const props = { alloc: { ...allocation, finance: { finance_dev_cost: 1250000 } }, isDraft: false, roles: [],
+    registerRef: vi.fn(), teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(),
+    financeColumns: [
+      { key: 'finance_dev_cost', label: 'Стоимость разработки', summable: true },
+      { key: 'finance_payback_years', label: 'Окупаемость проекта, год', summable: false },
+    ] } as unknown as BacklogAllocRowProps;
+  render(<BacklogAllocRow {...props} />);
+  expect(screen.getByTitle('Стоимость разработки').textContent).toBe((1250000).toLocaleString('ru-RU'));
+  expect(screen.getByTitle('Окупаемость проекта, год').textContent).toBe('—');
+});

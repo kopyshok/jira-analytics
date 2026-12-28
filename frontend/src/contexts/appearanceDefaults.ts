@@ -12,4 +12,5 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   animation_speed_seconds: 4,
   hours_balance_lag_days: 2,
   scenario_lift_included: true,
+  scenario_finance_columns: false,
 };

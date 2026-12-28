@@ -12,6 +12,7 @@ const saved: AppearanceSettings = {
   animation_speed_seconds: 3,
   hours_balance_lag_days: 0,
   scenario_lift_included: true,
+  scenario_finance_columns: false,
 };
 
 describe('patchAppearance', () => {

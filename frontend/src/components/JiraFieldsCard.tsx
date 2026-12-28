@@ -85,6 +85,20 @@ const GROUPS: FieldGroup[] = [
     ],
   },
   {
+    panelKey: 'finance',
+    title: 'Финансы проекта',
+    subtitle: 'Числовые поля карточки проекта. Выбранное поле становится колонкой в сценарии (переключатель «финансы») и в выгрузке сценария; пустое — колонки нет.',
+    hint: 'После выбора или смены поля следующая синхронизация перечитает все задачи из Jira, поэтому займёт больше времени, чем обычно. До неё колонка пустая.',
+    fields: [
+      { key: 'jira_finance_analysis_cost_field_id',   label: 'Стоимость анализа' },
+      { key: 'jira_finance_dev_cost_field_id',        label: 'Стоимость разработки' },
+      { key: 'jira_finance_effect_year_field_id',     label: 'Экономический эффект, год' },
+      { key: 'jira_finance_saving_year_field_id',     label: 'Экономия в год' },
+      { key: 'jira_finance_expected_effect_field_id', label: 'Ожидаемый эффект за год' },
+      { key: 'jira_finance_payback_years_field_id',   label: 'Окупаемость проекта, год' },
+    ],
+  },
+  {
     panelKey: 'customer_rating',
     title: 'Оценка заказчика',
     subtitle: 'Шкала 1–5 по трём направлениям',
@@ -230,7 +244,7 @@ export default function JiraFieldsCard() {
         wrapperCol={{ flex: '0 1 420px' }}
       >
         <Collapse
-          defaultActiveKey={['core', 'description_extra', 'planned_hours', 'prioritization', 'project', 'customer_rating']}
+          defaultActiveKey={['core', 'description_extra', 'planned_hours', 'prioritization', 'project', 'finance', 'customer_rating']}
           items={GROUPS.map(g => ({
             key: g.panelKey,
             label: g.title,

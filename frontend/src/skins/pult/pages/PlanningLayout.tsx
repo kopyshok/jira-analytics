@@ -42,7 +42,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
     celebrate, diffOpen, setDiffOpen, compareOpen, setCompareOpen, historyOpen, setHistoryOpen,
     involvementOpen, setInvolvementOpen, ungroupedDrawerId, setUngroupedDrawerId,
     pulsedRoles, period, breakdown, setBreakdown, scenario, opoOff, allocations, allocLoading,
-    updateAppearance, liftIncluded, approve, revert, rowCount, includedCount,
+    updateAppearance, liftIncluded, financeFields, financeOn, financeColumns, approve, revert, rowCount, includedCount,
     personSort, setPersonSort, quarterInt, resourceBase, resourceSummary, isDraft, isApproved, deficit,
     hasSubgroups, ungrouped, neighborsTakenIds, onlyNeighborsTaken, setOnlyNeighborsFor,
     handleApprove, handleRevert, handleDelete, handleTeamChange, handleRename, scenarioOptions, gridTemplate, gridGap,
@@ -247,6 +247,17 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
                   поднимать наверх
                 </label>
               </Tooltip>
+              {financeFields.length > 0 && (
+                <Tooltip title="Показать финансовые поля проекта из Jira колонками справа">
+                  <label className="sc-lift" data-tour="planning-finance-toggle">
+                    <Switch
+                      checked={financeOn}
+                      onChange={(value) => updateAppearance.mutate({ scenario_finance_columns: value })}
+                    />
+                    финансы
+                  </label>
+                </Tooltip>
+              )}
               <Button
                 onClick={() => {
                   downloadScenarioXlsx(scenarioId);
@@ -353,7 +364,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
               {allocLoading ? (
                 <div className="pm-empty"><Spin /></div>
               ) : (
-                <div className="sc-grid" style={{ minWidth: 1180 }}>
+                <div className="sc-grid" style={{ minWidth: 1180 + financeColumns.length * (130 + gridGap) }}>
                   <div className="sc-grid-head" style={{ display: 'grid', gridTemplateColumns: gridTemplate, columnGap: gridGap }}>
                     <span aria-hidden />
                     <span className="sc-c">Вкл</span>
@@ -367,6 +378,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
                       {(opoOff ? ['АН', 'ПР', 'ТС'] : ['АН', 'ПР', 'ТС', 'ОПЭ']).map((l) => <span key={l}>{l}</span>)}
                     </div>
                     <span className="sc-r">Всего часов</span>
+                    {financeColumns.map((f) => <span key={f.key} className="sc-r">{f.label}</span>)}
                   </div>
                   <BacklogSections p={p} />
                 </div>

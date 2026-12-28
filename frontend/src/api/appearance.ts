@@ -9,6 +9,8 @@ export interface AppearanceSettings {
   hours_balance_lag_days: number;
   /** Сценарии: поднимать включённую задачу в начало списка. */
   scenario_lift_included: boolean;
+  /** Сценарии: показывать финансовые колонки проекта. */
+  scenario_finance_columns: boolean;
 }
 
 export const APPEARANCE_QUERY_KEY = ['appearance'] as const;

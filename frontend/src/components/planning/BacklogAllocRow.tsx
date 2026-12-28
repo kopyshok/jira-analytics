@@ -22,6 +22,7 @@ import CustomerSelect from '../shared/CustomerSelect';
 import { DARK_THEME, FONTS } from '../../utils/constants';
 import type { AllocationResponse, Role } from '../../types/api';
 import type { ContinuationInfoRow, PersonField } from '../../api/planning';
+import type { FinanceFieldInfo } from '../../api/uiConfig';
 import './ScenarioProjectRow.css';
 
 export type BacklogAllocRowProps = {
@@ -59,6 +60,8 @@ export type BacklogAllocRowProps = {
   projectAction?: ReactNode;
   /** Значок сразу после ключа задачи: переход в разбор задач. */
   keyAction?: ReactNode;
+  /** Показанные финансовые колонки — по ячейке после «Всего часов». */
+  financeColumns?: FinanceFieldInfo[];
 };
 
 type PriorityControlProps = {
@@ -395,6 +398,7 @@ function BacklogAllocRowBase({
   onOpenBreakdown,
   projectAction,
   keyAction,
+  financeColumns,
 }: BacklogAllocRowProps) {
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({ id: a.id });
 
@@ -608,6 +612,11 @@ function BacklogAllocRowBase({
           </div>
         )}
       </div>
+      {financeColumns?.map((f) => (
+        <div key={f.key} title={f.label} style={{ textAlign: 'right', fontFamily: FONTS.mono, fontSize: 13, color: DARK_THEME.textPrimary }}>
+          {a.finance?.[f.key]?.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) ?? '—'}
+        </div>
+      ))}
       {projectAction && (
         <div className="ba-actions" role="group" aria-label={`Действия по проекту ${a.jira_key ?? a.title}`}>
           {projectAction}

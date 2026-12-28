@@ -17,6 +17,16 @@ export interface JiraBaseUrlResponse {
 export const getJiraBaseUrl = (): Promise<JiraBaseUrlResponse> =>
   api.get<JiraBaseUrlResponse>('/ui-config/jira-base-url');
 
+/** Финансовое поле проекта, для которого в настройках выбрано поле Jira. */
+export interface FinanceFieldInfo {
+  key: string;
+  label: string;
+  summable: boolean;
+}
+
+export const getFinanceFields = (): Promise<FinanceFieldInfo[]> =>
+  api.get<FinanceFieldInfo[]>('/ui-config/finance-fields');
+
 export interface JiraMigrationStateResponse {
   state: 'pending' | 'done';
   sync_blocked: boolean;

@@ -64,7 +64,8 @@ import { downloadScenarioXlsx } from '../api/exports';
 import { trackAction } from '../lib/usage/track';
 import { DARK_THEME, FONTS } from '../utils/constants';
 import { useRoles } from '../hooks/useRoles';
-import { useJiraBaseUrl } from '../hooks/useSettings';
+import { useFinanceFields, useJiraBaseUrl } from '../hooks/useSettings';
+import type { FinanceFieldInfo } from '../api/uiConfig';
 import { computeDeficitByRole, demandByAssigneeRole, reorderVisibleIds, scenarioRows, visibleAllocations } from '../utils/planning';
 import { sectionId, SHARED, teamGroupFilter } from '../utils/projectGroups';
 import { effectiveEstimate } from '../utils/allocationEstimates';
@@ -79,6 +80,9 @@ const GRID = '24px 36px 60px minmax(220px, 1fr) 130px 130px 180px 260px 90px';
 // Та же сетка + колонка «Группа» после разработчика — для команд с делением.
 const GRID_WITH_SUBGROUP = '24px 36px 60px minmax(220px, 1fr) 130px 130px 140px 180px 260px 90px';
 const GRID_GAP = 8;
+// По колонке на каждое включённое финансовое поле проекта — после «Всего часов».
+const FINANCE_COLUMN = ' 130px';
+const NO_FINANCE: FinanceFieldInfo[] = [];
 // Уже этой ширины список прокручивается вбок, а не сжимает «Идею» до нуля:
 // колонки (у «Идеи» — её минимум) + зазоры + поля строки и полоса отметки слева.
 const gridMinWidth = (tpl: string) => {
@@ -220,6 +224,10 @@ function usePlanningPage() {
   const updateAppearance = usePatchAppearance();
   const appearanceValue = appearance.data ?? DEFAULT_APPEARANCE;
   const liftIncluded = appearanceValue.scenario_lift_included;
+  // Финансовые колонки: какие поля есть — решают настройки, показывать ли — сам пользователь.
+  const financeFields = useFinanceFields().data ?? NO_FINANCE;
+  const financeOn = appearanceValue.scenario_finance_columns;
+  const financeColumns = financeOn ? financeFields : NO_FINANCE;
   const { mutate: patchPerson } = usePatchAllocationPerson();
   const updateScenario = useUpdateScenario();
   const deleteScenario = useDeleteScenario();
@@ -645,6 +653,9 @@ function usePlanningPage() {
     continuation,
     updateAppearance,
     liftIncluded,
+    financeFields,
+    financeOn,
+    financeColumns,
     approve,
     revert,
     rowCount,
@@ -687,7 +698,7 @@ function usePlanningPage() {
     handleTeamChange,
     handleRename,
     scenarioOptions,
-    gridTemplate: hasSubgroups ? GRID_WITH_SUBGROUP : GRID,
+    gridTemplate: (hasSubgroups ? GRID_WITH_SUBGROUP : GRID) + FINANCE_COLUMN.repeat(financeColumns.length),
     gridGap: GRID_GAP,
   };
 }
@@ -725,6 +736,9 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
     allocLoading,
     updateAppearance,
     liftIncluded,
+    financeFields,
+    financeOn,
+    financeColumns,
     approve,
     revert,
     rowCount,
@@ -748,6 +762,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
     handleTeamChange,
     handleRename,
     scenarioOptions,
+    gridTemplate,
   } = p;
   const [rightColumnEl, setRightColumnEl] = useState<HTMLDivElement | null>(null);
   const rightColumnHeight = useStickyViewportHeight(rightColumnEl, 72);
@@ -946,6 +961,21 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                     </span>
                   </Space>
                 </Tooltip>
+                {financeFields.length > 0 && (
+                  <Tooltip title="Показать финансовые поля проекта из Jira колонками справа">
+                    <Space size={6} data-tour="planning-finance-toggle">
+                      <Switch
+                        size="small"
+                        checked={financeOn}
+                        onChange={(value) =>
+                          updateAppearance.mutate({ scenario_finance_columns: value })}
+                      />
+                      <span style={{ color: DARK_THEME.textHint, fontSize: 12 }}>
+                        финансы
+                      </span>
+                    </Space>
+                  </Tooltip>
+                )}
                 <Button
                   size="small"
                   onClick={() => {
@@ -1054,11 +1084,11 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                   />
                 )}
                 <div style={{ overflowX: 'auto' }}>
-                <div style={{ minWidth: gridMinWidth(hasSubgroups ? GRID_WITH_SUBGROUP : GRID) }}>
+                <div style={{ minWidth: gridMinWidth(gridTemplate) }}>
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: hasSubgroups ? GRID_WITH_SUBGROUP : GRID,
+                    gridTemplateColumns: gridTemplate,
                     columnGap: GRID_GAP,
                     padding: compact ? '4px 14px' : '8px 14px',
                     borderBottom: `1px solid ${DARK_THEME.border}`,
@@ -1112,6 +1142,9 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                     <ClockCircleOutlined className="icon-spin-slow" style={{ color: DARK_THEME.cyanPrimary, fontSize: 14 }} />
                     Всего часов
                   </span>
+                  {financeColumns.map((f) => (
+                    <span key={f.key} style={{ textAlign: 'right', fontSize: 11, overflowWrap: 'anywhere' }}>{f.label}</span>
+                  ))}
                 </div>
                 <BacklogSections p={p} />
                 </div>

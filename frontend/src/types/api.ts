@@ -717,6 +717,8 @@ export interface AllocationResponse extends ProjectGroupFields {
   multi_team_progress?: MultiTeamProgress | null;
   /** Часы проекта заданы оценкой команды на квартал. */
   project_estimate?: 'project' | null;
+  /** Финансовые поля проекта из Jira — только заполненные. */
+  finance?: Record<string, number>;
 }
 
 // === Scenario rules ===

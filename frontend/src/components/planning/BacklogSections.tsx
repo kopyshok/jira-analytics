@@ -78,6 +78,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
     handleOpenBreakdown,
     gridTemplate,
     gridGap,
+    financeColumns,
   } = p;
   const { period, setPeriod } = useGlobalPeriod();
   const employees = useEmployees();
@@ -193,6 +194,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
                     onOpenBreakdown={handleOpenBreakdown}
                     result={p.quarterResults.data?.[a.id]}
                     renderAction={projectAction}
+                    financeColumns={financeColumns}
                   />
                   ))}
                   </Fragment>
