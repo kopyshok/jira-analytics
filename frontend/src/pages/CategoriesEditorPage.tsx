@@ -83,6 +83,7 @@ type TreeNodeWithChildren = IssueTreeRootNode & {
 
 type InnerTab = TriageTab;
 type SearchMode = 'filter' | 'jump';
+const SEARCH_MODE: SearchMode = import.meta.env.VITE_CATEGORIES_SEARCH_MODE === 'filter' ? 'filter' : 'jump';
 const QUEUE_ORDER: InnerTab[] = ['stack', 'active', 'initiatives', 'archive_target', 'archive'];
 const QUEUE_META: Record<InnerTab, { title: string; hint: string; tone: string }> = {
   stack: { title: 'К разбору', hint: 'без решения', tone: 'attention' },
@@ -256,10 +257,6 @@ export default function CategoriesEditorPage() {
   const [hiddenStatuses, setHiddenStatuses] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  // Режим поведения поиска: 'filter' прячет несовпавшие ветки (старое),
-  // 'jump' оставляет полное дерево и по Enter раскрывает путь к найденной
-  // задаче + скроллит. Переключи константу чтобы откатить к старому.
-  const SEARCH_MODE: SearchMode = (import.meta.env.VITE_CATEGORIES_SEARCH_MODE === 'filter') ? 'filter' : 'jump';
   const [jumpedKey, setJumpedKey] = useState<string | null>(null);
 
   // Группы выбранных команд. Колонка появляется, только если у команды
@@ -317,7 +314,7 @@ export default function CategoriesEditorPage() {
     sort,
     hiddenStatuses,
     onlyMoved,
-  }), [scopeKeys, selectedTeams, innerTab, SEARCH_MODE, normalizedSearch, pageSize, sort, hiddenStatuses, onlyMoved]);
+  }), [scopeKeys, selectedTeams, innerTab, normalizedSearch, pageSize, sort, hiddenStatuses, onlyMoved]);
   const listSignature = JSON.stringify(buildRootsQuery({ ...rootsInput, page: 1 }));
   const [pageState, setPageState] = useState({ signature: listSignature, page: 1 });
   const page = pageState.signature === listSignature ? pageState.page : 1;
@@ -764,7 +761,7 @@ export default function CategoriesEditorPage() {
     setLoadedChildren(new Map());
   }, []);
 
-  // ─── Jump-to flow (SEARCH_MODE === 'jump') ───────────────────
+  // ─── Jump-to flow ────────────────────────────────────────────
   const jumpToSearch = useCallback(async (raw: string) => {
     const request = ++jumpRequest.current;
     const key = raw.trim().toUpperCase();
@@ -776,63 +773,68 @@ export default function CategoriesEditorPage() {
         message.warning(`Задача ${key} не найдена`);
         return;
       }
-      const tab = located.tab;
-      const target = { ...rootsInput, tab, onlyMoved: onlyMovedActive && tab === 'stack' };
-      const first = buildRootsQuery({ ...target, page: 1 });
-      const focus = await getTreeRoots({ ...first, focus_id: located.id });
-      if (request !== jumpRequest.current) return;
+
+      // Вкладку контекстного родителя определяют задачи команды под ним.
+      // Если он уже в дереве, остаёмся здесь, даже когда его категория другая.
       const path = [...located.ancestor_ids, located.id];
-      const outside = () => message.warning(`Задача ${key} недоступна при текущих фильтрах`);
-      if (!focus.focus_found || !focus.items.some(row => row.id === path[0] && (path.length > 1 || !row.is_context))) {
-        outside();
+      const firstTab = contextIdSet.has(located.id) ? innerTab : located.tab;
+      const tabs = new Set([firstTab, located.tab, innerTab, ...QUEUE_ORDER]);
+      for (const tab of tabs) {
+        const target = { ...rootsInput, tab, onlyMoved: onlyMovedActive && tab === 'stack' };
+        const first = buildRootsQuery({ ...target, page: 1 });
+        const focus = await getTreeRoots({ ...first, focus_id: located.id });
+        if (request !== jumpRequest.current) return;
+        if (!focus.focus_found) continue;
+        let row = focus.items.find(item => item.id === path[0]);
+        if (!row || !passesHiddenStatuses(row)) continue;
+
+        const switching = tab !== innerTab;
+        const children = new Map(switching ? [] : loadedChildren);
+        for (const [index, parentId] of located.ancestor_ids.entries()) {
+          const opts = {
+            teams: first.teams, project_keys: first.project_keys, search: first.search,
+            only_moved: target.onlyMoved,
+          };
+          let kids = children.get(parentId) ?? await getIssueChildrenByTab(parentId, tab, opts);
+          if (request !== jumpRequest.current) return;
+          const nextId = path[index + 1];
+          // В длинной ветке искомая строка может быть за пределами первых 200.
+          if (kids.length >= 200 && !kids.some(item => item.id === nextId)) {
+            const exact = await getIssueChildrenByTab(parentId, tab, { ...opts, search: key });
+            if (request !== jumpRequest.current) return;
+            kids = [...kids, ...exact.filter(item => item.id === nextId)];
+          }
+          row = kids.find(item => item.id === nextId && passesHiddenStatuses(item));
+          if (!row) break;
+          children.set(parentId, kids);
+        }
+        // На другой вкладке разрешён только контекст. Скрытые строки не открываем.
+        if (!row || (tab !== located.tab && !row.is_context)) continue;
+
+        const targetPage = pageOfOffset(focus.offset, pageSize);
+        qc.setQueryData(issueRootsKey(buildRootsQuery({ ...target, page: targetPage })), focus);
+        if (switching) {
+          preparedTab.current = tab;
+          setOnlyMoved(false);
+          setInnerTab(tab);
+        }
+        setPageState({ signature: JSON.stringify(first), page: targetPage });
+        setLoadedChildren(children);
+        setExpandedRowKeys([...new Set([...(switching ? [] : expandedRowKeys), ...located.ancestor_ids])]);
+        setJumpedKey(key);
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>(`tr[data-row-key="${located.id}"]`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
         return;
       }
-
-      const switching = tab !== innerTab;
-      const children = new Map(switching ? [] : loadedChildren);
-      for (const [index, parentId] of located.ancestor_ids.entries()) {
-        const opts = {
-          teams: first.teams, project_keys: first.project_keys, search: first.search,
-          only_moved: target.onlyMoved,
-        };
-        let kids = children.get(parentId) ?? await getIssueChildrenByTab(parentId, tab, opts);
-        if (request !== jumpRequest.current) return;
-        const nextId = path[index + 1];
-        // В длинной ветке искомая строка может быть за пределами первых 200.
-        if (kids.length >= 200 && !kids.some(row => row.id === nextId)) {
-          const exact = await getIssueChildrenByTab(parentId, tab, { ...opts, search: key });
-          if (request !== jumpRequest.current) return;
-          kids = [...kids, ...exact.filter(row => row.id === nextId)];
-        }
-        const next = kids.find(row => row.id === nextId);
-        if (!next || !passesHiddenStatuses(next) || (nextId === located.id && next.is_context)) {
-          outside();
-          return;
-        }
-        children.set(parentId, kids);
-      }
-
-      const targetPage = pageOfOffset(focus.offset, pageSize);
-      qc.setQueryData(issueRootsKey(buildRootsQuery({ ...target, page: targetPage })), focus);
-      if (switching) {
-        preparedTab.current = tab;
-        setOnlyMoved(false);
-        setInnerTab(tab);
-      }
-      setPageState({ signature: JSON.stringify(first), page: targetPage });
-      setLoadedChildren(children);
-      setExpandedRowKeys([...new Set([...(switching ? [] : expandedRowKeys), ...located.ancestor_ids])]);
-      setJumpedKey(key);
-      requestAnimationFrame(() => {
-        document.querySelector<HTMLElement>(`tr[data-row-key="${located.id}"]`)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
+      message.warning(`Задача ${key} недоступна при текущих фильтрах`);
     } catch (e) {
       if (request === jumpRequest.current) {
         notification.error({ title: 'Не удалось найти задачу', description: (e as Error).message });
       }
     }
-  }, [innerTab, rootsInput, onlyMovedActive, loadedChildren, expandedRowKeys, passesHiddenStatuses, pageSize, qc, message, notification]);
+  }, [innerTab, rootsInput, onlyMovedActive, contextIdSet, loadedChildren, expandedRowKeys, passesHiddenStatuses, pageSize, qc, message, notification]);
 
   // ─── Columns ──────────────────────────────────────────────────
 

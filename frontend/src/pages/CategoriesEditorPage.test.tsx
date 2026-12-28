@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import { expect, it, vi } from 'vitest';
 import CategoriesEditorPage from './CategoriesEditorPage';
-import { getIssueChildrenByTab, getTreeRoots, verifyIssue } from '../api/issues';
+import { getIssueChildrenByTab, getTreeRoots, locateIssue, verifyIssue } from '../api/issues';
 import type { IssueTreeRootNode } from '../types/api';
 
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }) }));
@@ -20,7 +20,7 @@ vi.mock('../hooks/useCategories', () => ({ useCategories: () => ({
 vi.mock('../api/issues', () => ({
   verifyIssue: vi.fn(async () => ({ ok: true, verified_count: 0 })),
   getTreeCounts: async () => ({ stack: 0, active: 101, initiatives: 0, archive: 0, archive_target: 0 }),
-  locateIssue: async () => ({ found: true, id: 'child', tab: 'active', ancestor_ids: ['root'] }),
+  locateIssue: vi.fn(async () => ({ found: true, id: 'child', tab: 'active', ancestor_ids: ['root'] })),
   getTreeRoots: vi.fn(async ({ focus_id }) => focus_id
     ? { items: [{ id: 'root', key: 'T-1', has_children: true }], focus_found: true, total: 101, offset: 100, statuses: [] }
     : { items: [], total: 0, offset: 0, statuses: [] }),
@@ -109,4 +109,69 @@ it('по ключу открывает другую вкладку, вторую
   expect(view.container.querySelector('.ant-pagination-item-active')?.textContent).toBe('2');
   view.unmount();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  { place: 'на открытой вкладке', tab: 'archive', nested: false, initial: true },
+  { place: 'на другой странице', tab: 'initiatives', nested: false, initial: false },
+  { place: 'внутри закрытой ветки', tab: 'initiatives', nested: true, initial: false },
+  { place: 'на вкладке дочерних задач', tab: 'stack', nested: false, initial: false },
+] as const)('находит контекст $place и подсвечивает без права редактирования', async ({ tab, nested, initial }) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  Element.prototype.scrollIntoView = vi.fn();
+  const context = {
+    id: 'ctx', key: 'T-12', issue_type: nested ? 'Эпик' : 'Инициатива',
+    is_context: true, has_children: true, include_in_analysis: true,
+  } as IssueTreeRootNode;
+  const root = nested ? { ...context, id: 'parent', key: 'T-11', issue_type: 'Инициатива' } : context;
+  vi.mocked(locateIssue).mockResolvedValueOnce({ found: true, id: 'ctx', tab, ancestor_ids: nested ? ['parent'] : [] });
+  vi.mocked(getTreeRoots).mockImplementation(async params => {
+    const visible = initial ? params.tab === 'stack' : params.tab === 'initiatives' && !!params.focus_id;
+    return {
+      items: visible ? [root] : [], focus_found: visible, statuses: [],
+      total: initial ? 1 : 101, offset: initial ? 0 : 100, limit: 100,
+    };
+  });
+  if (nested) vi.mocked(getIssueChildrenByTab).mockResolvedValueOnce([context]);
+  const client = new QueryClient();
+  const view = render(<QueryClientProvider client={client}><App><CategoriesEditorPage /></App></QueryClientProvider>);
+  try {
+    if (initial) await screen.findByText('T-12');
+    const input = screen.getByPlaceholderText(/Ключ во всех вкладках/);
+    fireEvent.change(input, { target: { value: ' t-12 ' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    const hit = () => view.container.querySelector('tr.tree-row-context.tree-row-search-hit');
+    await waitFor(() => expect(hit()?.textContent ?? '').toContain('T-12'), { timeout: 3000 });
+    expect(hit()?.textContent).toContain('контекст');
+    expect(hit()?.querySelector('input[type="checkbox"]:disabled')).toBeTruthy();
+    expect(view.container.querySelector('.category-queue-card.is-active')?.textContent)
+      .toContain(initial ? 'К разбору' : 'Проекты');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(hit()).toBeNull();
+  } finally {
+    view.unmount();
+    vi.mocked(getTreeRoots).mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('не открывает отфильтрованную задачу по совпадению только родителя', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.mocked(getIssueChildrenByTab).mockResolvedValue([]);
+  const client = new QueryClient();
+  const view = render(<QueryClientProvider client={client}><App><CategoriesEditorPage /></App></QueryClientProvider>);
+  try {
+    const input = screen.getByPlaceholderText(/Ключ во всех вкладках/);
+    fireEvent.change(input, { target: { value: 'T-2' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    expect(await screen.findByText(/недоступна при текущих фильтрах/)).toBeTruthy();
+    expect(view.container.querySelector('.tree-row-search-hit')).toBeNull();
+    expect(view.container.querySelector('.category-queue-card.is-active')?.textContent).toContain('К разбору');
+  } finally {
+    view.unmount();
+    vi.mocked(getIssueChildrenByTab).mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
