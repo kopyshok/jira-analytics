@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { useGlobalTeamFilter } from './useGlobalTeamFilter';
 import { useGlobalPeriod } from './useGlobalPeriod';
@@ -54,5 +54,27 @@ export function useHoursBalanceDetail(
     enabled: employeeId !== null,
     staleTime: 60_000,
     retry: 1,
+  });
+}
+
+const BALANCE_KEY = ['dashboard', 'hours-balance'];
+
+/** Сброс отклонений до даты у перечисленных сотрудников; без даты — убрать сброс. */
+export function useSetBalanceReset() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { employee_ids: string[]; reset_date: string | null }) =>
+      api.put('/analytics/dashboard/hours-balance/reset', body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: BALANCE_KEY }),
+  });
+}
+
+/** Отметить переработку дня оплаченной или снять отметку. */
+export function useSetPaidDay(employeeId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { day: string; paid: boolean }) =>
+      api.put(`/analytics/dashboard/hours-balance/${employeeId}/paid-days`, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: BALANCE_KEY }),
   });
 }

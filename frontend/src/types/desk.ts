@@ -104,6 +104,8 @@ export interface BalanceDay {
 export interface HoursBalanceData {
   balance_hours: number;
   days: BalanceDay[];
+  /** С какой даты идёт счёт: начало учёта или сброс отклонений. */
+  since?: string | null;
 }
 
 export interface WorkTypeIssue {
