@@ -33,7 +33,7 @@ from app.schemas.hours_balance import (
     MonthlySummary,
     DailyEntry,
 )
-from app.services import team_membership
+from app.services import mgmt_hours, team_membership
 from app.services.analytics_service import AnalyticsService, parse_teams_csv
 from app.services.subgroup_flow_service import flow_for_teams
 from app.services.subgroup_filter import (
@@ -193,6 +193,43 @@ def get_issue_worklogs_endpoint(
 ):
     """Плоский список ворклогов по задаче за период."""
     return AnalyticsService(db).get_issue_worklogs(issue_id, start, end)
+
+
+# === Часы управления, распределённые на эпики ===
+
+
+@router.get("/mgmt-hours")
+def get_mgmt_hours_report(
+    start: date,
+    end: date,
+    teams: Optional[str] = None,
+    subgroups: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Отчёт «Часы управления»: эпик, проект, сотрудник, часы за период."""
+    rows = mgmt_hours.report(db, start, end, parse_teams_csv(teams), parse_subgroups_csv(subgroups))
+    return {
+        "enabled": mgmt_hours.read_rule(db).enabled,
+        "total_hours": round(sum(r["hours"] for r in rows), 2),
+        "rows": rows,
+    }
+
+
+@router.get("/mgmt-hours/export.xlsx")
+def export_mgmt_hours_xlsx(
+    start: date,
+    end: date,
+    teams: Optional[str] = None,
+    subgroups: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Тот же отчёт файлом Excel."""
+    rows = mgmt_hours.report(db, start, end, parse_teams_csv(teams), parse_subgroups_csv(subgroups))
+    return Response(
+        content=mgmt_hours.report_xlsx(rows, start, end),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=mgmt_hours.xlsx"},
+    )
 
 
 # === Hours balance endpoints ===

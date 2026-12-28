@@ -7,7 +7,9 @@ from sqlalchemy import func
 
 from app.database import get_db
 from app.main import app
-from app.models import AppSetting, Category, Employee, EmployeeTeam, Issue, Project, Worklog
+from app.models import (
+    AppSetting, Category, Employee, EmployeeTeam, Issue, MandatoryWorkType, Project, Worklog,
+)
 from app.services import mgmt_hours
 from app.services.hours_breakdown_service import HoursBreakdownService
 from app.services.kpi.conditions import ConditionSet
@@ -157,3 +159,46 @@ def test_settings_endpoint(data):
     assert client.put(url, json={"start": None, "phrase": "  "}).json() == {"start": None, "phrase": ""}
     assert not mgmt_hours.read_rule(db).enabled
     assert ProjectsService(db).get_project_detail("T-1").total_hours == MGMT + FACT
+
+
+def report_category_hours(client, **params):
+    """Часы категории «Управление (распределено)» в отчёте Аналитики."""
+    body = client.get("/api/v1/analytics/report", params={"year": 2026, "quarter": 4, **params}).json()
+    return sum(
+        cat["totals"]["fact_hours"]
+        for team in body["teams"] for role in team["roles"] for emp in role["employees"]
+        for wt in emp["work_types"] for cat in wt["categories"]
+        if cat["category_code"] == mgmt_hours.CATEGORY
+    )
+
+
+def test_separate_report(data):
+    client, db = data
+    url, period = "/api/v1/analytics/mgmt-hours", {"start": "2026-10-01", "end": "2026-12-31"}
+    body = client.get(url, params=period).json()
+    assert body["enabled"] and body["total_hours"] == MGMT
+    assert [(r["project_key"], r["epic_key"], r["employee"], r["hours"]) for r in body["rows"]] == [
+        ("T-1", "T-1", "Руководитель", 4),   # списание на самой инициативе
+        ("T-1", "T-2", "Руководитель", 8),
+    ]
+    assert client.get(url, params={**period, "teams": "A"}).json()["total_hours"] == MGMT
+    assert client.get(url, params={**period, "teams": "B"}).json()["rows"] == []
+    assert client.get(url, params={"start": "2026-12-02", "end": "2026-12-31"}).json()["total_hours"] == 4
+
+    from io import BytesIO
+    from openpyxl import load_workbook
+    sheet = load_workbook(BytesIO(client.get(f"{url}/export.xlsx", params=period).content)).active
+    assert [c.value for c in sheet[sheet.max_row]] == ["Итого", None, None, None, MGMT]
+    assert sheet.max_row == 2 + 2 + 1   # заголовок, шапка, две строки, итог
+
+
+def test_analytics_report_matches_separate_report(data):
+    """Эпик исключён из анализа или чужой — часы управления всё равно в своей категории."""
+    client, db = data
+    db.add(Category(code=mgmt_hours.CATEGORY, label="Управление (распределено)"))
+    if not db.query(MandatoryWorkType).filter_by(code="other_foreign").first():
+        db.add(MandatoryWorkType(code="other_foreign", label="Чужие задачи"))
+    db.query(Issue).filter(Issue.id == "T-2").update(
+        {"include_in_analysis": False, "team": "B", "assigned_category": None})
+    db.commit()
+    assert report_category_hours(client, teams="A") == MGMT

@@ -1029,7 +1029,9 @@ class AnalyticsService:
                 Worklog.employee_id.in_(emp_ids_list),
                 Worklog.started_at >= start_dt,
                 Worklog.started_at <= end_dt,
-                Issue.include_in_analysis != False,  # noqa: E712
+                # Часы управления — работа руководителя, а не эпика: видны,
+                # даже когда сам эпик исключён из анализа.
+                or_(Issue.include_in_analysis != False, category == mgmt_hours.CATEGORY),  # noqa: E712
             )
         )
         if teams:
@@ -1073,7 +1075,10 @@ class AnalyticsService:
             # Чужая задача без ручной assigned_category → other_foreign.
             # Если категория проставлена руками — она перебивает foreign-routing,
             # факт идёт в work_type категории как у нормальной задачи.
-            if is_foreign and other_foreign_wt is not None and not assigned_cat:
+            if (
+                is_foreign and other_foreign_wt is not None and not assigned_cat
+                and cat_code != mgmt_hours.CATEGORY
+            ):
                 fact_per_emp_wt[emp_id][other_foreign_wt.id] = (
                     fact_per_emp_wt[emp_id].get(other_foreign_wt.id, 0.0) + h
                 )
@@ -1263,6 +1268,7 @@ class AnalyticsService:
             foreign_unfilled_clause = and_(
                 Issue.category == UNFILLED_WORKLOG_CODE,
                 ~self._issue_belongs_to_teams(named_teams),
+                mgmt_hours.not_mgmt(self.db),
             )
             agg_q = agg_q.filter(~foreign_unfilled_clause)
 
@@ -1800,7 +1806,10 @@ class AnalyticsService:
 
             # Задачи из архивных категорий помечены include_in_analysis=False —
             # выносим в отдельный bucket, чтобы часы не пропадали из суммы.
-            is_excluded = row.include_in_analysis is False
+            # Часы управления — работа руководителя, а не эпика: своя категория
+            # главнее и исключения эпика из анализа, и увода в «чужие задачи».
+            is_mgmt = cat_code == mgmt_hours.CATEGORY
+            is_excluded = row.include_in_analysis is False and not is_mgmt
             is_foreign = _classify_foreign(emp_team, issue_team, parts_json)
 
             if is_excluded:
@@ -1811,7 +1820,7 @@ class AnalyticsService:
                 # ЕСЛИ нет ручной assigned_category. Явная ручная категория
                 # перебивает foreign-routing — отчёт показывает её под нормальным
                 # work_type, а сама задача помечается флагом is_foreign для UI.
-                if is_foreign and other_foreign_wt is not None and not assigned_cat:
+                if is_foreign and other_foreign_wt is not None and not assigned_cat and not is_mgmt:
                     wt_id = other_foreign_wt.id
                     cat_code_eff = ORPHAN_CAT_CODE
                 else:

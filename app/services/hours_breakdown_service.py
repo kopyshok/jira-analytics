@@ -31,6 +31,8 @@ def quarter_range(year: int, quarter: int) -> tuple[date, date]:
 class HoursBreakdownService:
     def __init__(self, db: Session):
         self.db = db
+        # Условие одно на расчёт: в нём идёт проверка по каждой задаче дерева.
+        self._not_mgmt = mgmt_hours.not_mgmt(db)
 
     def _subtree_ids(self, root_id: str) -> Set[str]:
         """Все ID в поддереве: root + все потомки на любую глубину."""
@@ -85,7 +87,7 @@ class HoursBreakdownService:
                 Worklog.issue_id.in_(issue_ids),
                 Worklog.started_at >= start_dt,
                 Worklog.started_at <= end_dt,
-                mgmt_hours.not_mgmt(self.db),
+                self._not_mgmt,
             )
             .all()
         )
@@ -124,7 +126,7 @@ class HoursBreakdownService:
     def _issue_has_worklog(self, issue_id: str) -> bool:
         return (
             self.db.query(Worklog.id)
-            .filter(Worklog.issue_id == issue_id, mgmt_hours.not_mgmt(self.db))
+            .filter(Worklog.issue_id == issue_id, self._not_mgmt)
             .first() is not None
         )
 
