@@ -7,11 +7,14 @@
 import json
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models import AppSetting
+from app.services.opo_policy import parse_cutoff
 
 SETTING_KEY = "team_desk_config"
 
@@ -61,6 +64,10 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 DEFAULT_HIDDEN_STATUSES = ["Backlog", "IDEA BACKLOG", "APPROVED IDEA BACKLOG"]
 
 DEFAULT_SUBTASK_TYPES = ["Подзадача", "Sub-task"]
+# С какого квартала подзадача — отдельная работа, а не декомпозиция родителя.
+# Строка вида «2026Q4», как у отсечки ОПЭ; пусто — подзадачи всегда декомпозиция.
+# Граница — дата создания подзадачи: старые кварталы считаются по-старому.
+DEFAULT_SUBTASK_CUTOFF = "2026Q4"
 DEFAULT_ASSIGNEE_TYPES = ["Research"]
 # Раздел — про разработчиков. Аналитики, РП и консультанты в срез не идут,
 # даже если на них назначены задачи. Роль берётся из реестра ролей.
@@ -80,6 +87,7 @@ class DeskConfig:
     hidden_statuses: list[str] = field(default_factory=list)
     thresholds: dict[str, float] = field(default_factory=dict)
     subtask_types: list[str] = field(default_factory=list)
+    subtask_cutoff: str = ""
     assignee_types: list[str] = field(default_factory=list)
     developer_roles: list[str] = field(default_factory=list)
     disabled_flags: list[str] = field(default_factory=list)
@@ -92,6 +100,7 @@ class DeskConfig:
             "hidden_statuses": self.hidden_statuses,
             "thresholds": self.thresholds,
             "subtask_types": self.subtask_types,
+            "subtask_cutoff": self.subtask_cutoff,
             "assignee_types": self.assignee_types,
             "developer_roles": self.developer_roles,
             "disabled_flags": self.disabled_flags,
@@ -107,6 +116,7 @@ def defaults() -> DeskConfig:
         hidden_statuses=list(DEFAULT_HIDDEN_STATUSES),
         thresholds=dict(DEFAULT_THRESHOLDS),
         subtask_types=list(DEFAULT_SUBTASK_TYPES),
+        subtask_cutoff=DEFAULT_SUBTASK_CUTOFF,
         assignee_types=list(DEFAULT_ASSIGNEE_TYPES),
         developer_roles=list(DEFAULT_DEVELOPER_ROLES),
         disabled_flags=list(DEFAULT_DISABLED_FLAGS),
@@ -137,6 +147,8 @@ def load_config(db: Session) -> DeskConfig:
     ):
         if isinstance(stored.get(key), list):
             setattr(cfg, key, [str(s) for s in stored[key]])
+    if isinstance(stored.get("subtask_cutoff"), str):
+        cfg.subtask_cutoff = stored["subtask_cutoff"]
     if isinstance(stored.get("thresholds"), dict):
         for key, value in stored["thresholds"].items():
             if key in cfg.thresholds:
@@ -156,6 +168,37 @@ def save_config(db: Session, cfg: DeskConfig) -> None:
     else:
         db.add(AppSetting(id=str(uuid.uuid4()), key=SETTING_KEY, value=payload))
     db.commit()
+
+
+def subtasks_separate_from(cfg: DeskConfig) -> Optional[datetime]:
+    """Первый день квартала, с которого подзадача — отдельная работа.
+
+    None — отсечка не задана: подзадача всегда декомпозиция родителя.
+    """
+    parsed = parse_cutoff(cfg.subtask_cutoff)
+    if parsed is None:
+        return None
+    year, quarter = parsed
+    return datetime(year, 3 * quarter - 2, 1)
+
+
+def decomposition_only(cfg: DeskConfig, issue: Any) -> list:
+    """Условия запроса «потомок — декомпозиция родителя».
+
+    ``issue`` — модель задачи или её псевдоним. Отсечка не задана — условий
+    нет, потомки считаются все, как раньше. Задача без даты создания остаётся
+    декомпозицией: старые кварталы пересчитываться не должны.
+    """
+    cut = subtasks_separate_from(cfg)
+    if cut is None:
+        return []
+    return [
+        or_(
+            ~issue.issue_type.in_(cfg.subtask_types),
+            issue.jira_created_at.is_(None),
+            issue.jira_created_at < cut,
+        )
+    ]
 
 
 def group_of_status(cfg: DeskConfig, status: Optional[str]) -> str:

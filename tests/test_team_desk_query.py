@@ -479,3 +479,143 @@ def test_reviewed_flag_hidden_until_asked(db_session, seed_user):
     shown = build_overview(db_session, developer_ids=["acc-1"], show_reviewed=True)
     assert "stale" in shown["issues"][0]["flags"]
     assert shown["issues"][0]["reviewed"][0]["comment"] == "согласовано"
+
+
+# ── Подзадача — отдельная работа с квартала отсечки (по умолчанию 4 кв. 2026) ──
+
+OLD = datetime(2026, 9, 15)
+NEW = datetime(2026, 10, 15)
+
+
+def _family(db_session, child_created, **child_kw):
+    """Задача OS-70 (оценка 10 ч) и подзадача OS-71 без оценки; часы: 4 и 10."""
+    project = _project(db_session)
+    owner = _employee(db_session, "acc-1", "Шутов Сергей")
+    owner.role = "dev"
+    parent = _issue(
+        db_session, project, "OS-70",
+        developer_account_id="acc-1", developer_display_name="Шутов Сергей",
+        dev_est_hours=10.0, jira_created_at=OLD,
+    )
+    child_kw.setdefault("developer_account_id", "acc-1")
+    child_kw.setdefault("developer_display_name", "Шутов Сергей")
+    child = _issue(
+        db_session, project, "OS-71",
+        issue_type="Подзадача", parent_id=parent.id,
+        jira_created_at=child_created, **child_kw,
+    )
+    _worklog(db_session, parent, owner, 4.0)
+    _worklog(db_session, child, owner, 10.0)
+    db_session.commit()
+    return parent, child
+
+
+def _by_key(result):
+    return {r["key"]: r for r in result["issues"]}
+
+
+def test_new_subtask_is_separate_work(db_session):
+    """Создана с квартала отсечки — считается сама, в факт родителя не идёт."""
+    _family(db_session, NEW)
+
+    result = build_overview(db_session, developer_ids=["acc-1"])
+    rows = _by_key(result)
+    child, parent = rows["OS-71"], rows["OS-70"]
+
+    assert child["is_separate_subtask"] is True
+    assert child["is_subtask"] is False
+    assert child["is_standalone"] is True
+    assert child["fact_hours"] == 10.0
+    # оценку отдельной подзадаче не ставят, родитель у неё законный
+    assert "noest" not in child["flags"]
+    assert "orphan" not in child["flags"]
+
+    # 4 ч своих: с 10 ч подзадачи был бы перерасход оценки в 10 ч
+    assert parent["fact_hours"] == 4.0
+    assert "over" not in parent["flags"]
+    assert "childgap" not in parent["flags"]
+
+    dev = result["developers"][0]
+    assert dev["total_issues"] == 2
+    assert dev["fact_hours"] == 14.0
+    assert dev["est_hours"] == 10.0
+
+
+def test_old_subtask_stays_decomposition(db_session):
+    """Создана до квартала отсечки — прежние правила, цифры прошлого не едут."""
+    _family(db_session, OLD)
+
+    result = build_overview(db_session, developer_ids=["acc-1"])
+    rows = _by_key(result)
+    assert rows["OS-71"]["is_subtask"] is True
+    assert rows["OS-71"]["is_separate_subtask"] is False
+    assert rows["OS-71"]["is_standalone"] is False
+    assert rows["OS-70"]["fact_hours"] == 14.0
+    assert "over" in rows["OS-70"]["flags"]
+    assert "childgap" in rows["OS-70"]["flags"]
+    assert result["developers"][0]["total_issues"] == 1
+
+
+def test_empty_cutoff_keeps_every_subtask_as_decomposition(db_session):
+    from app.services.team_desk.config import load_config, save_config
+
+    cfg = load_config(db_session)
+    cfg.subtask_cutoff = ""
+    save_config(db_session, cfg)
+    _family(db_session, NEW)
+
+    rows = _by_key(build_overview(db_session, developer_ids=["acc-1"]))
+    assert rows["OS-71"]["is_subtask"] is True
+    assert rows["OS-71"]["is_separate_subtask"] is False
+    assert rows["OS-70"]["fact_hours"] == 14.0
+
+
+def test_decomposition_not_expected_after_cutoff(db_session):
+    """«Без декомпозиции» ждём только от задач, заведённых до отсечки."""
+    project = _project(db_session)
+    for key, created in (("OS-72", OLD), ("OS-73", NEW)):
+        _issue(
+            db_session, project, key,
+            developer_account_id="acc-1", developer_display_name="Шутов Сергей",
+            dev_est_hours=40.0, jira_created_at=created,
+        )
+    db_session.commit()
+
+    rows = _by_key(build_overview(db_session, developer_ids=["acc-1"]))
+    assert "decomp" in rows["OS-72"]["flags"]
+    assert "decomp" not in rows["OS-73"]["flags"]
+
+
+def test_done_subtasks_bring_back_only_decomposition(db_session):
+    """Закрытая отдельная подзадача в срез открытых не возвращается."""
+    project = _project(db_session)
+    parent = _issue(
+        db_session, project, "OS-74",
+        developer_account_id="acc-1", developer_display_name="Шутов Сергей",
+        dev_est_hours=8.0,
+    )
+    for key, created in (("OS-75", OLD), ("OS-76", NEW)):
+        _issue(
+            db_session, project, key,
+            issue_type="Подзадача", status="ГОТОВО", parent_id=parent.id,
+            developer_account_id="acc-1", developer_display_name="Шутов Сергей",
+            jira_created_at=created,
+        )
+    db_session.commit()
+
+    result = build_overview(db_session, developer_ids=["acc-1"])
+    assert sorted(_by_key(result)) == ["OS-74", "OS-75"]
+
+
+def test_subtask_without_developer_follows_parent(db_session):
+    """Поле «Разработчик» в подзадаче пустое — она числится за разработчиком
+    родителя, иначе под своей задачей её не видно."""
+    _family(db_session, NEW, developer_account_id=None, developer_display_name=None)
+
+    result = build_overview(db_session, developer_ids=["acc-1"])
+    child = _by_key(result)["OS-71"]
+    assert child["developer_id"] == "acc-1"
+    assert child["developer_name"] == "Шутов Сергей"
+    assert child["fact_hours"] == 10.0
+    # чужой разработчик родителя — подзадача в срез не попадает
+    assert build_overview(db_session, developer_ids=["acc-2"])["issues"] == []

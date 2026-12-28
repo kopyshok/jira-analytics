@@ -141,6 +141,19 @@ def test_without_estimate_counted_per_line(db_session):
     assert result["acc-1"]["assigned_without_estimate"] == 1
 
 
+def test_separate_subtask_is_not_missing_estimate(db_session):
+    """Подзадаче — отдельной работе оценку не ставят: ни счётчика, ни часов."""
+    row = _queue_row("К выполнению", None)
+    row["est_optional"] = True
+    result = queue_for_developers(
+        db_session, [row, _queue_row("К выполнению", None)],
+        employee_by_account={}, start=START, days=7,
+    )
+    assert result["acc-1"]["without_estimate"] == 1
+    assert result["acc-1"]["assigned_without_estimate"] == 1
+    assert result["acc-1"]["queue_hours"] == 0
+
+
 def test_rubber_issue_takes_daily_rate_for_window(db_session):
     """Резиновая задача: норма в день × дней настройки, а не весь остаток."""
     rows = [_queue_row("В РАБОТЕ", 80.0, rate=2.0)]

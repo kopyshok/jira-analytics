@@ -29,7 +29,15 @@ def _quarter_num(quarter: Union[int, str, None]) -> Optional[int]:
 def get_cutoff(db: Session) -> Optional[tuple[int, int]]:
     """(год, квартал) отсечки или None, если ОПЭ учитываем всегда."""
     row = db.query(AppSetting).filter(AppSetting.key == SETTING_KEY).one_or_none()
-    raw = (row.value or "").strip() if row else ""
+    return parse_cutoff(row.value if row else None)
+
+
+def parse_cutoff(value: Optional[str]) -> Optional[tuple[int, int]]:
+    """Квартал отсечки из строки вида ``2026Q4``; пусто или мусор — None.
+
+    Общий разбор для всех настроек «с какого квартала правило меняется».
+    """
+    raw = (value or "").strip()
     if "Q" not in raw.upper():
         return None
     year_part, _, quarter_part = raw.upper().partition("Q")

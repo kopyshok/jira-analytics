@@ -51,6 +51,11 @@ class IssueFacts:
     is_analysis: bool               # задача технического анализа
     is_orphan: bool = False         # подзадача, родителя которой нет в срезе
     alien_hours: float = 0.0        # часы других разработчиков в этой задаче
+    # Задача создана с квартала, когда подзадачи — уже отдельная работа:
+    # декомпозиции от неё никто не ждёт.
+    decomp_off: bool = False
+    # Подзадача — отдельная работа: считается сама, но оценку ей не ставят.
+    est_optional: bool = False
 
 
 def compute_flags(f: IssueFacts, cfg: DeskConfig) -> list[str]:
@@ -61,8 +66,9 @@ def compute_flags(f: IssueFacts, cfg: DeskConfig) -> list[str]:
 
     if f.est is None:
         # У технического анализа оценки разработки нет по определению —
-        # признак «нет оценки» на нём был бы шумом.
-        if not f.is_analysis:
+        # признак «нет оценки» на нём был бы шумом. То же у подзадачи,
+        # которая считается отдельной работой: оценку ей не ставят.
+        if not f.is_analysis and not f.est_optional:
             found.add("noest")
     else:
         if f.fact > f.est * (1 + t["overrun_pct"] / 100):
@@ -72,7 +78,11 @@ def compute_flags(f: IssueFacts, cfg: DeskConfig) -> list[str]:
         if not closed and f.fact == 0:
             found.add("nospent")
         if not f.is_subtask and not f.is_analysis:
-            if f.est > t["decomposition_hours"] and not f.has_children:
+            if (
+                f.est > t["decomposition_hours"]
+                and not f.has_children
+                and not f.decomp_off
+            ):
                 found.add("decomp")
             if f.has_children and (f.child_est_sum or 0) < f.est * (
                 1 - t["child_gap_pct"] / 100

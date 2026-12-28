@@ -962,8 +962,16 @@ def _adapter_stale_tasks(db: Session, desk: WorkDesk, year: int, quarter: int) -
 
     # Только листья. NOT EXISTS по индексу parent_id проверяет лишь кандидатов;
     # NOT IN по списку всех родителей перечитывал каждый раз всю таблицу задач.
+    # Подзадача — отдельная работа (настройка стола тимлида) задачу
+    # «нелистовой» не делает: это не декомпозиция.
+    from app.services.team_desk.config import decomposition_only, load_config
+
     child = aliased(Issue)
-    has_children = select(child.id).where(child.parent_id == Issue.id).exists()
+    has_children = (
+        select(child.id)
+        .where(child.parent_id == Issue.id, *decomposition_only(load_config(db), child))
+        .exists()
+    )
 
     base = (
         select(

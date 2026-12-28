@@ -129,6 +129,27 @@ def test_settings_disabled_flags_roundtrip(client):
     assert client.get("/api/v1/team-desk/settings").json()["disabled_flags"] == ["decomp"]
 
 
+def test_settings_subtask_cutoff(client):
+    """Квартал, с которого подзадача — отдельная работа: сохраняется, очищается,
+    мусор не принимается, а страница без поля правило не сбрасывает."""
+    url = "/api/v1/team-desk/settings"
+    cfg = client.get(url).json()
+    assert cfg["subtask_cutoff"] == "2026Q4"
+
+    cfg["subtask_cutoff"] = "2027Q1"
+    assert client.put(url, json=cfg).json()["subtask_cutoff"] == "2027Q1"
+
+    without_field = {k: v for k, v in cfg.items() if k != "subtask_cutoff"}
+    assert client.put(url, json=without_field).json()["subtask_cutoff"] == "2027Q1"
+
+    cfg["subtask_cutoff"] = "скоро"
+    assert client.put(url, json=cfg).status_code == 422
+
+    cfg["subtask_cutoff"] = ""
+    assert client.put(url, json=cfg).json()["subtask_cutoff"] == ""
+    assert client.get(url).json()["subtask_cutoff"] == ""
+
+
 def test_mark_and_unmark(client, testclient_db_session):
     issue = _issue(testclient_db_session)
 

@@ -408,6 +408,31 @@ def test_stale_tasks_split_and_filters(db_session, seed_employee):
     assert isinstance(row["days_idle"], int) and row["days_idle"] > 0
 
 
+def test_stale_tasks_separate_subtask_keeps_parent_leaf(db_session, seed_employee):
+    """Подзадача — отдельная работа (создана с квартала отсечки) задачу
+    «нелистовой» не делает; старая подзадача-декомпозиция — делает."""
+    proj = Project(id="p-os9", jira_project_id="8", key="OS", name="OS", synced_at=datetime.utcnow())
+    db_session.add(proj)
+    acct = seed_employee.jira_account_id
+    for key, child_created in (("OS-10", datetime(2026, 10, 15)), ("OS-20", datetime(2026, 9, 15))):
+        _stale_issue(
+            db_session, id=f"i-{key}", jira_issue_id=f"ji-{key}", key=key, summary=key,
+            project_id="p-os9", assignee_account_id=acct,
+            status_changed_at=datetime(2026, 1, 5, 9, 0),
+        )
+        _stale_issue(
+            db_session, id=f"i-{key}-sub", jira_issue_id=f"ji-{key}-sub", key=f"{key}1",
+            summary="Код-ревью", project_id="p-os9", issue_type="Подзадача",
+            parent_id=f"i-{key}", status="ГОТОВО", status_category="done",
+            jira_created_at=child_created,
+        )
+    db_session.commit()
+
+    desk = _make_desk(db_session, seed_employee.id)
+    out = _dispatch(db_session, desk, "stale_tasks")
+    assert [t["key"] for t in out["assigned"]] == ["OS-10"]
+
+
 def test_stale_tasks_sorted_oldest_first_and_top10(db_session, seed_employee):
     """Сортировка по дате касания (старые сверху), не больше 10."""
     proj = Project(id="p-pmd2", jira_project_id="9", key="PMD", name="PMD", synced_at=datetime.utcnow())

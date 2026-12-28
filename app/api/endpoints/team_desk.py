@@ -63,6 +63,12 @@ def put_settings(
             hidden_statuses=payload.hidden_statuses,
             thresholds=payload.thresholds,
             subtask_types=payload.subtask_types,
+            # Страница, открытая до обновления, поля не знает — правило не трогаем.
+            subtask_cutoff=(
+                load_config(db).subtask_cutoff
+                if payload.subtask_cutoff is None
+                else payload.subtask_cutoff
+            ),
             assignee_types=payload.assignee_types,
             developer_roles=payload.developer_roles,
             disabled_flags=[f for f in payload.disabled_flags if f in FLAG_ORDER],
@@ -147,6 +153,7 @@ def get_overview(
                 "is_standalone": row["is_standalone"],
                 "assigned_to_owner": row["assigned_to_owner"],
                 "daily_rate": row["daily_rate"],
+                "est_optional": row["is_separate_subtask"],
             }
             for row in result["issues"]
         ],

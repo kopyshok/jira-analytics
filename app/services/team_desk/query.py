@@ -4,11 +4,17 @@ import statistics
 from datetime import date, datetime, time
 from typing import Optional
 
-from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.models import Employee, Issue, TeamDeskDailyRate, Worklog
-from app.services.team_desk.config import DeskConfig, group_of_status, load_config
+from app.services.team_desk.config import (
+    DeskConfig,
+    decomposition_only,
+    group_of_status,
+    load_config,
+    subtasks_separate_from,
+)
 from app.services.team_desk.flags import IssueFacts, compute_flags, flag_signature
 from app.services.team_desk.marks import active_marks
 
@@ -32,9 +38,12 @@ def _days_in_status(issue: Issue, today: datetime) -> int:
 
 
 def _hours_by_person(
-    db: Session, issue_ids: list[str]
+    db: Session, cfg: DeskConfig, issue_ids: list[str]
 ) -> tuple[dict[str, list[tuple]], dict[str, list[tuple]]]:
     """Часы по людям: (списанные в саму задачу, списанные в её подзадачи).
+
+    Подзадача, которая считается отдельной работой, в часы родителя не идёт:
+    её факт — её собственный.
 
     Каждая запись — кортеж «учётная запись, имя, роль, часы». Роль нужна, чтобы
     отделить работу разработчика от часов тестировщиков и аналитиков: раздел про
@@ -68,7 +77,7 @@ def _hours_by_person(
         )
         .join(Worklog, Worklog.issue_id == Issue.id)
         .join(Employee, Employee.id == Worklog.employee_id)
-        .filter(Issue.parent_id.in_(issue_ids))
+        .filter(Issue.parent_id.in_(issue_ids), *decomposition_only(cfg, Issue))
         .group_by(
             Issue.parent_id, Employee.jira_account_id,
             Employee.display_name, Employee.role,
@@ -88,8 +97,25 @@ def _hours_by_person(
 
 
 def _owner_conditions(cfg: DeskConfig, developer_ids: list[str]) -> list:
-    """Чьи задачи берём: поле «Разработчик» плюс тех. анализ по исполнителю."""
-    conditions = [Issue.developer_account_id.in_(developer_ids)]
+    """Чьи задачи берём: поле «Разработчик» плюс тех. анализ по исполнителю.
+
+    Подзадача без своего «Разработчика» числится за разработчиком родителя:
+    иначе под своей задачей её не видно вовсе.
+    """
+    conditions: list = [Issue.developer_account_id.in_(developer_ids)]
+    if cfg.subtask_types:
+        parent = aliased(Issue)
+        conditions.append(
+            and_(
+                Issue.issue_type.in_(cfg.subtask_types),
+                Issue.developer_account_id.is_(None),
+                Issue.parent_id.in_(
+                    select(parent.id).where(
+                        parent.developer_account_id.in_(developer_ids)
+                    )
+                ),
+            )
+        )
     if cfg.assignee_types:
         conditions.append(
             and_(
@@ -144,7 +170,9 @@ def _done_subtasks(
 
     Родитель в работе, вся декомпозиция закрыта — без этого добора он выглядит
     неразбитым. В счётчики и часы такие строки не идут: подзадача не
-    самостоятельна, а её часы давно приплюсованы к родителю.
+    самостоятельна, а её часы давно приплюсованы к родителю. Подзадачи,
+    которые считаются отдельной работой, сюда не добираются: закрытая
+    отдельная задача в срез открытых не входит.
     """
     closed = cfg.status_groups.get("done", [])
     if not parent_ids or not closed or not cfg.subtask_types:
@@ -153,6 +181,7 @@ def _done_subtasks(
         Issue.parent_id.in_(parent_ids),
         Issue.issue_type.in_(cfg.subtask_types),
         Issue.status.in_(closed),
+        *decomposition_only(cfg, Issue),
         # Свой же состав: иначе в сводке всплывёт карточка постороннего
         # человека с нулём задач.
         or_(*_owner_conditions(cfg, developer_ids)),
@@ -162,19 +191,42 @@ def _done_subtasks(
     return query.all()
 
 
-def _child_estimates(db: Session, issue_ids: list[str]) -> tuple[dict, dict]:
-    """Сумма оценок и количество подзадач по родителям."""
+def _child_estimates(
+    db: Session, cfg: DeskConfig, issue_ids: list[str]
+) -> tuple[dict, dict]:
+    """Сумма оценок и количество подзадач-декомпозиции по родителям."""
     if not issue_ids:
         return {}, {}
     rows = (
         db.query(Issue.parent_id, func.sum(Issue.dev_est_hours), func.count(Issue.id))
-        .filter(Issue.parent_id.in_(issue_ids))
+        .filter(Issue.parent_id.in_(issue_ids), *decomposition_only(cfg, Issue))
         .group_by(Issue.parent_id)
         .all()
     )
     est_sum = {parent_id: float(total or 0) for parent_id, total, _ in rows}
     counts = {parent_id: int(count or 0) for parent_id, _, count in rows}
     return est_sum, counts
+
+
+def _parent_developers(
+    db: Session, cfg: DeskConfig, issues: list[Issue]
+) -> dict[str, tuple[Optional[str], Optional[str]]]:
+    """«Разработчик» родителя — для подзадач, у которых своё поле пустое."""
+    need = {
+        i.parent_id
+        for i in issues
+        if i.parent_id
+        and not i.developer_account_id
+        and i.issue_type in cfg.subtask_types
+    }
+    if not need:
+        return {}
+    rows = (
+        db.query(Issue.id, Issue.developer_account_id, Issue.developer_display_name)
+        .filter(Issue.id.in_(need))
+        .all()
+    )
+    return {parent_id: (account, name) for parent_id, account, name in rows if account}
 
 
 def _daily_rates(db: Session, issue_ids: list[str]) -> dict[str, float]:
@@ -220,8 +272,10 @@ def build_overview(
         issues += [i for i in extra if i.id not in known]
     ids = [i.id for i in issues]
     id_set = set(ids)
-    own_hours, child_hours = _hours_by_person(db, ids)
-    child_est, child_count = _child_estimates(db, ids)
+    own_hours, child_hours = _hours_by_person(db, cfg, ids)
+    child_est, child_count = _child_estimates(db, cfg, ids)
+    parent_devs = _parent_developers(db, cfg, issues)
+    separate_from = subtasks_separate_from(cfg)
     daily_rates = _daily_rates(db, ids)
     queue_statuses = set(cfg.queue_statuses)
     dev_roles = set(cfg.developer_roles)
@@ -231,17 +285,33 @@ def build_overview(
     for issue in issues:
         group = group_of_status(cfg, issue.status)
         is_analysis = issue.issue_type in cfg.assignee_types
-        is_subtask = issue.issue_type in cfg.subtask_types
+        subtask_type = issue.issue_type in cfg.subtask_types
+        # Создана с квартала отсечки: подзадачами уже не декомпозируют.
+        is_new = bool(
+            separate_from
+            and issue.jira_created_at
+            and issue.jira_created_at >= separate_from
+        )
+        # Новая подзадача — отдельная работа: считается сама, как любая задача.
+        is_separate = subtask_type and is_new
+        is_subtask = subtask_type and not is_separate
         is_orphan = is_subtask and (
             not issue.parent_id or issue.parent_id not in id_set
         )
-        # У тех. анализа поле «Разработчик» пустое — там владелец это исполнитель.
-        owner_id = issue.developer_account_id or (
-            issue.assignee_account_id if is_analysis else None
-        )
-        owner_name = issue.developer_display_name or (
-            issue.assignee_display_name if is_analysis else None
-        )
+        if issue.developer_account_id:
+            owner_id: Optional[str] = issue.developer_account_id
+            owner_name: Optional[str] = issue.developer_display_name
+        elif is_analysis:
+            # У тех. анализа поле «Разработчик» пустое — владелец это исполнитель.
+            owner_id, owner_name = (
+                issue.assignee_account_id, issue.assignee_display_name
+            )
+        elif subtask_type:
+            owner_id, owner_name = parent_devs.get(
+                issue.parent_id or "", (None, None)
+            )
+        else:
+            owner_id, owner_name = None, None
 
         # Факт — часы ВЛАДЕЛЬЦА: в самой задаче и в её подзадачах. Часы
         # тестировщиков и аналитиков в разделе не участвуют вовсе — тимлид
@@ -276,6 +346,8 @@ def build_overview(
             is_subtask=is_subtask,
             is_analysis=is_analysis,
             is_orphan=is_orphan,
+            decomp_off=is_new,
+            est_optional=is_separate,
         )
         flags = compute_flags(facts, cfg)
         for flag in flags:
@@ -306,9 +378,13 @@ def build_overview(
                 "release": issue.release,
                 "is_analysis": is_analysis,
                 "is_subtask": facts.is_subtask,
-                # Самостоятельная задача = не подзадача либо подзадача-сирота.
-                # Только такие идут в счётчики, часы и очередь: оценка подзадачи
-                # уже сидит в родителе и задваивать её нельзя.
+                # Подзадача, которая считается отдельной работой: в списке
+                # стоит под родителем, но в счётчики идёт сама.
+                "is_separate_subtask": is_separate,
+                # Самостоятельная задача = не подзадача-декомпозиция либо
+                # подзадача-сирота. Только такие идут в счётчики, часы и
+                # очередь: оценка подзадачи-декомпозиции уже сидит в родителе
+                # и задваивать её нельзя.
                 "is_standalone": not facts.is_subtask or is_orphan,
                 # Исполнитель в Jira: пока задача на РП или тимлиде, работать
                 # по ней разработчик ещё не может — вторая строка очереди

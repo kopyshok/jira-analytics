@@ -18,6 +18,14 @@ class DeskSettings(BaseModel):
     )
     thresholds: dict[str, float]
     subtask_types: list[str]
+    subtask_cutoff: Optional[str] = Field(
+        None,
+        pattern=r"^(\d{4}Q[1-4])?$",
+        description=(
+            "С какого квартала подзадача — отдельная работа («2026Q4»); "
+            "пустая строка — всегда декомпозиция; не передано — не менять"
+        ),
+    )
     assignee_types: list[str]
     developer_roles: list[str] = Field(
         default_factory=lambda: ["dev"], description="Роли, попадающие в срез"

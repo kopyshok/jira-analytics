@@ -59,3 +59,24 @@ def test_defaults_know_jira_dc_statuses():
     for status in ("Сделать", "IDEA BACKLOG", "APPROVED IDEA BACKLOG", "Hold"):
         assert status in DEFAULT_STATUS_GROUPS["todo"]
     assert {"IDEA BACKLOG", "APPROVED IDEA BACKLOG"} <= set(DEFAULT_HIDDEN_STATUSES)
+
+
+def test_subtask_cutoff_default_and_reload(db_session):
+    """Подзадача — отдельная работа с 4 кв. 2026; пусто — всегда декомпозиция."""
+    from datetime import datetime
+
+    from app.services.team_desk.config import subtasks_separate_from
+
+    cfg = load_config(db_session)
+    assert cfg.subtask_cutoff == "2026Q4"
+    assert subtasks_separate_from(cfg) == datetime(2026, 10, 1)
+
+    cfg.subtask_cutoff = ""
+    save_config(db_session, cfg)
+    reloaded = load_config(db_session)
+    assert reloaded.subtask_cutoff == ""
+    assert subtasks_separate_from(reloaded) is None
+
+    reloaded.subtask_cutoff = "2027Q1"
+    save_config(db_session, reloaded)
+    assert subtasks_separate_from(load_config(db_session)) == datetime(2027, 1, 1)

@@ -106,9 +106,12 @@ def queue_for_developers(
             # Оценка обязательна для любой задачи, в том числе «резиновой»:
             # счётчик остаётся сигналом дисциплины, даже когда норма уже даёт
             # часы в очередь.
-            bucket["without_estimate"] += 1
-            if assigned:
-                bucket["assigned_without_estimate"] += 1
+            # Подзадаче — отдельной работе оценку не ставят: в счётчик
+            # «без оценки» она не идёт, и часов в очередь не даёт.
+            if not row.get("est_optional"):
+                bucket["without_estimate"] += 1
+                if assigned:
+                    bucket["assigned_without_estimate"] += 1
             if not rate:
                 continue
         done = float(row.get("fact_hours") or 0)

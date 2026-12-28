@@ -104,3 +104,16 @@ def test_disabled_flag_is_not_computed():
     assert "decomp" not in compute_flags(facts(est=24), cfg)
     # Остальные признаки той же задачи продолжают работать.
     assert "nospent" in compute_flags(facts(est=24), cfg)
+
+
+def test_separate_subtask_needs_no_estimate():
+    """Подзадача — отдельная работа: оценку не ставят, остальное как у задачи."""
+    got = compute_flags(facts(est=None, est_optional=True, days_in_status=9), CFG)
+    assert got == ["stale"]
+
+
+def test_decomposition_not_expected_when_switched_off():
+    assert "decomp" not in compute_flags(facts(est=24, decomp_off=True), CFG)
+    # недооценённые старые подзадачи остаются замечанием
+    assert "childgap" in compute_flags(
+        facts(est=42, has_children=True, child_est_sum=0, decomp_off=True), CFG)
