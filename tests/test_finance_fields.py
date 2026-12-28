@@ -174,12 +174,15 @@ def test_export_has_finance_columns_in_both_tables(db_session):
 
     wb = load_workbook(BytesIO(ScenarioXlsxExporter(db, "sc").build()))
     assert wb.sheetnames == ["Сводка", "Вошло и не вошло", "Справочник"]
-    rows = list(wb["Вошло и не вошло"].values)
+    ws = wb["Вошло и не вошло"]
+    rows = list(ws.values)
     headers = list(rows[1])
     # Финансовые колонки — после часов, перед текстовыми.
     assert headers[9:13] == ["План, ч", "Стоимость разработки", "Окупаемость проекта, год", "Цели"]
     assert "Стоимость анализа" not in headers
     cost, payback = headers.index("Стоимость разработки"), headers.index("Окупаемость проекта, год")
+    # Целая сумма без висящей запятой («1 500 000,00», а не «1 500 000,»).
+    assert (ws.cell(3, cost + 1).number_format, ws.cell(3, payback + 1).number_format) == ("#,##0.00", "0.0#")
 
     by_title = {row[1]: row for row in rows if row[1]}
     assert (by_title["Вошёл"][cost], by_title["Вошёл"][payback]) == (1500000, 2.5)

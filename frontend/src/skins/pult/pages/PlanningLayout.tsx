@@ -45,7 +45,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
     updateAppearance, liftIncluded, financeFields, financeOn, financeColumns, approve, revert, rowCount, includedCount,
     personSort, setPersonSort, quarterInt, resourceBase, resourceSummary, isDraft, isApproved, deficit,
     hasSubgroups, ungrouped, neighborsTakenIds, onlyNeighborsTaken, setOnlyNeighborsFor,
-    handleApprove, handleRevert, handleDelete, handleTeamChange, handleRename, scenarioOptions, gridTemplate, gridGap,
+    handleApprove, handleRevert, handleDelete, handleTeamChange, handleRename, scenarioOptions, gridTemplate, gridGap, gridMinWidth,
   } = p;
 
   const sortHead = (key: PersonSortKey, label: string) => {
@@ -364,7 +364,7 @@ export default function PultPlanningLayout({ p }: { p: PlanningPageState }) {
               {allocLoading ? (
                 <div className="pm-empty"><Spin /></div>
               ) : (
-                <div className="sc-grid" style={{ minWidth: 1180 + financeColumns.length * (130 + gridGap) }}>
+                <div className="sc-grid" style={{ minWidth: gridMinWidth }}>
                   <div className="sc-grid-head" style={{ display: 'grid', gridTemplateColumns: gridTemplate, columnGap: gridGap }}>
                     <span aria-hidden />
                     <span className="sc-c">Вкл</span>

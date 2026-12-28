@@ -616,6 +616,7 @@ function usePlanningPage() {
     })),
     [scenarios],
   );
+  const gridTemplate = (hasSubgroups ? GRID_WITH_SUBGROUP : GRID) + FINANCE_COLUMN.repeat(financeColumns.length);
 
   return {
     navigate,
@@ -698,7 +699,8 @@ function usePlanningPage() {
     handleTeamChange,
     handleRename,
     scenarioOptions,
-    gridTemplate: (hasSubgroups ? GRID_WITH_SUBGROUP : GRID) + FINANCE_COLUMN.repeat(financeColumns.length),
+    gridTemplate,
+    gridMinWidth: gridMinWidth(gridTemplate),
     gridGap: GRID_GAP,
   };
 }
@@ -763,6 +765,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
     handleRename,
     scenarioOptions,
     gridTemplate,
+    gridMinWidth,
   } = p;
   const [rightColumnEl, setRightColumnEl] = useState<HTMLDivElement | null>(null);
   const rightColumnHeight = useStickyViewportHeight(rightColumnEl, 72);
@@ -1084,7 +1087,7 @@ function AuroraPlanningLayout({ p }: { p: PlanningPageState }) {
                   />
                 )}
                 <div style={{ overflowX: 'auto' }}>
-                <div style={{ minWidth: gridMinWidth(gridTemplate) }}>
+                <div style={{ minWidth: gridMinWidth }}>
                 <div
                   style={{
                     display: 'grid',

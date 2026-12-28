@@ -1010,7 +1010,8 @@ class ScenarioXlsxExporter:
                     if included and kind == "total":
                         c.fill = PatternFill("solid", fgColor="EFF6FF")
                 elif kind in ("money", "number"):
-                    c.number_format = "#,##0.##"
+                    # «#,##0.##» оставляет у целого числа висящую запятую.
+                    c.number_format = "#,##0.00" if kind == "money" else "0.0#"
                     c.alignment = _Style.RIGHT
                 elif not included and kind in ("title", "goals"):
                     c.font = _Style.EXCLUDED_FONT
@@ -1038,7 +1039,7 @@ class ScenarioXlsxExporter:
             else:
                 c.value = ""
                 continue
-            c.number_format = "#,##0.##" if kind == "money" else "#,##0.#"
+            c.number_format = "#,##0.00" if kind == "money" else "#,##0.#"
             c.alignment = _Style.RIGHT
 
         _stamp_row_borders(ws, [(first, total_row - 1, len(headers))])
