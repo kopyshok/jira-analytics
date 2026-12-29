@@ -57,14 +57,14 @@ import { defaultScenario, scenarioLabel, scenarioStorageKey } from '../utils/sce
 import { useStickyViewportHeight } from '../hooks/useStickyViewportHeight';
 import { useSkin } from '../contexts/ThemeContext';
 import BacklogSections from '../components/planning/BacklogSections';
-import { ScenarioResults } from '../components/planning/QuarterResults';
+import { ScenarioResults } from '../components/planning/QuarterResultsLazy';
 import CapacityDriftIndicator from '../components/planning/CapacityDriftIndicator';
 import PultPlanningLayout from '../skins/pult/pages/PlanningLayout';
 import { downloadScenarioXlsx } from '../api/exports';
 import { trackAction } from '../lib/usage/track';
 import { DARK_THEME, FONTS } from '../utils/constants';
 import { useRoles } from '../hooks/useRoles';
-import { useFinanceFields, useJiraBaseUrl } from '../hooks/useSettings';
+import { useFinanceFields, useJiraBaseUrl, useQuarterResultsEnabled } from '../hooks/useSettings';
 import type { FinanceFieldInfo } from '../api/uiConfig';
 import { computeDeficitByRole, demandByAssigneeRole, reorderVisibleIds, scenarioRows, visibleAllocations } from '../utils/planning';
 import { sectionId, SHARED, teamGroupFilter } from '../utils/projectGroups';
@@ -261,7 +261,9 @@ function usePlanningPage() {
   );
 
   const isDraft = scenario?.status === 'draft';
-  const quarterResults = useQuarterResults(scenarioId, scenario?.team, isDraft);
+  // Показ результатов квартала выключен — не запрашиваем их и утверждаем без окна сдачи.
+  const resultsOn = useQuarterResultsEnabled();
+  const quarterResults = useQuarterResults(resultsOn ? scenarioId : null, scenario?.team, isDraft);
   const isApproved = scenario?.status === 'approved';
 
   const deficit = useMemo(() => {
@@ -517,7 +519,7 @@ function usePlanningPage() {
       notification.warning({ title: 'Дождитесь сохранения отметок перед утверждением' });
       return;
     }
-    const rows = quarterResults.data;
+    const rows = resultsOn ? quarterResults.data : {};
     if (!rows || quarterResults.isError || quarterResults.isFetching) {
       notification.warning({ title: quarterResults.error?.message ?? 'Дождитесь загрузки результатов квартала' });
       return;
@@ -603,6 +605,7 @@ function usePlanningPage() {
   return {
     navigate,
     quarterResults,
+    resultsOn,
     approval,
     setApproval,
     scenarioId,

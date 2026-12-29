@@ -16,6 +16,7 @@ from app.core.auth_deps import get_current_user, require_admin
 from app.database import get_db
 from app.models.app_setting import AppSetting
 from app.models.user import User
+from app.services import quarter_results
 from app.services.finance_fields import enabled_fields
 from app.services.jira_migration.state import STATE_PENDING, get_migration_state
 
@@ -109,6 +110,15 @@ def get_finance_fields(
 ):
     """Финансовые колонки сценария: поля, для которых в настройках выбрано поле Jira."""
     return [FinanceFieldResponse(key=f.key, label=f.label, summable=f.summable) for f in enabled_fields(db)]
+
+
+@router.get("/quarter-results")
+def get_quarter_results_switch(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> dict:
+    """Показывать ли результаты квартала: пока выключено, экраны их не запрашивают."""
+    return {"enabled": quarter_results.enabled(db)}
 
 
 @router.put("/hidden-sections", response_model=HiddenSectionsResponse)

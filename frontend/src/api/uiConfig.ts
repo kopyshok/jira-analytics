@@ -27,6 +27,10 @@ export interface FinanceFieldInfo {
 export const getFinanceFields = (): Promise<FinanceFieldInfo[]> =>
   api.get<FinanceFieldInfo[]>('/ui-config/finance-fields');
 
+/** Показ результатов квартала: включает администратор в «Настройки → Планирование». */
+export const getQuarterResultsSwitch = (): Promise<{ enabled: boolean }> =>
+  api.get<{ enabled: boolean }>('/ui-config/quarter-results');
+
 export interface JiraMigrationStateResponse {
   state: 'pending' | 'done';
   sync_blocked: boolean;

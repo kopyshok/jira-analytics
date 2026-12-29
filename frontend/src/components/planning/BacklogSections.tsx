@@ -6,7 +6,7 @@ import BacklogAllocRow, { AllocationPeople, type BacklogAllocRowProps } from './
 import SubgroupSectionHeader from './SubgroupSectionHeader';
 import ProjectGroupRow from './ProjectGroupRow';
 import CategoriesLink from './CategoriesLink';
-import { ResultButton } from './QuarterResults';
+import { ResultButton } from './QuarterResultsLazy';
 import { DARK_THEME } from '../../utils/constants';
 import { Link } from 'react-router';
 import { ArrowRightOutlined } from '@ant-design/icons';
@@ -101,6 +101,7 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
   // В строке проекта: оценка команды и переход к его эпикам в «Целевых задачах».
   const estimateButton = estimate.button;
   const resultError = p.quarterResults.error;
+  const resultsOn = p.resultsOn;
   const projectAction = useCallback((a: AllocationResponse, result?: QuarterResult) => {
     if (!a.project_priority || !a.jira_key) return undefined;
     const row = { jira_key: a.jira_key, title: a.title, project_priorities: { [team]: null },
@@ -116,11 +117,11 @@ export default function BacklogSections({ p }: { p: PlanningPageState }) {
             void setPeriod({ year, quarter });
           }
         }}>Целевые задачи <ArrowRightOutlined /></Link>
-      {a.included && scenarioId &&
+      {resultsOn && a.included && scenarioId &&
         <ResultButton key={scenarioId + a.id + isDraft} scenarioId={scenarioId} allocId={a.id}
           row={result} draft={isDraft} team={team} error={resultError} />}
     </>;
-  }, [team, estimateButton, period, setPeriod, year, quarter, scenarioId, isDraft, resultError]);
+  }, [team, estimateButton, period, setPeriod, year, quarter, scenarioId, isDraft, resultError, resultsOn]);
   return (
   <DndContext
     collisionDetection={closestCenter}

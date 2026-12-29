@@ -7,13 +7,23 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.models import BacklogItem, Issue, PlanningScenario, ProjectStage, ScenarioAllocation
+from app.models import AppSetting, BacklogItem, Issue, PlanningScenario, ProjectStage, ScenarioAllocation
 from app.models.base import generate_uuid
 from app.services import opo_policy
 from app.services.backlog_service import CANCEL_STATUSES, is_cancel_like
 from app.services.plan_common import quarter_bounds
 from app.services.project_stages import _initiative, _participates, project_period
 from app.services.stage_rules import EPICS, resolved
+
+
+# Показ результатов квартала: «Настройки → Планирование». Без записи — выключен.
+SETTING_KEY = "planning_quarter_results"
+
+
+def enabled(db: Session) -> bool:
+    """Пока показ выключен, результаты не читаются, не считаются и не меняются; сохранённые лежат как есть."""
+    value = db.query(AppSetting.value).filter(AppSetting.key == SETTING_KEY).scalar()
+    return (value or "").strip().lower() == "true"
 
 
 class ResultInput(BaseModel):
@@ -98,7 +108,7 @@ def _progress(result: dict, options: dict, end: date) -> dict:
 
 def scenario_results(db: Session, plan: PlanningScenario) -> dict:
     period = project_period(plan)
-    if not plan.team or not period:
+    if not plan.team or not period or not enabled(db):
         return {}
     start, end = quarter_bounds(*period)
     rows = _rows(db, plan)
@@ -128,6 +138,8 @@ def _record(team: str, goal: str, ids: list[str], late: str | None = None) -> di
 
 def save_result(db: Session, plan: PlanningScenario, alloc_id: str, data: ResultInput) -> None:
     """После утверждения сдачу можно назначить и дополнить этапами, но не снять. Часы и снимок не меняются."""
+    if not enabled(db):
+        raise HTTPException(409, "Результаты квартала выключены в настройках планирования")
     approved = plan.status == "approved"
     period = project_period(plan)
     if not period or not plan.team or plan.team != data.team or data.approved != approved:
@@ -164,7 +176,8 @@ def save_result(db: Session, plan: PlanningScenario, alloc_id: str, data: Result
 def prepare_approval(db: Session, plan: PlanningScenario, versions: dict | None) -> None:
     """Проверяем состав перед записью снимка. Не назначаем обязательства автоматически."""
     period = project_period(plan)
-    if not plan.team or not period:
+    # Показ выключен: план утверждается без проверки сдачи, сохранённые отметки не трогаем.
+    if not plan.team or not period or not enabled(db):
         return
     rows = _rows(db, plan)
     current = {a.id: (a.quarter_result or {}).get("version") for a, _ in rows}
@@ -181,6 +194,8 @@ def prepare_approval(db: Session, plan: PlanningScenario, versions: dict | None)
 
 def dashboard_results(db: Session, allocations: list, teams: dict, year: int, quarter: int) -> dict:
     """Одна инициатива может иметь разные результаты команд. Текст цели в сводку не передаём."""
+    if not enabled(db):
+        return {}
     start, end = quarter_bounds(year, quarter)
     rows = [(a.backlog_item.issue_id, a.quarter_result) for a in allocations
             if a.quarter_result and a.backlog_item and a.quarter_result["team"] == teams[a.scenario_id]]

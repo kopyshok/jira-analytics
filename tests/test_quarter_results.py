@@ -8,9 +8,10 @@ from fastapi.testclient import TestClient
 from app.core.auth_deps import get_current_user
 from app.database import get_db
 from app.main import app
-from app.models import BacklogItem, Issue, PlanningScenario, Project, ScenarioAllocation
+from app.models import AppSetting, BacklogItem, Issue, PlanningScenario, Project, ScenarioAllocation
 from app.models.scenario_allocation_snapshot import ScenarioAllocationSnapshot
 from app.models.user import UserRole
+from app.services import quarter_results
 from app.services.analytics_service import AnalyticsService
 
 BASE = "/api/v1/planning/scenarios/plan"
@@ -22,6 +23,8 @@ GOAL = "Заказчик может оформить возврат"
 def plan(testclient_db_session):
     db = testclient_db_session
     db.add(Project(id="pr", key="T", jira_project_id="jp", name="Test"))
+    # Показ результатов включён: без записи в настройках он выключен.
+    db.add(AppSetting(key=quarter_results.SETTING_KEY, value="true"))
     db.flush()
     for key, team, kind in [("P", "B", None), ("E", "A", "delivery"), ("F", "A", "delivery"),
                             ("X", "B", "delivery"), ("D", "A", "discovery")]:
@@ -222,3 +225,66 @@ def test_set_delivery_after_approval(plan):
     db.get(ScenarioAllocation, "row").quarter_result = None
     db.commit()
     assert save(client, ["E"], goal="", approved=True, version=None).status_code == 409
+
+
+def hide(db, monkeypatch):
+    """Выключить показ. Отбор строк и расчёт этапов после этого вызывать нельзя."""
+    db.query(AppSetting).filter(AppSetting.key == quarter_results.SETTING_KEY).delete()
+    db.commit()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("результаты квартала считаются при выключенном показе")
+
+    monkeypatch.setattr(quarter_results, "_rows", forbidden)
+    monkeypatch.setattr(quarter_results, "_stages", forbidden)
+
+
+def test_hidden_results_are_not_computed_and_marks_survive(plan, monkeypatch):
+    client, db = plan
+    assert save(client, ["E"]).is_success
+    mark = dict(db.get(ScenarioAllocation, "row").quarter_result)
+    hide(db, monkeypatch)
+
+    assert client.get("/api/v1/ui-config/quarter-results").json() == {"enabled": False}
+    assert client.get(URL).json() == {}
+    assert save(client, ["F"], version=mark["version"]).status_code == 409
+    # Утверждение без окна сдачи: версий результатов нет, отметка лежит как была.
+    assert client.post(BASE + "/approve").is_success
+    assert db.get(ScenarioAllocation, "row").quarter_result == mark
+    assert db.query(ScenarioAllocationSnapshot).one().quarter_result == mark
+    dash = AnalyticsService(db).get_dashboard_projects(2025, 1, teams=["A"])
+    assert [p.issue_key for p in dash.projects] == ["P"] and dash.projects[0].quarter_results == []
+    # Правка утверждённого сценария и возврат в черновик работают как раньше.
+    assert client.patch(BASE, json={"name": "Новое имя"}).is_success
+    assert client.post(BASE + "/revert-to-draft").is_success
+    assert client.post(BASE + "/approve").is_success
+    assert db.get(ScenarioAllocation, "row").quarter_result == mark
+
+    # Включили обратно: прежняя отметка на месте, расчёт снова работает.
+    monkeypatch.undo()
+    assert client.put("/api/v1/settings/generic",
+                      json={"key": quarter_results.SETTING_KEY, "value": "true"}).is_success
+    assert client.get("/api/v1/ui-config/quarter-results").json() == {"enabled": True}
+    row = client.get(URL).json()["row"]
+    assert (row["mode"], row["ids"], row["status"]) == ("deliver", ["E"], "missed")
+    dash = AnalyticsService(db).get_dashboard_projects(2025, 1, teams=["A"])
+    assert dash.projects[0].quarter_results[0]["status"] == "missed"
+
+
+def test_plan_approved_while_hidden_has_no_commitments(plan, monkeypatch):
+    client, db = plan
+    hide(db, monkeypatch)
+    # Версии от устаревшей страницы не мешают: при выключенном показе они не сверяются.
+    assert client.post(BASE + "/approve", json={"result_versions": {}}).is_success
+    assert db.get(ScenarioAllocation, "row").quarter_result is None
+    assert db.query(ScenarioAllocationSnapshot).one().quarter_result is None
+
+    monkeypatch.undo()
+    db.add(AppSetting(key=quarter_results.SETTING_KEY, value="true"))
+    db.commit()
+    # Как у прежних планов: сдачу задним числом не назначить, только через новое утверждение.
+    assert client.get(URL).json()["row"]["status"] == "legacy"
+    assert save(client, ["E"], approved=True).status_code == 409
+    assert client.post(BASE + "/revert-to-draft").is_success
+    assert client.post(BASE + "/approve").is_success
+    assert client.get(URL).json()["row"]["status"] == "work"

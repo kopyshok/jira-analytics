@@ -4,7 +4,7 @@ import {
   getConfluenceSettings, saveConfluenceSettings, testConfluenceConnection,
   getTokenRenewal, getSsoSettings, saveSsoSettings, testSsoSettings,
 } from '../api/settings';
-import { getFinanceFields, getJiraBaseUrl, getJiraMigrationState } from '../api/uiConfig';
+import { getFinanceFields, getJiraBaseUrl, getJiraMigrationState, getQuarterResultsSwitch } from '../api/uiConfig';
 import { jiraBrowseUrl } from '../utils/jiraLinks';
 
 export function useJiraSettings() {
@@ -30,6 +30,15 @@ export function useFinanceFields() {
     queryFn: getFinanceFields,
     staleTime: 5 * 60_000,
   });
+}
+
+/** Показ результатов квартала. Пока ответа нет — выключен: экраны их не запрашивают. */
+export function useQuarterResultsEnabled(): boolean {
+  return useQuery({
+    queryKey: ['ui-config', 'quarter-results'],
+    queryFn: getQuarterResultsSwitch,
+    staleTime: 5 * 60_000,
+  }).data?.enabled ?? false;
 }
 
 /** Функция «ключ задачи → ссылка в Jira» по адресу из настроек. */

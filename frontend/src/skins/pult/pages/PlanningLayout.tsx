@@ -2,7 +2,7 @@ import { OrphanWarning } from '../../../components/ProjectStages';
 import { Alert, Button, Empty, Popconfirm, Select, Spin, Switch, Tooltip, Typography } from 'antd';
 import { DeleteOutlined } from '@ant-design/icons';
 import BacklogSections from '../../../components/planning/BacklogSections';
-import { ScenarioResults } from '../../../components/planning/QuarterResults';
+import { ScenarioResults } from '../../../components/planning/QuarterResultsLazy';
 import CapacityDriftIndicator from '../../../components/planning/CapacityDriftIndicator';
 import PlanningCapacityPanel from '../../../components/planning/PlanningCapacityPanel';
 import ScenarioCreateModal from '../../../components/planning/ScenarioCreateModal';

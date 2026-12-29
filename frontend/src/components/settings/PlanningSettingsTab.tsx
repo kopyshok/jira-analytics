@@ -8,6 +8,7 @@ import { invalidateForEntities } from '../../hooks/useEventStream';
 import { OPO_CUTOFF_KEY } from '../../hooks/useOpoCutoff';
 
 const KEY = 'planning_multi_team_by_epics';
+const RESULTS_KEY = 'planning_quarter_results';
 
 const CUTOFF_OPTIONS = (() => {
   const nowYear = new Date().getFullYear();
@@ -23,6 +24,7 @@ export default function PlanningSettingsTab() {
   const qc = useQueryClient();
   const [enabled, setEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [resultsOn, setResultsOn] = useState(false);
   const [cutoff, setCutoff] = useState<string | undefined>(undefined);
   const [mgmtStart, setMgmtStart] = useState<Dayjs | null>(null);
   const [mgmtPhrase, setMgmtPhrase] = useState('');
@@ -37,7 +39,22 @@ export default function PlanningSettingsTab() {
       .then((r) => setEnabled(r.value === null || r.value.toLowerCase() !== 'false'))
       .finally(() => setLoading(false));
     getGenericSetting(OPO_CUTOFF_KEY).then((r) => setCutoff(r.value || undefined));
+    getGenericSetting(RESULTS_KEY).then((r) => setResultsOn(r.value?.toLowerCase() === 'true'));
   }, []);
+
+  const toggleResults = async (next: boolean) => {
+    setResultsOn(next);
+    try {
+      await saveGenericSetting(RESULTS_KEY, next ? 'true' : 'false');
+      void qc.invalidateQueries({ queryKey: ['ui-config', 'quarter-results'] });
+      void qc.invalidateQueries({ queryKey: ['planning'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard-projects'] });
+      notification.success({ title: 'Сохранено' });
+    } catch (e) {
+      setResultsOn(!next);
+      notification.error({ title: 'Ошибка', description: (e as Error).message });
+    }
+  };
 
   const saveCutoff = async (next?: string) => {
     const prev = cutoff;
@@ -121,6 +138,20 @@ export default function PlanningSettingsTab() {
               С выбранного квартала этап ОПЭ пропадает из целевых задач, сценариев,
               ресурсного планирования и выгрузок. Часы ОПЭ не теряются: они уходят в Анализ
               и Разработку по доле, заданной у задачи. Кварталы до отсечки остаются как были.
+            </Typography.Text>
+          </Space>
+        </Space>
+
+        <Space align="start" size={12}>
+          <Switch checked={resultsOn} loading={loading} onChange={toggleResults}
+            aria-label="Результаты квартала в сценариях" />
+          <Space orientation="vertical" size={2}>
+            <Typography.Text strong>Результаты квартала в сценариях</Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              Команда отмечает, какие проекты сдаст в квартале, а сервис сверяет это с Jira.
+              Пока выключено, скрыты и не считаются: строка «Результаты квартала» и кнопка
+              «Результат» в сценарии, окно сдачи при утверждении, связь этапов в «Целевых задачах»,
+              итоги команд на дашборде. Сохранённые отметки не удаляются и вернутся после включения.
             </Typography.Text>
           </Space>
         </Space>

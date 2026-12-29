@@ -1,7 +1,7 @@
 import './BacklogTree.css';
 import { ProjectOffers, ContextProject } from '../components/ProjectOffers';
 import { useTeamEstimate } from '../components/TeamEstimate';
-import { ResultButton } from '../components/planning/QuarterResults';
+import { ResultButton } from '../components/planning/QuarterResultsLazy';
 import { useApprovedDeliveries, useScenarioResourceSummary } from '../hooks/usePlanning';
 import { groupStages, projectColumns } from '../components/PreviewProjects';
 import BacklogGroupSections from '../components/BacklogGroupSections';
@@ -48,7 +48,7 @@ import type { PersonField } from '../api/planning';
 import type { BacklogRefreshProgress } from '../api/backlog';
 import { useGlobalPeriod } from '../hooks/useGlobalPeriod';
 import { useGlobalTeamFilter } from '../hooks/useGlobalTeamFilter';
-import { useJiraBaseUrl, useSyncBlocked } from '../hooks/useSettings';
+import { useJiraBaseUrl, useQuarterResultsEnabled, useSyncBlocked } from '../hooks/useSettings';
 import { SYNC_BLOCKED_TEXT } from '../utils/syncBlocked';
 import { useEmployees } from '../hooks/useCapacity';
 import { useRoles } from '../hooks/useRoles';
@@ -235,7 +235,9 @@ export default function BacklogPage() {
   const summary = useScenarioResourceSummary(summaryId, sectionOptions.length > 0 && view !== 'archived');
   const available = summary.data?.available_by_subgroup_role;
   const activeEstimate = (row: BacklogItemResponse) => visibleGroupHours(budget.apply(row), selectedGroups);
-  const deliveries = useApprovedDeliveries(estimateTeam, view === 'archived' ? undefined : quarterly.data);
+  // Показ результатов квартала выключен — связи этапов со сдачей не запрашиваем.
+  const resultsOn = useQuarterResultsEnabled();
+  const deliveries = useApprovedDeliveries(resultsOn ? estimateTeam : '', view === 'archived' ? undefined : quarterly.data);
   function deliveryButton(row: BacklogItemResponse) {
     const result = row.jira_key && deliveries.get(row.jira_key);
     if (!result || row.has_parent_in_backlog) return null;

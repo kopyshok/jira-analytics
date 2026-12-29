@@ -39,12 +39,19 @@ const approved = {
   parent_context: { key: 'P-2', title: 'Альфа', project_priorities: { А: 8 }, ...people },
 };
 
+// Показ результатов квартала включает администратор; по умолчанию он выключен.
+let resultsOn = true;
+const open = () => render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/backlog?view=active']}>
+  <App><BacklogPage /></App>
+</MemoryRouter></QueryClientProvider>);
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.mocked(api.get).mockImplementation(async (path, params) => {
     if (path === '/employees') return [{ id: '1', display_name: 'Ирина', is_active: true }];
+    if (path === '/ui-config/quarter-results') return { enabled: resultsOn };
     if (path === '/planning/scenarios') return [
       { id: 'one', name: 'План', team: 'А', year: 2027, quarter: 'Q1', status: 'approved' },
     ];
@@ -70,11 +77,10 @@ beforeEach(() => {
     if (path.endsWith('/hours-breakdown')) return null;
     return [];
   });
-  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/backlog?view=active']}>
-    <App><BacklogPage /></App>
-  </MemoryRouter></QueryClientProvider>);
+  open();
 });
 afterEach(() => {
+  resultsOn = true;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -103,6 +109,20 @@ it('из бэклога привязывает этап к утверждённ�
     approved: true, team: 'А', version: 'v1', mode: 'deliver', goal: 'Внедрить', ids: ['s1'],
   }));
   expect(api.patch).not.toHaveBeenCalled();
+});
+
+it('при выключенном показе результатов связи этапов не запрашиваются и кнопки нет', async () => {
+  cleanup();
+  vi.mocked(api.get).mockClear();
+  resultsOn = false;
+  open();
+  await screen.findAllByText('P-2', undefined, { timeout: 5000 });
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith('/ui-config/quarter-results'));
+  await waitFor(() => expect(vi.mocked(api.get).mock.calls.some(([path, params]) =>
+    path === '/backlog' && params?.view === 'quarterly')).toBe(true));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(vi.mocked(api.get).mock.calls.filter(([path]) => path.endsWith('/results'))).toEqual([]);
+  expect(screen.queryByText('Связать этап')).toBeNull();
 });
 
 it('сохраняет порядок выдачи, исключает проект только у команды и не предлагает отдельный этап', async () => {
