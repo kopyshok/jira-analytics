@@ -104,8 +104,8 @@ def test_pinned_phases_of_one_person_take_turns(db_session):
     получает 05.01, младшая — следующий свободный день."""
     e = make_employee(db_session, "Свой", "T")
     sc, plan = make_plan(db_session, "T", plan_status="draft")
-    first = add_item(db_session, sc, "Первая", dev=6, priority=2)
-    second = add_item(db_session, sc, "Вторая", dev=6, priority=1)
+    first = add_item(db_session, sc, "Первая", dev=6, priority=1)
+    second = add_item(db_session, sc, "Вторая", dev=6, priority=2)
     r1 = book(db_session, plan, first, e, {"2026-01-05": 6.0}, pinned_start=True)
     r2 = book(db_session, plan, second, e, {"2026-01-05": 6.0}, pinned_start=True)
     db_session.commit()

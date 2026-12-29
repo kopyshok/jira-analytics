@@ -120,7 +120,7 @@ def resource_items(db: Session, plan: ResourcePlan, items: List[BacklogItem]) ->
 def queue_positions(
     db: Session, plan: ResourcePlan, items: List[BacklogItem], context: Dict[str, ResourceItem],
 ) -> Dict[str, int]:
-    """Сначала порядок сценария. Для старых строк без порядка — приоритет."""
+    """По приоритету: 1 — высший, без приоритета — в конце. При равном — порядок строк сценария."""
     positions = dict(db.execute(
         select(ScenarioAllocation.backlog_item_id, ScenarioAllocation.sort_order).where(
             ScenarioAllocation.scenario_id == plan.scenario_id,
@@ -131,13 +131,7 @@ def queue_positions(
     def key(item: BacklogItem):
         order = positions.get(item.id)
         priority = context[item.id].priority
-        # Шкала 1..10. У проектов первый номер высший, у старых идей — десятый.
-        project = item.issue and (
-            _initiative(item.issue) or (item.issue.issue_type in EPICS and item.issue.parent_id)
-        )
-        if priority is not None and not project:
-            priority = 11 - priority
-        return (order is None, order, priority is None, priority, item.title, item.id)
+        return (priority is None, priority, order is None, order, item.title, item.id)
 
     return {item.id: i for i, item in enumerate(sorted(items, key=key), 1)}
 

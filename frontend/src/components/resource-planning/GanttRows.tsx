@@ -22,6 +22,7 @@ import JiraIssueLink from '../shared/JiraIssueLink';
 import { plural } from '../../utils/plural';
 import { useSkin } from '../../contexts/ThemeContext';
 import { textOnFill } from '../../utils/readableColor';
+import { PRIORITY_HINT } from '../../utils/priorityStep';
 
 export type ViewMode = 'portfolio' | 'two-level' | 'resource-track' | 'plane';
 
@@ -174,7 +175,7 @@ function ItemTitleCell({
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {priority != null && (
               <span
-                title={`Приоритет: ${priority}`}
+                title={`Приоритет: ${priority}. ${PRIORITY_HINT}`}
                 style={{
                   fontSize: 10,
                   fontWeight: 700,

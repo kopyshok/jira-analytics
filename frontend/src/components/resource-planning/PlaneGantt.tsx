@@ -275,7 +275,7 @@ export default function PlaneGantt({
       });
       initiatives.sort((a, b) =>
         (a.queuePosition ?? Infinity) - (b.queuePosition ?? Infinity)
-        || (b.priority ?? 0) - (a.priority ?? 0) || a.title.localeCompare(b.title, 'ru')
+        || (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.title.localeCompare(b.title, 'ru')
       );
       const projTotal = initiatives.reduce((s, i) => s + i.totalHours, 0);
       return { key: projKey, initiatives, totalHours: projTotal };

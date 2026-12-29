@@ -58,15 +58,15 @@ describe('createLatestSaver', () => {
 });
 
 describe('priorityStep', () => {
-  it('▲ +1, пустое → 1, потолок 10', () => {
-    expect(stepPriority(null, 1)).toBe(1);
-    expect(stepPriority(5, 1)).toBe(6);
-    expect(stepPriority(10, 1)).toBe(10);
+  it('▲ повышает: число меньше, выше 1 не идёт, пустое → 10', () => {
+    expect(stepPriority(null, 'up')).toBe(10);
+    expect(stepPriority(5, 'up')).toBe(4);
+    expect(stepPriority(1, 'up')).toBe(1);
   });
-  it('▼ −1, пустое остаётся пустым, пол 1', () => {
-    expect(stepPriority(null, -1)).toBeNull();
-    expect(stepPriority(5, -1)).toBe(4);
-    expect(stepPriority(1, -1)).toBe(1);
+  it('▼ понижает: число больше, ниже 10 не идёт, пустое остаётся пустым', () => {
+    expect(stepPriority(null, 'down')).toBeNull();
+    expect(stepPriority(5, 'down')).toBe(6);
+    expect(stepPriority(10, 'down')).toBe(10);
   });
   it('ручной ввод: пустое — прежнее значение, число — в пределах 1..10', () => {
     expect(parsePriorityInput('', 5)).toBe(5);
@@ -77,11 +77,11 @@ describe('priorityStep', () => {
     expect(parsePriorityInput('7', 4)).toBe(7);
   });
   it('доступность кнопок', () => {
-    expect(canStepPriority(null, 1)).toBe(true);
-    expect(canStepPriority(null, -1)).toBe(false);
-    expect(canStepPriority(10, 1)).toBe(false);
-    expect(canStepPriority(1, -1)).toBe(false);
-    expect(canStepPriority(5, 1)).toBe(true);
-    expect(canStepPriority(5, -1)).toBe(true);
+    expect(canStepPriority(null, 'up')).toBe(true);
+    expect(canStepPriority(null, 'down')).toBe(false);
+    expect(canStepPriority(1, 'up')).toBe(false);
+    expect(canStepPriority(10, 'down')).toBe(false);
+    expect(canStepPriority(5, 'up')).toBe(true);
+    expect(canStepPriority(5, 'down')).toBe(true);
   });
 });

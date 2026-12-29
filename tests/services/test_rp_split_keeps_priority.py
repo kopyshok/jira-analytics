@@ -94,11 +94,11 @@ def _plan(db_session, team: str, items) -> ResourcePlan:
 
 def test_split_phase_keeps_priority_order(db_session):
     top = BacklogItem(
-        title="top", priority=9,
+        title="top", priority=2,
         estimate_analyst_hours=40.0, estimate_dev_hours=40.0,
     )
     low = BacklogItem(
-        title="low", priority=3,
+        title="low", priority=8,
         estimate_analyst_hours=80.0, estimate_dev_hours=40.0,
     )
     plan = _plan(db_session, "T_SPLIT_PRIORITY", [top, low])
@@ -139,14 +139,14 @@ def test_split_phase_keeps_priority_order(db_session):
 
 def test_cascade_split_builds_parallel_branches(db_session):
     top = BacklogItem(
-        title="top", priority=9,
+        title="top", priority=2,
         estimate_analyst_hours=40.0, estimate_dev_hours=40.0,
         estimate_qa_hours=16.0, estimate_opo_hours=8.0, opo_analyst_ratio=1.0,
     )
     # Младшая задача без анализа: разработчик у неё свободен с начала
     # квартала и занял бы дни, в которые первая часть разработки старшей
     # задачи должна идти параллельно второй части анализа.
-    low = BacklogItem(title="low", priority=3, estimate_dev_hours=120.0)
+    low = BacklogItem(title="low", priority=8, estimate_dev_hours=120.0)
     plan = _plan(db_session, "T_SPLIT_BRANCHES", [top, low])
 
     svc = ResourcePlanningService(db_session)

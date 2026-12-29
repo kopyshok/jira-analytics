@@ -75,8 +75,8 @@ def test_manual_pin_beats_jira_developer(db_session):
 def test_greedy_pool_skips_borrowed(db_session):
     own = make_employee(db_session, "Свой", "B")
     ext = make_employee(db_session, "Чужой", "A")
-    a = _plain_item(db_session, "a", priority=2)
-    b = _plain_item(db_session, "b", priority=1)
+    a = _plain_item(db_session, "a", priority=1)
+    b = _plain_item(db_session, "b", priority=2)
     db_session.commit()
 
     res = ResourcePlanningService(db_session)._assign_employees(
@@ -338,7 +338,7 @@ def test_team_without_analysts_gets_no_unplaced_per_item(db_session):
     make_employee(db_session, "Свой B", "B")
     sc_b, plan_b = make_plan(db_session, "B", plan_status="draft")
     for i in range(3):
-        add_item(db_session, sc_b, f"Задача {i}", analyst=16, dev=16, priority=10 - i)
+        add_item(db_session, sc_b, f"Задача {i}", analyst=16, dev=16, priority=1 + i)
     db_session.commit()
 
     ResourcePlanningService(db_session).compute_schedule(plan_b.id)
@@ -355,8 +355,8 @@ def test_phase_without_executor_reported_when_team_has_that_role(db_session):
     dev = make_employee(db_session, "Свой B", "B")
     ext_an = make_employee(db_session, "Аналитик A", "A", role="analyst")
     sc_b, plan_b = make_plan(db_session, "B", plan_status="draft")
-    staffed = add_item(db_session, sc_b, "С аналитиком", analyst=12, priority=2)
-    orphan = add_item(db_session, sc_b, "Без аналитика", analyst=16, dev=600, priority=1)
+    staffed = add_item(db_session, sc_b, "С аналитиком", analyst=12, priority=1)
+    orphan = add_item(db_session, sc_b, "Без аналитика", analyst=16, dev=600, priority=2)
     book(db_session, plan_b, staffed, ext_an, {"2026-01-01": 6.0}, phase="analyst",
          pinned_employee=True)
     db_session.commit()
@@ -382,7 +382,7 @@ def test_chain_shortfall_is_one_neutral_conflict_per_initiative(db_session):
     make_employee(db_session, "Аналитик C", "C", role="analyst")
     make_employee(db_session, "Разработчик C", "C")
     sc, plan = make_plan(db_session, "C", plan_status="draft")
-    big = add_item(db_session, sc, "Большая", analyst=500, dev=40, priority=10)
+    big = add_item(db_session, sc, "Большая", analyst=500, dev=40, priority=1)
     nxt = add_item(db_session, sc, "Следующая", analyst=40, dev=40, priority=5)
     db_session.commit()
 
@@ -412,7 +412,7 @@ def test_phase_pushed_by_predecessor_past_free_days_is_reported(db_session):
     book(db_session, plan_c, add_item(db_session, sc_c, "Работа C", dev=1), d2,
          _weekdays("2026-04-01", "2026-04-30"))
     sc_b, plan_b = make_plan(db_session, "B", plan_status="draft")
-    long_item = add_item(db_session, sc_b, "Длинная", dev=480, priority=10)
+    long_item = add_item(db_session, sc_b, "Длинная", dev=480, priority=1)
     short_item = add_item(db_session, sc_b, "Короткая", dev=30, priority=5)
     db_session.commit()
     svc = ResourcePlanningService(db_session)
@@ -511,7 +511,7 @@ def test_leveler_does_not_delay_onto_other_team_bookings(db_session):
     book(db_session, plan_b, item_b, e, {"2026-01-06": 6.0})
     # В плане A две разработки E закреплены на понедельник 05.01 — перегрузка.
     sc_a, plan_a = make_plan(db_session, "A", plan_status="draft")
-    for title, prio in (("Первая", 2), ("Вторая", 1)):
+    for title, prio in (("Первая", 1), ("Вторая", 2)):
         it = add_item(db_session, sc_a, title, dev=6, priority=prio)
         book(db_session, plan_a, it, e, {"2026-01-05": 6.0}, pinned_start=True)
     db_session.commit()
@@ -571,9 +571,9 @@ def test_recompute_drops_pinned_phases_only_of_tasks_out_of_scenario(db_session)
     """Закреп задачи, оставшейся в сценарии, пересчёт хранит; закреп ушедшей — убирает."""
     e = make_employee(db_session, "Свой T", "T")
     sc, plan = make_plan(db_session, "T", plan_status="draft")
-    kept = add_item(db_session, sc, "Осталась", dev=6, priority=2)
+    kept = add_item(db_session, sc, "Осталась", dev=6, priority=1)
     book(db_session, plan, kept, e, {"2026-01-05": 6.0}, pinned_start=True)
-    gone = add_item(db_session, sc, "Убрана из сценария", dev=6, priority=1)
+    gone = add_item(db_session, sc, "Убрана из сценария", dev=6, priority=2)
     book(db_session, plan, gone, e, {"2026-01-06": 6.0}, pinned_split=True)
     db_session.execute(
         delete(ScenarioAllocation).where(ScenarioAllocation.backlog_item_id == gone.id)
@@ -591,7 +591,7 @@ def test_opo_dev_part_shortfall_seen_when_team_has_no_analysts(db_session):
     окна у части разработчика видна; влезшая часть разработчика не спорит."""
     make_employee(db_session, "Свой B", "B")
     sc_b, plan_b = make_plan(db_session, "B", plan_status="draft")
-    fits = add_item(db_session, sc_b, "Запуск", priority=10)
+    fits = add_item(db_session, sc_b, "Запуск", priority=1)
     fits.estimate_opo_hours = 20.0
     big = add_item(db_session, sc_b, "Большой запуск", priority=5)
     big.estimate_opo_hours = 1200.0

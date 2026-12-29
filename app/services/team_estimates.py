@@ -12,7 +12,8 @@ from app.models.scenario_revision import ScenarioRevision
 from app.models.team_estimate import TeamEstimate
 from app.models.base import generate_uuid
 from app.core.auth_deps import get_current_user
-from app.services.project_stages import _initiative, _participates
+from app.services.project_people import approved_projects
+from app.services.project_stages import _initiative, _participates, project_period
 from app.services.project_groups import estimate_split, project_groups
 from app.services.event_bus import get_event_bus
 
@@ -215,6 +216,28 @@ def mark_plans_stale(db, scenario_id) -> int:
     for plan in plans:
         plan.status = "stale"
     return len(plans)
+
+
+def mark_priority_stale(db, item_ids, team=None, period=None, *, edited=None) -> None:
+    """Приоритет задаёт очередь расчёта: планы, которые берут новое число, ждут пересчёта.
+
+    Утверждённый сценарий хранит своё число, его план меняет только правка в нём
+    самом (``edited``). Приоритет проекта действует у команды с квартала ``period``.
+    """
+    rows = db.query(PlanningScenario, ScenarioAllocation.backlog_item_id).join(
+        ScenarioAllocation, ScenarioAllocation.scenario_id == PlanningScenario.id,
+    ).filter(ScenarioAllocation.backlog_item_id.in_(item_ids), ScenarioAllocation.included_flag.is_(True))
+    for scenario, item_id in rows.all():
+        if team and (scenario.team != team or (project_period(scenario) or period) < period):
+            continue
+        if scenario.id == edited or item_id not in approved_projects(db, scenario.id, scenario.team):
+            mark_plans_stale(db, scenario.id)
+
+
+def project_item_ids(db, project_id) -> list[str]:
+    """Строка проекта и его этапы: в старых утверждениях проект выбран этапами."""
+    return [i for (i,) in db.query(BacklogItem.id).join(Issue, Issue.id == BacklogItem.issue_id)
+            .filter(or_(Issue.id == project_id, Issue.parent_id == project_id))]
 
 
 def apply(db, scenario, *, fill_missing=False):

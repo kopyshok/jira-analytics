@@ -82,12 +82,11 @@ export function sortAssignmentsByScenarioAssignee(
     const aq = a.rows[0]?.queue_position;
     const bq = b.rows[0]?.queue_position;
     if (aq != null && bq != null && aq !== bq) return aq - bq;
-    // У старых планов без очереди больший номер означал более высокий приоритет.
     const ap = a.priority;
     const bp = b.priority;
     if (ap == null && bp != null) return 1;
     if (ap != null && bp == null) return -1;
-    if (ap != null && bp != null && ap !== bp) return bp - ap;
+    if (ap != null && bp != null && ap !== bp) return ap - bp;
     return a.earliest.localeCompare(b.earliest);
   });
 

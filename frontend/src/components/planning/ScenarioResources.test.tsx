@@ -107,7 +107,7 @@ it('свободные места в ячейках проекта перекл�
   }
   vi.mocked(props.onToggle).mockClear();
   fireEvent.click(priority);
-  fireEvent.click(screen.getByRole('button', { name: 'Приоритет: прибавить 1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Понизить приоритет' }));
   fireEvent.click(action);
   fireEvent.click(screen.getByText('P-1'));
   fireEvent.click(screen.getByText('Дарья'));
@@ -121,9 +121,9 @@ it('в черновике приоритет проекта правится, с
   const props = { alloc: { ...allocation, priority: 4 }, isDraft: true, roles: [], registerRef: vi.fn(),
     teamAssigneeOptions: [], customerOptions: [], onToggle: vi.fn(), onPriorityChange } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
-  const up = screen.getByRole('button', { name: 'Приоритет: прибавить 1' });
-  fireEvent.click(up);
-  fireEvent.click(up);
+  const down = screen.getByRole('button', { name: 'Понизить приоритет' });
+  fireEvent.click(down);
+  fireEvent.click(down);
   expect(onPriorityChange).toHaveBeenCalledExactlyOnceWith(props.alloc, 5, 4);
   saved[0]();
   await waitFor(() => expect(onPriorityChange).toHaveBeenLastCalledWith(props.alloc, 6, 5));
@@ -135,7 +135,7 @@ it('в утверждённом сценарии приоритет проект
   const props = { alloc: { ...allocation, priority: 4 }, isDraft: false, roles: [], registerRef: vi.fn(),
     teamAssigneeOptions: [], customerOptions: [], onPriorityChange: vi.fn() } as unknown as BacklogAllocRowProps;
   render(<BacklogAllocRow {...props} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Приоритет: убавить 1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Повысить приоритет' }));
   expect(props.onPriorityChange).toHaveBeenCalledExactlyOnceWith(props.alloc, 3, 4);
   expect(screen.queryAllByRole('combobox')).toHaveLength(0);
   expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);

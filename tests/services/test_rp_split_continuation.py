@@ -65,11 +65,11 @@ def _setup(db, team: str, analysts: int = 1, with_low: bool = True):
         for i in range(analysts)
     ]
     sc, plan = make_plan(db, team, quarter="Q4", year=2026)
-    top = add_item(db, sc, "top", analyst=26.0, priority=9)
+    top = add_item(db, sc, "top", analyst=26.0, priority=2)
     top.involvement_analyst = 0.7
     low = None
     if with_low:
-        low = add_item(db, sc, "low", analyst=20.0, priority=3)
+        low = add_item(db, sc, "low", analyst=20.0, priority=8)
         low.involvement_analyst = 0.7
     db.commit()
     return emps, plan, top, low

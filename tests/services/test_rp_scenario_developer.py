@@ -122,9 +122,9 @@ def test_leveler_may_not_reassign_column_developer(db_session, monkeypatch):
     dev_col = make_employee(db_session, "Из колонки", "B")
     make_employee(db_session, "Коллега", "B")
     sc, plan = make_plan(db_session, "B", plan_status="draft")
-    with_col = add_item(db_session, sc, "С разработчиком", dev=8)
+    with_col = add_item(db_session, sc, "С разработчиком", dev=8, priority=2)
     with_col.developer_employee_id = dev_col.id
-    add_item(db_session, sc, "Без разработчика", dev=8, priority=2)
+    add_item(db_session, sc, "Без разработчика", dev=8, priority=1)
     db_session.commit()
 
     seen = {}

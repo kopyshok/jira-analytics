@@ -107,8 +107,8 @@ def test_dev_from_own_subgroup(db_session):
     """Свой разработчик группы берётся, даже если сосед свободнее."""
     own = _emp(db_session, "Свой", "g1")
     neighbour = _emp(db_session, "Сосед", "g2")
-    a = _item(db_session, 100.0, 9)
-    b = _item(db_session, 100.0, 8)
+    a = _item(db_session, 100.0, 1)
+    b = _item(db_session, 100.0, 2)
     svc = ResourcePlanningService(db_session)
     res = svc._assign_employees(
         [a, b],
@@ -125,8 +125,8 @@ def test_neighbour_taken_when_own_out_of_capacity(db_session):
     """Свой выбрал ёмкость квартала — работа уходит свободному соседу."""
     own = _emp(db_session, "Свой", "g1")
     neighbour = _emp(db_session, "Сосед", "g2")
-    a = _item(db_session, 90.0, 9)
-    b = _item(db_session, 90.0, 8)
+    a = _item(db_session, 90.0, 1)
+    b = _item(db_session, 90.0, 2)
     svc = ResourcePlanningService(db_session)
     res = svc._assign_employees(
         [a, b],
@@ -144,8 +144,8 @@ def test_no_subgroups_keeps_old_behaviour(db_session):
     """Команда без деления — прежний greedy по минимальной нагрузке."""
     e1 = _emp(db_session, "Первый", None)
     e2 = _emp(db_session, "Второй", None)
-    a = _item(db_session, 100.0, 9)
-    b = _item(db_session, 100.0, 8)
+    a = _item(db_session, 100.0, 1)
+    b = _item(db_session, 100.0, 2)
     svc = ResourcePlanningService(db_session)
     res = svc._assign_employees([a, b], [e1, e2])
     assert {res["dev"][a.id], res["dev"][b.id]} == {e1.id, e2.id}
@@ -164,8 +164,8 @@ def test_shared_employee_is_own_for_both_groups(db_session):
     gc = _subgroup(db_session, "C", "T3")
     shared = _emp_shared(db_session, "Общий", {ga: 60, gb: 40}, "T3")
     neighbour = _emp(db_session, "Сосед", "C", "T3")
-    item_a = _item(db_session, 50.0, 9)
-    item_b = _item(db_session, 50.0, 8)
+    item_a = _item(db_session, 50.0, 1)
+    item_b = _item(db_session, 50.0, 2)
     item_a.issue = _issue_with_group(db_session, "T3-1", "T3", ga)
     item_b.issue = _issue_with_group(db_session, "T3-2", "T3", gb)
     db_session.commit()
@@ -202,7 +202,7 @@ def test_subgroup_context_transfer_gives_both_groups_with_fallback_on_transfer_d
     gb = _subgroup(db_session, "B", "T4")
     emp = _emp(db_session, "Переведённый", "A", "T4")  # запись A с начала участия
     db_session.add(share(emp.id, "T4", gb, 100, date(2026, 2, 15)))
-    item_no_issue = _item(db_session, 10.0, 9)
+    item_no_issue = _item(db_session, 10.0, 1)
     item_no_issue.assignee_employee_id = emp.id
     db_session.commit()
     plan = ResourcePlan(team="T4", quarter="Q1", year=2026, status="ready")
@@ -224,7 +224,7 @@ def test_subgroup_context_split_assignee_item_has_no_fallback_group(db_session):
     ga = _subgroup(db_session, "A", "T5")
     gb = _subgroup(db_session, "B", "T5")
     shared = _emp_shared(db_session, "Общий", {ga: 60, gb: 40}, "T5")
-    item_no_issue = _item(db_session, 10.0, 9)
+    item_no_issue = _item(db_session, 10.0, 1)
     item_no_issue.assignee_employee_id = shared.id
     db_session.commit()
     plan = ResourcePlan(team="T5", quarter="Q1", year=2026, status="ready")

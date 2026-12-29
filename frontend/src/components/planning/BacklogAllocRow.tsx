@@ -5,7 +5,7 @@ import { App, Checkbox, InputNumber, Select, Spin, Tag } from 'antd';
 import type { SelectProps } from 'antd';
 import { CaretDownOutlined, CaretUpOutlined, HolderOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { createLatestSaver } from '../../utils/latestSaver';
-import { canStepPriority, parsePriorityInput, stepPriority } from '../../utils/priorityStep';
+import { canStepPriority, parsePriorityInput, PRIORITY_HINT, stepPriority, type PriorityStep } from '../../utils/priorityStep';
 import { AllocationOverridePopover } from './AllocationOverridePopover';
 import BacklogRoleCell from './BacklogRoleCell';
 import { useScenarioAssigneeCandidates } from '../../hooks/usePlanning';
@@ -110,7 +110,7 @@ function PriorityControl({ priority, onChange }: PriorityControlProps) {
     pushRef.current(next);
   };
 
-  const arrow = (dir: 1 | -1): CSSProperties => ({
+  const arrow = (dir: PriorityStep): CSSProperties => ({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -149,6 +149,7 @@ function PriorityControl({ priority, onChange }: PriorityControlProps) {
         }}
         className="backlog-priority-input"
         placeholder="—"
+        title={`${PRIORITY_HINT}. По приоритету ресурсный план ставит задачи в работу`}
         onKeyDown={(e) => {
           // Enter сохраняет набранное так же, как уход из поля.
           if (e.key === 'Escape' || e.key === 'Enter') (e.target as HTMLInputElement).blur();
@@ -164,21 +165,21 @@ function PriorityControl({ priority, onChange }: PriorityControlProps) {
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         <button
           type="button"
-          aria-label="Приоритет: прибавить 1"
-          title="Прибавить 1"
-          disabled={!canStepPriority(value, 1)}
-          style={arrow(1)}
-          onClick={() => commit(stepPriority(value, 1))}
+          aria-label="Повысить приоритет"
+          title={`Повысить приоритет. ${PRIORITY_HINT}`}
+          disabled={!canStepPriority(value, 'up')}
+          style={arrow('up')}
+          onClick={() => commit(stepPriority(value, 'up'))}
         >
           <CaretUpOutlined />
         </button>
         <button
           type="button"
-          aria-label="Приоритет: убавить 1"
-          title="Убавить 1"
-          disabled={!canStepPriority(value, -1)}
-          style={arrow(-1)}
-          onClick={() => commit(stepPriority(value, -1))}
+          aria-label="Понизить приоритет"
+          title={`Понизить приоритет. ${PRIORITY_HINT}`}
+          disabled={!canStepPriority(value, 'down')}
+          style={arrow('down')}
+          onClick={() => commit(stepPriority(value, 'down'))}
         >
           <CaretDownOutlined />
         </button>

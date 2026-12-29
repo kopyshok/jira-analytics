@@ -201,12 +201,12 @@ def test_shift_restore_preserves_other_phase_consumption(db_session):
     db_session.add(EmployeeTeam(employee_id=emp.id, team=team, is_primary=True))
 
     item_b = BacklogItem(
-        title="b", priority=2,
+        title="b", priority=1,
         estimate_analyst_hours=8.0, estimate_dev_hours=24.0,
         estimate_qa_hours=0.0, estimate_opo_hours=0.0, opo_analyst_ratio=0.5,
     )
     item_c = BacklogItem(
-        title="c", priority=1,
+        title="c", priority=2,
         estimate_analyst_hours=0.0, estimate_dev_hours=24.0,
         estimate_qa_hours=0.0, estimate_opo_hours=0.0, opo_analyst_ratio=0.5,
     )

@@ -1568,7 +1568,8 @@ def update_backlog_item(
     for role, value in role_hours.items():
         setattr(item, f"estimate_{role}_hours", value)
     if "priority" in patch:
-        entities.append("projects")
+        entities.extend(["projects", "resource_planning"])
+        team_estimates.mark_priority_stale(db, [item.id])
     if any(key.startswith("estimate_") for key in patch) or role_hours:
         _recompute_total(item)
     db.commit()
@@ -1934,6 +1935,8 @@ def set_project_priority(
         raise HTTPException(409, "Приоритет уже изменён. Проверьте новое значение")
     setting.priority = payload.priority
     db.add(setting)
+    team_estimates.mark_priority_stale(
+        db, team_estimates.project_item_ids(db, project.id), team, (payload.year, payload.quarter))
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": [
         "backlog", "planning", "projects", "resource_planning",

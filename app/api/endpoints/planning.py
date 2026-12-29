@@ -1737,8 +1737,9 @@ def patch_allocation_priority(
 
     В утверждённом плане вместе с ним меняем значение, зафиксированное последним
     утверждением: его показывают сценарий, ресурсный план и выгрузка. Новой версии
-    утверждения не создаём. Порядок строк не трогаем.
+    утверждения не создаём. Порядок строк не трогаем, ресурсные планы ждут пересчёта.
     """
+    from app.services.team_estimates import mark_priority_stale, project_item_ids
     begin_plan_change(db)
     scenario = db.get(PlanningScenario, scenario_id, with_for_update=True, populate_existing=True)
     quarter_results.check_team(scenario, current_user)
@@ -1764,6 +1765,8 @@ def patch_allocation_priority(
     db.add(setting)
     if frozen:
         frozen.priority = data.priority
+    mark_priority_stale(db, project_item_ids(db, project.id), scenario.team, project_period(scenario),
+                        edited=scenario_id)
     db.commit()
     event_bus.publish_nowait({"type": "entity_changed", "entities": [
         "backlog", "planning", "projects", "resource_planning",
